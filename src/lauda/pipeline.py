@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import APP_NAME, APP_VERSION
 from .align import refine_segment_boundaries
+from .archive import write_archive
 from .audio_stats import analyze_audio, apply_speech_stats, build_warnings
 from .checkpoint import (
     CheckpointStore,
@@ -27,7 +28,7 @@ from .checkpoint import (
     purge_old,
     stage_index,
 )
-from .config import JobOptions, OutputPaths
+from .config import WORK_DIRNAME, JobOptions, OutputPaths
 from .coverage import analyze_coverage
 from .diarize import diarize as run_diarization
 from .errors import LaudaError, UnsupportedMediaError
@@ -216,7 +217,9 @@ def process_media(
     def already_done(stage: str) -> bool:
         return stage_index(stage) <= done_through
 
-    paths = OutputPaths(base_dir=options.output_dir, stem=safe_stem(options.input_path.stem))
+    paths = OutputPaths(
+        base_dir=options.output_dir / WORK_DIRNAME, stem=safe_stem(options.input_path.stem)
+    )
 
     with temp_wav_path(keep=options.keep_temp) as temp_path:
         if saved_wav is not None:
@@ -419,7 +422,7 @@ def process_media(
     result.partial_failures = partial_failures
 
     with clock.measure("render"):
-        options.output_dir.mkdir(parents=True, exist_ok=True)
+        paths.base_dir.mkdir(parents=True, exist_ok=True)
         outputs: dict[str, str] = {}
         if options.write_txt:
             outputs["report.txt"] = str(write_report(paths.report_txt, result))
@@ -433,6 +436,9 @@ def process_media(
             outputs["vtt"] = str(write_vtt(
                 paths.vtt, result.segments, density=options.subtitle_density
             ))
+        # Entra antes de escrever: o laudo e o JSON citam o zip que os contém.
+        if outputs or options.write_json:
+            outputs["zip"] = str(paths.archive)
         result.outputs = outputs
         if options.write_json:
             outputs["data.json"] = str(paths.data_json)
@@ -443,6 +449,16 @@ def process_media(
     # arquivos E a seção 3 traga o tempo da própria etapa de render.
     if options.write_txt:
         write_report(paths.report_txt, result)
+
+    # Por último, para levar a versão final do laudo. Sem o zip o trabalho não se
+    # perde: os arquivos continuam na pasta de trabalho.
+    if "zip" in outputs:
+        try:
+            write_archive(paths)
+        except OSError as exc:
+            log.warning("Não consegui criar %s: %s", paths.archive, exc)
+            del outputs["zip"]
+            result.partial_failures.append(f"Zip: não foi criado ({exc}).")
 
     # Concluiu: o ponto de retomada vira lixo e sai do disco.
     if store is not None:

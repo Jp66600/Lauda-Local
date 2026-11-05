@@ -372,7 +372,9 @@ lauda run tests/_media/tone.wav --model tiny --output ./saida
 lauda run "C:\videos\entrevista.mp4" -m small -l pt --vtt --words -o .\saida
 ```
 
-Saída em `./saida`:
+Saída em `./saida`: um `entrevista.zip` para cada arquivo processado, com a pasta
+`entrevista/` dentro. O app mantém uma cópia solta em `./saida/.arquivos/`, que é de
+onde as abas leem.
 
 ```
 entrevista.report.txt      laudo completo (o produto principal)

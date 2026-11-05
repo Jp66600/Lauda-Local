@@ -540,7 +540,9 @@ def _section_footer(result: JobResult) -> list[str]:
 
     lines += [
         "",
-        _kv("Pasta de saída", str(Path(next(iter(result.outputs.values()), ".")).parent)),
+        _kv("Pasta de saída", str(Path(
+            result.outputs.get("zip") or next(iter(result.outputs.values()), ".")
+        ).parent)),
         _kv("Modelos", result.processing.model_path or "—"),
         "",
         "  Erros parciais",

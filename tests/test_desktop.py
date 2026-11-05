@@ -134,7 +134,8 @@ def test_processa_e_mostra_a_previa_na_janela(app, silent_video: Path, tmp_path:
     assert "report.txt" in arquivos
 
     # Os arquivos existem mesmo, na pasta escolhida no passo 2.
-    gerado = tmp_path / f"{silent_video.stem}.report.txt"
+    assert (tmp_path / f"{silent_video.stem}.zip").exists()
+    gerado = tmp_path / ".arquivos" / f"{silent_video.stem}.report.txt"
     assert gerado.exists()
 
     for button in (app.page_report.button_folder, app.page_report.button_copy,
@@ -2308,3 +2309,55 @@ def test_depois_da_virada_desligar_a_legenda_continua_valendo(app, tk_root):
     finally:
         outra.shutdown()
         janela.destroy()
+
+
+# --- saída em .zip: os arquivos de trabalho ficam em `.arquivos` -------------
+
+def _saida_zipada(app, nome: str, sufixo: str, texto: str) -> Path:
+    pasta = Path(app.folder_var.get()) / ".arquivos"
+    pasta.mkdir(parents=True, exist_ok=True)
+    arquivo = pasta / f"{nome}{sufixo}"
+    arquivo.write_text(texto, encoding="utf-8")
+    return arquivo
+
+
+def test_abas_leem_os_arquivos_de_trabalho_e_os_antigos_soltos(app):
+    novo = _saida_zipada(app, "novo", ".transcript.txt", "texto novo")
+    antigo = _saida(app, "antigo", ".transcript.txt", "texto antigo")
+
+    caminhos = {entrada.path for entrada in app.page_transcript.entries()}
+
+    assert caminhos == {novo, antigo}
+
+
+def test_botao_da_pasta_mostra_o_zip_e_nao_a_pasta_oculta(app, monkeypatch):
+    revelados: list[Path] = []
+    monkeypatch.setattr(app, "_reveal_in_folder", revelados.append)
+    _saida_zipada(app, "aula", ".transcript.txt", "texto")
+    pacote = Path(app.folder_var.get()) / "aula.zip"
+    pacote.write_bytes(b"zip")
+    app.page_transcript.rebuild()
+
+    app.page_transcript.open_folder()
+
+    assert revelados == [pacote]
+
+
+def test_gerar_legenda_que_faltava_atualiza_o_zip(app):
+    import zipfile
+
+    from tests_helpers import make_result
+    from lauda.serialize import write_json
+    from lauda.types import SegmentInfo
+
+    pasta = Path(app.folder_var.get()) / ".arquivos"
+    pasta.mkdir(parents=True, exist_ok=True)
+    resultado = make_result("Boa noite.")
+    resultado.segments = [SegmentInfo(id=0, start=0.0, end=2.0, text="Boa noite.")]
+    write_json(pasta / "aula.data.json", resultado)
+
+    app.page_subtitles.backfill()
+
+    assert (pasta / "aula.srt").exists()
+    with zipfile.ZipFile(pasta.parent / "aula.zip") as pacote:
+        assert "aula/aula.srt" in pacote.namelist()

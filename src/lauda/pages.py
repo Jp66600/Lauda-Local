@@ -21,6 +21,8 @@ from tkinter import messagebox, ttk
 from typing import Any
 
 from . import APP_NAME, history, serialize
+from .archive import write_archive
+from .config import WORK_DIRNAME, OutputPaths
 from .cues import DENSITY_LABELS
 from .subtitles import write_srt, write_vtt
 from .widgets import RoundedButton, RoundedCard, RoundedScrollbar, TabButton, mix
@@ -162,12 +164,12 @@ class FileTabsPage:
     # ---------------------------------------------------------------- dados --
     def entries(self) -> list[FileEntry]:
         """Os arquivos desta página na pasta de saída, do mais novo ao mais velho."""
-        pasta = Path(self.app.folder_var.get().strip() or ".")
         achados: list[tuple[float, Path, str]] = []
         try:
-            for sufixo in self.spec.suffixes:
-                for arquivo in pasta.glob(f"*{sufixo}"):
-                    achados.append((arquivo.stat().st_mtime, arquivo, sufixo))
+            for pasta in self._folders():
+                for sufixo in self.spec.suffixes:
+                    for arquivo in pasta.glob(f"*{sufixo}"):
+                        achados.append((arquivo.stat().st_mtime, arquivo, sufixo))
         except OSError:  # pragma: no cover - pasta some entre o glob e o stat
             return []
         achados.sort(key=lambda item: item[0], reverse=True)
@@ -204,6 +206,11 @@ class FileTabsPage:
                 details=detalhes,
             ))
         return entradas
+
+    def _folders(self) -> list[Path]:
+        """Onde há resultado: a pasta de trabalho e, de versões antigas, a de saída."""
+        pasta = Path(self.app.folder_var.get().strip() or ".")
+        return [pasta / WORK_DIRNAME, pasta]
 
     def _history_index(self) -> dict[str, history.HistoryEntry]:
         """Casa arquivo com trabalho pela **base** do caminho de saída."""
@@ -325,7 +332,7 @@ class FileTabsPage:
         quem quiser trocar o tamanho das legendas sem refazer o trabalho — para
         isso, apague a legenda antiga primeiro; o que existe não é sobrescrito.
         """
-        pasta = Path(self.app.folder_var.get().strip() or ".")
+        pastas = self._folders()
         formatos = [(".srt", write_srt)]
         if bool(self.app.var_vtt.get()):
             formatos.append((".vtt", write_vtt))
@@ -337,9 +344,9 @@ class FileTabsPage:
         ultimo: str | None = None
 
         try:
-            dados = sorted(pasta.glob("*.data.json"))
+            dados = sorted(item for pasta in pastas for item in pasta.glob("*.data.json"))
         except OSError as exc:
-            self._say(f"Não consegui ler a pasta {pasta}: {exc}", aviso=True)
+            self._say(f"Não consegui ler a pasta {pastas[1]}: {exc}", aviso=True)
             return
 
         for arquivo in dados:
@@ -358,6 +365,7 @@ class FileTabsPage:
                 # tem fala. Não é erro, e dizer isso é melhor que nada mudar.
                 sem_trechos.append(Path(base).name)
                 continue
+            antes = feitos
             for sufixo, escrever in faltando:
                 try:
                     ultimo = str(escrever(
@@ -369,6 +377,12 @@ class FileTabsPage:
                     continue
                 feitos += 1
                 log.info("Legenda gerada de %s", arquivo.name)
+            if feitos > antes and arquivo.parent.name == WORK_DIRNAME:
+                try:
+                    write_archive(OutputPaths(arquivo.parent, Path(base).name))
+                except OSError as exc:
+                    log.warning("Não consegui atualizar o zip de %s: %s", base, exc)
+                    falharam.append(f"{Path(base).name}.zip: {exc}")
 
         partes: list[str] = []
         if feitos:
@@ -391,7 +405,16 @@ class FileTabsPage:
 
     def open_folder(self) -> None:
         if self.current:
-            self.app._reveal_in_folder(Path(self.current))
+            self.app._reveal_in_folder(self._visible_path(Path(self.current)))
+
+    def _visible_path(self, arquivo: Path) -> Path:
+        """O zip do trabalho, quando houver: a pasta de trabalho fica oculta."""
+        if arquivo.parent.name == WORK_DIRNAME:
+            sufixo = next(s for s in self.spec.suffixes if arquivo.name.endswith(s))
+            pacote = arquivo.parent.parent / f"{arquivo.name[: -len(sufixo)]}.zip"
+            if pacote.exists():
+                return pacote
+        return arquivo
 
     def copy(self) -> None:
         conteudo = self.text.get("1.0", "end-1c")

@@ -203,9 +203,14 @@ class JobOptions:
         return None if self.language in ("auto", "", None) else self.language
 
 
+#: Subpasta da pasta de saída com os arquivos soltos que as abas do app leem. À
+#: vista do usuário fica só o .zip de cada trabalho.
+WORK_DIRNAME = ".arquivos"
+
+
 @dataclass(frozen=True)
 class OutputPaths:
-    """Caminhos derivados do arquivo de entrada, dentro da pasta de saída."""
+    """Caminhos derivados do arquivo de entrada, dentro da pasta de trabalho."""
 
     base_dir: Path
     stem: str
@@ -234,6 +239,11 @@ class OutputPaths:
     def sidecar_dir(self) -> Path:
         """Pasta para artefatos auxiliares (thumbnails da camada visual)."""
         return self.base_dir / f"{self.stem}.assets"
+
+    @property
+    def archive(self) -> Path:
+        """O .zip do trabalho, na pasta de saída (acima da pasta de trabalho)."""
+        return self.base_dir.parent / f"{self.stem}.zip"
 
 
 def defaults_from_env() -> dict[str, str]:
