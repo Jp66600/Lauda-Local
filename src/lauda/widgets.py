@@ -277,6 +277,11 @@ class RoundedButton(RoundedSurface):
 
     def redraw(self) -> None:
         self._fill = self._current_fill()
+        # Desligado, o fundo quase some no painel: o contorno mantém o botão
+        # reconhecível como ação que existe, só não agora.
+        self._outline = (
+            mix(self._disabled_fg, self._parent_bg, 0.45) if self._state == "disabled" else None
+        )
         super().redraw()
         self.delete("label")
         self.delete("icon")
@@ -1372,7 +1377,12 @@ class NavItem(RoundedSurface):
         else:
             self._fill = self._parent_bg
             self._outline = None
-        super().redraw()
+        if self._selected or self._hovering:
+            super().redraw()
+        else:
+            # Parado, o item é da cor do menu: desenhar a superfície só deixava
+            # o anel claro dos cantos arredondados (as marcas na borda).
+            self.delete("surface")
 
         self.delete("icon")
         self.delete("label")

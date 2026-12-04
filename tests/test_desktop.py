@@ -2086,7 +2086,7 @@ def test_legenda_sozinha_nao_carrega_o_formato_no_rotulo(app, tmp_path: Path):
     rotulo = next(iter(app.page_subtitles.buttons.values()))._text
     assert ".srt" not in rotulo
     # O corte é pelo meio, para manter as duas pontas do nome.
-    assert rotulo.startswith("aula-de-quin") and rotulo.endswith("turma-B")
+    assert rotulo.startswith("aula-de-qui") and rotulo.endswith("turma-B")
 
 
 def test_a_legenda_mantem_os_tempos_como_no_arquivo(app, tmp_path: Path):
@@ -2449,3 +2449,74 @@ def test_cli_tem_as_opcoes_novas():
     ajuda = CliRunner().invoke(cli_app, ["run", "--help"], env={"COLUMNS": "200"}).output
     assert "--mover-original" in ajuda
     assert "--titulo-auto" in ajuda
+
+
+# --- guia de UX/UI ------------------------------------------------------------
+
+def test_fonte_escolhe_a_primeira_familia_instalada():
+    from lauda.desktop import _resolve_family
+
+    assert _resolve_family({"Cantarell", "Noto Sans"}, ("Segoe UI", "Noto Sans"), "x") == "Noto Sans"
+    assert _resolve_family(set(), ("Segoe UI",), "sans-serif") == "sans-serif"
+
+
+def test_fonte_do_app_e_uma_familia_que_existe(app):
+    from tkinter import font as tkfont
+
+    familias = set(tkfont.families(app.root))
+    if familias <= {"fixed"}:
+        pytest.skip("este Tk não tem Xft: só enxerga a fonte bitmap 'fixed'")
+    assert app.font_body.cget("family") in familias
+    assert app.font_mono.cget("family") in familias
+
+
+def test_aviso_do_ollama_quebra_pela_largura_do_painel(app):
+    assert "\n" not in str(app.ollama_hint.cget("text"))
+    assert int(str(app.ollama_hint.cget("wraplength"))) > 0
+
+
+def test_faixa_de_abas_acompanha_a_troca_de_tema(app):
+    app.set_theme("escuro")
+    for pagina in app.file_pages:
+        assert str(pagina.canvas.cget("background")).lower() == app.theme.paper.lower()
+    app.set_theme("claro")
+    for pagina in app.file_pages:
+        assert str(pagina.canvas.cget("background")).lower() == app.theme.paper.lower()
+
+
+def test_aba_mostra_o_assunto_da_pasta(app):
+    _trabalho_novo(app, "aula", "aula-de-tom_03-12-2026")
+    rotulos = [entrada.label for entrada in app.page_transcript.entries()]
+    assert rotulos == ["aula de tom"]
+
+
+def test_item_parado_do_menu_nao_desenha_cantos(app):
+    app.root.update()
+    parados = [item for item, _f in app.nav._items if not item._selected]
+    assert parados
+    for item in parados:
+        # Janela escondida: o item mede 1 px e nem desenharia. Simula o real.
+        item.winfo_width = lambda: 132  # type: ignore[method-assign]
+        item.winfo_height = lambda: 74  # type: ignore[method-assign]
+        item.redraw()
+        assert item.find_withtag("surface") == ()
+    selecionado = next(item for item, _f in app.nav._items if item._selected)
+    selecionado.winfo_width = lambda: 132  # type: ignore[method-assign]
+    selecionado.winfo_height = lambda: 74  # type: ignore[method-assign]
+    selecionado.redraw()
+    assert selecionado.find_withtag("surface") != (), "o item ativo continua com fundo"
+
+
+def test_botao_desligado_tem_contorno(tk_root):
+    from lauda.widgets import RoundedButton
+
+    janela = tkinter.Toplevel(tk_root)
+    try:
+        botao = RoundedButton(janela, text="Pausar", state="disabled")
+        botao.redraw()
+        assert botao._outline is not None
+        botao.configure(state="normal")
+        botao.redraw()
+        assert botao._outline is None
+    finally:
+        janela.destroy()

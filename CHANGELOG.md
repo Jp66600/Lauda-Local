@@ -2,6 +2,25 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.19.0-beta] — 2026-12-04
+
+### Mudado
+
+- **Fonte da interface** escolhida entre as instaladas (Segoe UI, Noto Sans,
+  Cantarell, DejaVu Sans, Adwaita Sans, Liberation Sans; monoespaçada: Cascadia
+  Mono, Consolas, Noto Sans Mono, DejaVu Sans Mono, Liberation Mono). Antes o
+  Linux pedia "TkDefaultFont", que não é uma família.
+- Aviso do "Integrar com Ollama" quebra pela largura do painel.
+- Abas de Relatório, Transcrição e Legendas mostram o **assunto** da pasta do
+  trabalho; nomes longos são cortados no meio com `...`.
+- Histórico com colunas separadas por `|` e coluna "ARQUIVO / ASSUNTO".
+- Botão desligado (ex.: "Pausar") ganha contorno.
+
+### Corrigido
+
+- Bloco branco à direita das abas no tema escuro, ao trocar de tema com o app aberto.
+- Marcas claras nos cantos dos itens parados do menu lateral.
+
 ## [0.18.0-beta] — 2026-12-04
 
 ### Adicionado

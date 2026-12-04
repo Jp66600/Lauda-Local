@@ -161,3 +161,27 @@ def test_totais_resumem_o_conjunto():
     assert "1 com erro" in resumo
     assert "95.0%" in resumo
     assert "3.0x" in resumo
+
+
+# --- guia de UX/UI: tabela legível -----------------------------------------
+
+def test_corte_usa_reticencias_ascii():
+    cortado = history._cut("reuniao_do_conselho_administrativo_2026_parte_final.mp4", 30)
+    assert "..." in cortado and "…" not in cortado
+    assert len(cortado) == 30
+
+
+def test_tabela_separa_colunas_com_barra():
+    history.record(history.entry_from_result(_resultado(), "C:/saida"))
+    texto = history.format_history(history.load())
+    assert "ARQUIVO / ASSUNTO" in texto
+    assert " | " in texto
+    assert "-+-" in texto
+
+
+def test_tabela_mostra_o_assunto_quando_ha_pasta_do_trabalho():
+    resultado = _resultado()
+    resultado.outputs["zip"] = "/x/Lauda-Transcrições/reuniao-de-obra_25-11-2026/r.zip"
+    entrada = history.entry_from_result(resultado, "C:/saida")
+    assert entrada.subject == "reuniao de obra"
+    assert "reuniao de obra" in history.format_history([entrada])

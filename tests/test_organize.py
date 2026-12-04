@@ -156,3 +156,18 @@ def test_video_do_proprio_trabalho_reusa_a_pasta_mesmo_com_zip(tmp_path: Path):
         json.dumps({"outputs": {"zip": str(pasta / "aula_01-01-2026.zip")}}), encoding="utf-8"
     )
     assert resolve_job_dir(tmp_path, "novo_02-02-2026", pasta / "v.mp4") == pasta
+
+
+@pytest.mark.parametrize(
+    ("pasta", "assunto"),
+    [
+        ("reuniao-de-obra_25-11-2026", "reuniao de obra"),
+        ("x_03-12-2026-2", "x"),
+        ("2026-11-05-09-37-39_05-11-2026", "2026-11-05-09-37-39"),
+        ("semdata", "semdata"),
+    ],
+)
+def test_assunto_legivel_a_partir_do_nome_da_pasta(pasta: str, assunto: str):
+    from lauda.organize import subject_from_job_name
+
+    assert subject_from_job_name(pasta) == assunto

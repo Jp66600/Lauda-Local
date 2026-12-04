@@ -54,6 +54,12 @@ Todos gerados por script a partir do código, então não envelhecem sozinhos:
 
 A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 
+**0.19.0-beta**
+- Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,
+  Cantarell…), aviso do Ollama sem corte, abas com o assunto da pasta, tema
+  escuro sem o bloco branco nas abas, menu lateral sem marcas nos cantos,
+  botão desligado com contorno e histórico com colunas separadas por `|`.
+
 **0.18.0-beta**
 - **Cada trabalho na sua pasta**, em `Lauda-Transcrições/<assunto>_<DD-MM-AAAA>/`,
   com o arquivo original e a transcrição em zip. O assunto vem do Ollama local

@@ -24,7 +24,7 @@ from . import APP_NAME, history, serialize
 from .archive import locate_job, write_archive
 from .config import WORK_DIRNAME
 from .cues import DENSITY_LABELS
-from .organize import JOB_ROOT_DIRNAME
+from .organize import JOB_ROOT_DIRNAME, subject_from_job_name
 from .subtitles import write_srt, write_vtt
 from .widgets import RoundedButton, RoundedCard, RoundedScrollbar, TabButton, mix
 
@@ -104,6 +104,9 @@ class FileTabsPage:
             background=app.theme.paper,
         )
         self.canvas.grid(row=0, column=0, sticky="nsew")
+        # O Canvas também é fundo "paper": sem isto ele ficava na cor do tema
+        # em que o app abriu (o bloco branco no tema escuro).
+        app._panels.append(self.canvas)
         self.strip = tk.Frame(self.canvas, background=app.theme.paper)
         self.canvas.create_window((0, 0), window=self.strip, anchor="nw", tags="abas")
         self.strip.bind("<Configure>", self._on_resized)
@@ -188,6 +191,10 @@ class FileTabsPage:
             base = str(arquivo)[: -len(sufixo)]
             conhecido = por_base.get(base)
             nome = (conhecido.file_name if conhecido else "") or Path(base).name
+            if arquivo.parent.name == WORK_DIRNAME:
+                pacote = locate_job(arquivo.parent, Path(base).name)
+                if pacote.job_name:
+                    nome = subject_from_job_name(pacote.job_name)
             rotulo = history._cut(nome, LABEL_WIDTH)
             if self.spec.label_suffix and formatos[base] > 1:
                 rotulo = history._cut(nome, LABEL_WIDTH - len(sufixo) - 3) + f" ({sufixo})"

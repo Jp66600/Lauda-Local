@@ -144,3 +144,17 @@ def move_into(source: Path, job_dir: Path) -> Path:
             raise OSError(f"cópia incompleta de {source.name}") from None
         source.unlink()
     return alvo
+
+
+_JOB_SUFFIX_RE = re.compile(r"_\d{2}-\d{2}-\d{4}(?:-\d+)?$")
+
+
+def subject_from_job_name(name: str) -> str:
+    """`"reuniao-de-obra_25-11-2026-2"` → `"reuniao de obra"`, para mostrar na tela.
+
+    O nome provisório (só números) fica como está: virar "2026 11 05" leria pior.
+    """
+    assunto = _JOB_SUFFIX_RE.sub("", name)
+    if re.fullmatch(r"[\d-]+", assunto):
+        return assunto
+    return assunto.replace("-", " ")

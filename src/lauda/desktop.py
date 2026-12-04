@@ -256,6 +256,33 @@ LOG_VIEW_LINES = 2000
 
 #: As tres paginas que leem a pasta de saida. O que muda entre elas e o
 #: sufixo do arquivo — o resto do comportamento vive em `pages.py`.
+#: Fontes da interface, na ordem de preferência: Windows, depois as comuns no Linux.
+PREFERRED_UI_FAMILIES = (
+    "Segoe UI", "Noto Sans", "Cantarell", "DejaVu Sans", "Adwaita Sans", "Liberation Sans",
+)
+PREFERRED_MONO_FAMILIES = (
+    "Cascadia Mono", "Consolas", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono",
+)
+
+
+def _resolve_family(available: set[str], candidates: tuple[str, ...], fallback: str) -> str:
+    """A primeira família de `candidates` que está instalada; senão `fallback`."""
+    return next((nome for nome in candidates if nome in available), fallback)
+
+
+def _bind_dynamic_wrap(
+    label: ttk.Label, container: tk.Misc, min_width: int = 160, padding: int = 28
+) -> None:
+    """Quebra o texto do `label` pela largura atual do `container`."""
+
+    def _on_resize(event: tk.Event) -> None:
+        largura = max(min_width, event.width - padding)
+        if int(str(label.cget("wraplength")) or 0) != largura:
+            label.configure(wraplength=largura)
+
+    container.bind("<Configure>", _on_resize, add="+")
+
+
 PAGE_REPORT = PageSpec(
     key="report",
     title="Relatório",
@@ -411,7 +438,10 @@ class LaudaApp:
         # para o log e o usuário fica sabendo que algo falhou.
         self.root.report_callback_exception = self._on_tk_error
     def _build_fonts(self) -> None:
-        family = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
+        # Nome de família que não existe faz o Tk cair numa fonte genérica (no
+        # Linux, com cara de terminal e sem "…"). Pega a primeira instalada.
+        instaladas = set(tkfont.families(self.root))
+        family = _resolve_family(instaladas, PREFERRED_UI_FAMILIES, "TkDefaultFont")
         self.font_body = tkfont.Font(family=family, size=10)
         self.font_bold = tkfont.Font(family=family, size=10, weight="bold")
         self.font_title = tkfont.Font(family=family, size=21, weight="bold")
@@ -422,7 +452,7 @@ class LaudaApp:
         self.font_drop = tkfont.Font(family=family, size=17, weight="bold")
         self.font_file = tkfont.Font(family=family, size=11, weight="bold")
         self.font_title_small = tkfont.Font(family=family, size=13, weight="bold")
-        mono_family = "Consolas" if sys.platform == "win32" else "Courier"
+        mono_family = _resolve_family(instaladas, PREFERRED_MONO_FAMILIES, "Courier")
         self.font_mono = tkfont.Font(family=mono_family, size=10)
 
     # ----------------------------------------------------------------- tema --
@@ -1081,16 +1111,21 @@ class LaudaApp:
         row += 1
         # A pergunta que ninguém conseguia responder olhando o interruptor:
         # "quando eu desligo isso?". A resposta é curta e cabe aqui embaixo.
-        ttk.Label(
+        # Sem quebras fixas: a linha acompanha a largura do painel, senão o
+        # texto passa da borda quando a fonte é mais larga que a do Windows.
+        self.ollama_hint = ttk.Label(
             body,
             text=(
-                "Ollama é a IA de texto: acrescenta resumo, tópicos e itens de ação.\n"
-                "A transcrição da fala NÃO usa Ollama — desligar não atrapalha a\n"
+                "Ollama é a IA de texto: acrescenta resumo, tópicos e itens de ação. "
+                "A transcrição da fala NÃO usa Ollama — desligar não atrapalha a "
                 f"legenda. Modelo padrão: {DEFAULT_OLLAMA_MODEL}."
             ),
             style="Hint.TLabel",
             justify="left",
-        ).grid(row=row, column=0, sticky="w", pady=(2, 0))
+            wraplength=320,
+        )
+        self.ollama_hint.grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        _bind_dynamic_wrap(self.ollama_hint, body)
         row += 1
         row = self._divider(body, row)
 
