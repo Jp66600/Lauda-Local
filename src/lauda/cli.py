@@ -503,6 +503,53 @@ def disco_command(
         )
 
 
+@app.command("reorganizar")
+def reorganizar_command(
+    de: Path = typer.Option(..., "--de", help="Pasta antiga de saída do Lauda."),
+    midia: list[Path] = typer.Option(
+        [], "--midia", help="Pasta onde procurar os originais (pode repetir)."
+    ),
+    para: Path = typer.Option(
+        ..., "--para", help="A pasta Lauda-Transcrições de destino."
+    ),
+    aplicar: bool = typer.Option(
+        False, "--aplicar", help="Executa. Sem isto, só mostra o que faria."
+    ),
+) -> None:
+    """Reorganiza trabalhos antigos em Lauda-Transcrições/<assunto>_<data>/."""
+    _fix_console_encoding()
+    from . import summarize
+    from .reorganize import apply, describe, plan, remove_empty_dirs
+
+    opcoes = JobOptions(input_path=Path("-"), output_dir=Path("-"))
+    # Um Ollama ligado para o lote todo, e não um por trabalho.
+    _ok, proc = summarize.ensure_ollama(opcoes)
+    motivos: list[str] = []
+
+    def titulo(texto: str) -> str | None:
+        valor, motivo = summarize.suggest_title(texto, opcoes)
+        if valor is None:
+            motivos.append(motivo)
+        return valor
+
+    try:
+        trabalhos = plan(de, list(midia), para, titulo)
+    finally:
+        summarize.stop_ollama(proc)
+
+    for linha in describe(trabalhos):
+        console.print(linha, markup=False, highlight=False)
+    if motivos:
+        console.print(f"[yellow]{len(motivos)} sem assunto (nome provisório): {motivos[0]}[/yellow]")
+    if not aplicar:
+        console.print("\n[bold]Modo de teste:[/bold] nada foi mexido. Use --aplicar para executar.")
+        return
+    for linha in apply(trabalhos):
+        console.print(linha, markup=False, highlight=False)
+    if remove_empty_dirs(de):
+        console.print(f"Pasta antiga vazia foi para a lixeira: {de}", markup=False)
+
+
 @app.command("models")
 def models_command() -> None:
     """Lista os modelos suportados e o custo aproximado de memória."""
