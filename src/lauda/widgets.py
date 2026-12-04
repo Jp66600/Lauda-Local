@@ -37,11 +37,16 @@ except Exception:  # pragma: no cover
 _SUPERSAMPLE = 4
 
 #: A nuvem da zona de soltar é um PNG; o resto dos ícones é desenhado a traço.
-CLOUD_PNG = Path(__file__).parent / "resources" / "icons" / "upload-cloud.png"
+ICON_DIR = Path(__file__).parent / "resources" / "icons"
+CLOUD_PNG = ICON_DIR / "cloud.png"
+
+#: O desenho dos SVGs ocupa 19 dos 24 px (margem de 2,5): a imagem sai maior
+#: que `size` para o traço ter o tamanho que os ícones de linha tinham.
+_ICON_SCALE = 24 / 19
 
 
 @lru_cache(maxsize=8)
-def tinted_icon(path: str, size: int, color: str) -> Any:
+def tinted_icon(path: str, size: int, color: str, master: Any = None) -> Any:
     """Carrega um PNG e o repinta com a cor pedida, preservando a transparência.
 
     O arquivo entra só como forma: a cor vem sempre do tema, senão o ícone
@@ -56,7 +61,9 @@ def tinted_icon(path: str, size: int, color: str) -> Any:
         origem = origem.resize((size, size), _LANCZOS)
         pintada = Image.new("RGBA", origem.size, (*_hex_to_rgb(color), 0))
         pintada.putalpha(origem.getchannel("A"))
-        return ImageTk.PhotoImage(pintada)
+        # Sem `master` a imagem nasce na primeira janela Tk aberta, que pode
+        # não ser esta (ou já ter sido fechada).
+        return ImageTk.PhotoImage(pintada, master=master)
     except Exception:  # pragma: no cover - arquivo ausente ou corrompido
         return None
 
@@ -1126,6 +1133,37 @@ class RoundedScrollbar(tk.Canvas):
 # --------------------------------------------------------------------------- #
 # Ícones
 # --------------------------------------------------------------------------- #
+def _icon_image(canvas: tk.Canvas, name: str, px: int, color: str) -> Any:
+    """O PNG do ícone pintado em `color`, guardado na janela raiz.
+
+    A imagem precisa de uma referência viva, senão o Tk a apaga; e vale só
+    para o interpretador que a criou, por isso o cache mora na raiz e não no
+    módulo.
+    """
+    caminho = ICON_DIR / f"{name}.png"
+    if not caminho.is_file():
+        return None
+    raiz = canvas._root()
+    cache = raiz.__dict__.get("_lauda_icon_cache")
+    if cache is None:
+        cache = raiz.__dict__["_lauda_icon_cache"] = {}
+
+        # Solta as imagens ao fechar a janela, na thread do Tk. Deixadas para o
+        # coletor de lixo, podem ser apagadas noutra thread e o Tcl aborta.
+        def _soltar(event: tk.Event, raiz: tk.Misc = raiz) -> None:
+            if event.widget is raiz:
+                cache.clear()
+
+        raiz.bind("<Destroy>", _soltar, add="+")
+    chave = (name, px, color)
+    if chave not in cache:
+        imagem = tinted_icon(str(caminho), px, color, master=raiz)
+        if imagem is None:  # pragma: no cover - sem Pillow
+            return None
+        cache[chave] = imagem
+    return cache[chave]
+
+
 def draw_icon(
     canvas: tk.Canvas,
     name: str,
@@ -1143,6 +1181,12 @@ def draw_icon(
     ícones ou de arquivos PNG: assim acompanham a cor do tema sem precisar de
     duas cópias de cada imagem, e não entra nenhum arquivo novo no pacote.
     """
+    imagem = _icon_image(canvas, name, round(size * _ICON_SCALE), color)
+    if imagem is not None:
+        canvas.create_image(cx, cy, image=imagem, tags=tags)
+        return
+
+    # Sem Pillow ou sem o PNG: o desenho de linha de antes.
     r = size / 2
     left, top, right, bottom = cx - r, cy - r, cx + r, cy + r
 
@@ -1676,7 +1720,7 @@ class DropZone(RoundedSurface):
             18, cor_traco, tags="conteudo",
         )
         icone_y = topo + caixa_h / 2
-        self._cloud = tinted_icon(str(CLOUD_PNG), 74, cor_traco)
+        self._cloud = tinted_icon(str(CLOUD_PNG), 74, cor_traco, master=self)
         if self._cloud is not None:
             self.create_image(meio, icone_y, image=self._cloud, tags="conteudo")
         else:  # pragma: no cover - sem Pillow ou sem o arquivo

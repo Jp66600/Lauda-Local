@@ -6,13 +6,20 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ### Mudado
 
-- **Ícones redesenhados** a partir das referências enviadas (continuam
-  desenhados em código, em traço, e seguem a cor do tema): Transcrição vira
-  folha com linhas de texto; Legendas, uma claquete; Desempenho, gráfico com
-  eixos e barras crescentes; Configurações, engrenagem de oito dentes; Idioma,
-  globo com meridiano e paralelos; Qualidade, trilhos com botões vazados;
-  pasta com a aba à direita; o "?" da Ajuda agora é desenhado, sem depender da
-  fonte.
+- **Ícones novos.** Os 14 ícones da interface agora vêm de SVGs
+  (`src/lauda/resources/icons/svg/`, traço 1,75 em grade 24 × 24). O Tk não lê
+  SVG nem suaviza linhas, então `scripts/make_icons.py` gera PNGs 256 × 256 com
+  transparência, e o app os pinta na cor do tema (um arquivo serve para o claro
+  e o escuro). Saem suavizados no Linux e no Windows, ao contrário do desenho de
+  linha anterior, que fica como reserva se faltar o Pillow ou o PNG.
+- Formas: folha com linhas na Transcrição, claquete nas Legendas, gráfico com
+  eixos e barras crescentes, engrenagem, globo com meridianos, controles com
+  botões vazados, pasta, "?" desenhado na Ajuda, nuvem com seta na zona de
+  soltar (substitui `upload-cloud.png`), play, check e fechar.
+
+### Corrigido
+
+- `tinted_icon` criava a imagem na primeira janela Tk aberta, não na do widget.
 
 ## [0.19.0-beta] — 2026-12-04
 

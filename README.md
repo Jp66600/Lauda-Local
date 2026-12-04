@@ -55,9 +55,10 @@ Todos gerados por script a partir do código, então não envelhecem sozinhos:
 A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 
 **0.20.0-beta**
-- Ícones redesenhados: folha com linhas na Transcrição, claquete nas Legendas,
-  gráfico com eixos, engrenagem de oito dentes, globo com paralelos, controles
-  com botões vazados, pasta com aba à direita e "?" desenhado na Ajuda.
+- Ícones novos (14), desenhados em SVG e exibidos suavizados na cor do tema:
+  folha com linhas na Transcrição, claquete nas Legendas, gráfico com eixos,
+  engrenagem, globo, controles, pasta, ajuda, nuvem de envio, play, check e
+  fechar.
 
 **0.19.0-beta**
 - Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,

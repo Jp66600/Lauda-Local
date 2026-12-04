@@ -1,12 +1,14 @@
-"""Ícones redesenhados a partir das referências de dez/2026 (icones-lauda-novos)."""
+"""Ícones da 0.20: SVGs (fonte) → PNGs com transparência, pintados na cor do tema."""
 
 from __future__ import annotations
 
 import tkinter as tk
+from pathlib import Path
 
 import pytest
+from PIL import Image
 
-from lauda.widgets import draw_icon
+from lauda.widgets import ICON_DIR, draw_icon
 
 NOMES = ("plus", "doc", "transcript", "folder", "chart", "gear", "globe",
          "sliders", "play", "check", "close", "film", "help", "cloud")
@@ -24,81 +26,66 @@ def tela():
     root.destroy()
 
 
-def _desenha(canvas, nome, tamanho=40):
-    canvas.delete("all")
-    draw_icon(canvas, nome, 50, 50, tamanho, "#123456")
-    return canvas.find_all()
-
-
-def _linhas_horizontais(canvas, itens):
-    total = 0
-    for item in itens:
-        if canvas.type(item) != "line":
-            continue
-        c = canvas.coords(item)
-        if len(c) == 4 and abs(c[1] - c[3]) < 0.01 and abs(c[0] - c[2]) > 4:
-            total += 1
-    return total
+@pytest.mark.parametrize("nome", NOMES)
+def test_cada_icone_tem_svg_e_png_transparente(nome):
+    assert (ICON_DIR / "svg" / f"{nome}.svg").is_file()
+    with Image.open(ICON_DIR / f"{nome}.png") as png:
+        assert png.mode == "RGBA"
+        alfa = png.getchannel("A")
+        assert alfa.getpixel((0, 0)) == 0, "canto transparente de verdade"
+        assert alfa.getextrema()[1] == 255, "o traço existe"
 
 
 @pytest.mark.parametrize("nome", NOMES)
-def test_icone_cabe_no_quadrado(tela, nome):
-    itens = _desenha(tela, nome)
-    assert itens
-    x1, y1, x2, y2 = tela.bbox(*itens)
-    # 40 px centrados em 50 + espessura do traço.
-    assert x1 >= 27 and y1 >= 27 and x2 <= 73 and y2 <= 73
+def test_icone_vira_uma_imagem_centrada(tela, nome):
+    draw_icon(tela, nome, 50, 40, 20, "#123456", tags="icone")
+    itens = tela.find_withtag("icone")
+    assert len(itens) == 1 and tela.type(itens[0]) == "image"
+    assert tela.coords(itens[0]) == [50.0, 40.0]
 
 
-@pytest.mark.parametrize("nome", NOMES)
-def test_icone_nao_depende_de_fonte(tela, nome):
-    # Texto num ícone sai na fonte que o Tk tiver (bitmap no Linux deste PC).
-    assert all(tela.type(i) != "text" for i in _desenha(tela, nome))
+def test_icone_tem_a_cor_pedida(tela):
+    draw_icon(tela, "plus", 50, 50, 20, "#123456", tags="icone")
+    nome = tela.itemcget(tela.find_withtag("icone")[0], "image")
+    largura = int(tela.tk.call("image", "width", nome))
+    cores = {
+        tuple(int(v) for v in tela.tk.call(nome, "get", x, largura // 2))
+        for x in range(largura)
+        if tela.tk.call(nome, "transparency", "get", x, largura // 2) == 0
+    }
+    assert (0x12, 0x34, 0x56) in cores
 
 
-def test_transcricao_e_folha_com_linhas_de_texto(tela):
-    itens = _desenha(tela, "transcript")
-    assert all(tela.type(i) != "oval" for i in itens)
-    assert _linhas_horizontais(tela, itens) >= 3
+def test_mesma_cor_e_tamanho_reaproveitam_a_imagem(tela):
+    draw_icon(tela, "gear", 50, 50, 20, "#123456", tags="a")
+    draw_icon(tela, "gear", 20, 20, 20, "#123456", tags="b")
+    draw_icon(tela, "gear", 20, 20, 20, "#654321", tags="c")
+    a, b, c = (tela.itemcget(tela.find_withtag(t)[0], "image") for t in "abc")
+    assert a == b and a != c
 
 
-def test_grafico_tem_eixos_e_barras_crescentes(tela):
-    itens = [i for i in _desenha(tela, "chart") if tela.type(i) == "line"]
-    eixo = [i for i in itens if len(tela.coords(i)) == 6]
-    assert eixo, "eixo em L (três pontos)"
-    barras = sorted(
-        (tela.coords(i) for i in itens if i not in eixo), key=lambda c: c[0]
-    )
-    alturas = [max(c[1::2]) - min(c[1::2]) for c in barras]
-    assert len(alturas) == 3 and alturas == sorted(alturas)
+def test_nome_desconhecido_nao_quebra(tela):
+    draw_icon(tela, "nao-existe", 50, 50, 20, "#123456", tags="x")
+    assert tela.find_withtag("x")
 
 
-def test_engrenagem_tem_oito_dentes(tela):
-    poligonos = [i for i in _desenha(tela, "gear") if tela.type(i) == "polygon"]
-    assert len(poligonos) == 1 and len(tela.coords(poligonos[0])) == 8 * 4 * 2
+def test_zona_de_soltar_usa_a_nuvem_nova():
+    from lauda import widgets
+
+    assert Path(widgets.CLOUD_PNG).name == "cloud.png"
 
 
-def test_globo_tem_meridiano_e_paralelos(tela):
-    itens = _desenha(tela, "globe")
-    assert _linhas_horizontais(tela, itens) >= 3
-    verticais = [
-        i for i in itens if tela.type(i) == "line"
-        and abs(tela.coords(i)[0] - tela.coords(i)[2]) < 0.01
-    ]
-    assert verticais
-
-
-def test_controles_tem_botoes_vazados(tela):
-    ovais = [i for i in _desenha(tela, "sliders") if tela.type(i) == "oval"]
-    assert len(ovais) == 2
-    assert all(tela.itemcget(i, "fill") == "" for i in ovais)
-
-
-def test_legendas_e_uma_claquete(tela):
-    itens = _desenha(tela, "film")
-    diagonais = [
-        i for i in itens if tela.type(i) == "line" and len(tela.coords(i)) == 4
-        and abs(tela.coords(i)[0] - tela.coords(i)[2]) > 0.5
-        and abs(tela.coords(i)[1] - tela.coords(i)[3]) > 0.5
-    ]
-    assert len(diagonais) >= 2, "listras inclinadas da claquete"
+def test_fechar_a_janela_libera_as_imagens_na_hora():
+    # Se ficarem para o coletor de lixo, podem ser apagadas noutra thread e o
+    # Tcl derruba o processo ("Illegal instruction" no meio da suíte).
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:  # pragma: no cover - sem display
+        pytest.skip(f"sem display: {exc}")
+    root.withdraw()
+    canvas = tk.Canvas(root)
+    draw_icon(canvas, "plus", 10, 10, 20, "#123456")
+    cache = root.__dict__["_lauda_icon_cache"]
+    assert cache
+    root.destroy()
+    assert not cache
