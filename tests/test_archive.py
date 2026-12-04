@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import zipfile
 from pathlib import Path
 
 from conftest import ffmpeg_required
 
 from lauda import pipeline
-from lauda.archive import write_archive
+from lauda.archive import locate_job, write_archive
 from lauda.config import WORK_DIRNAME, JobOptions, OutputPaths
 
 
@@ -93,3 +94,44 @@ def test_falha_ao_zipar_nao_custa_o_trabalho(silent_video: Path, tmp_path: Path,
     assert "zip" not in result.outputs
     assert any("disco cheio" in falha for falha in result.partial_failures)
     assert (saida / WORK_DIRNAME / f"{silent_video.stem}.report.txt").exists()
+
+
+# ------------------------------------------------ zip na pasta do trabalho --
+
+
+def _job_paths(tmp_path: Path) -> OutputPaths:
+    raiz = tmp_path / "Lauda-Transcrições"
+    base = raiz / WORK_DIRNAME
+    base.mkdir(parents=True)
+    return OutputPaths(
+        base_dir=base, stem="aula", job_dir=raiz / "x_03-12-2026", job_name="x_03-12-2026"
+    )
+
+
+def test_zip_nasce_na_pasta_do_trabalho_com_o_nome_dela(tmp_path: Path):
+    paths = _job_paths(tmp_path)
+    paths.report_txt.write_text("laudo", encoding="utf-8")
+
+    destino = write_archive(paths)
+
+    assert destino == tmp_path / "Lauda-Transcrições" / "x_03-12-2026" / "x_03-12-2026.zip"
+    with zipfile.ZipFile(destino) as pacote:
+        assert pacote.namelist() == ["x_03-12-2026/aula.report.txt"]
+
+
+def test_localiza_o_trabalho_pelo_json(tmp_path: Path):
+    paths = _job_paths(tmp_path)
+    paths.data_json.write_text(
+        json.dumps({"outputs": {"zip": str(paths.archive)}}), encoding="utf-8"
+    )
+
+    achado = locate_job(paths.base_dir, "aula")
+
+    assert achado.archive == paths.archive
+    assert achado.job_name == "x_03-12-2026"
+
+
+def test_sem_json_o_trabalho_e_o_do_formato_antigo(tmp_path: Path):
+    base = tmp_path / WORK_DIRNAME
+    base.mkdir()
+    assert locate_job(base, "aula").archive == tmp_path / "aula.zip"

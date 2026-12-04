@@ -214,6 +214,10 @@ class OutputPaths:
 
     base_dir: Path
     stem: str
+    #: A pasta visível do trabalho em `Lauda-Transcrições/` e o nome dela. Sem
+    #: elas, o zip fica no formato antigo: `<saída>/<stem>.zip`.
+    job_dir: Path | None = None
+    job_name: str | None = None
 
     @property
     def report_txt(self) -> Path:
@@ -242,7 +246,9 @@ class OutputPaths:
 
     @property
     def archive(self) -> Path:
-        """O .zip do trabalho, na pasta de saída (acima da pasta de trabalho)."""
+        """O .zip do trabalho: na pasta dele, ou (formato antigo) na de saída."""
+        if self.job_dir is not None:
+            return self.job_dir / f"{self.job_name or self.job_dir.name}.zip"
         return self.base_dir.parent / f"{self.stem}.zip"
 
 
