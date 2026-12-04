@@ -222,8 +222,9 @@ def _point_json_at(work_dir: Path, stem: str, zip_path: Path) -> None:
         dados_path.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def apply(jobs: list[Job], trash: Callable[[Path], None] = _gio_trash) -> list[str]:
+def apply(jobs: list[Job], trash: Callable[[Path], None] | None = None) -> list[str]:
     """Executa o plano. Devolve uma linha por passo, para o relatório."""
+    trash = trash or _gio_trash
     linhas: list[str] = []
     for job in jobs:
         job.work_dir.mkdir(parents=True, exist_ok=True)
@@ -266,8 +267,9 @@ def describe(jobs: list[Job]) -> list[str]:
     return linhas
 
 
-def remove_empty_dirs(root: Path, trash: Callable[[Path], None] = _gio_trash) -> bool:
+def remove_empty_dirs(root: Path, trash: Callable[[Path], None] | None = None) -> bool:
     """Leva `root` para a lixeira se não sobrou arquivo nenhum dentro."""
+    trash = trash or _gio_trash
     if root.is_dir() and not any(p.is_file() for p in root.rglob("*")):
         trash(root)
         return True

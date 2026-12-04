@@ -130,6 +130,7 @@ def test_cli_reorganizar_sem_aplicar_so_mostra(tmp_path: Path, monkeypatch):
     from lauda import cli
 
     c = _cenario(tmp_path)
+    monkeypatch.setattr(cli, "TITLE_CACHE", tmp_path / "titulos.json")
     monkeypatch.setattr("lauda.summarize.suggest_title", lambda _t, _o: ("Reunião de obra", "ok"))
     monkeypatch.setattr("lauda.summarize.ensure_ollama", lambda _o: (True, None))
     antes = sorted(str(p) for p in tmp_path.rglob("*"))
@@ -141,4 +142,26 @@ def test_cli_reorganizar_sem_aplicar_so_mostra(tmp_path: Path, monkeypatch):
 
     assert saida.exit_code == 0, saida.output
     assert "reuniao-de-obra_25-11-2026" in saida.output
-    assert sorted(str(p) for p in tmp_path.rglob("*")) == antes
+    depois = sorted(str(p) for p in tmp_path.rglob("*") if p.name != "titulos.json")
+    assert depois == antes
+
+
+def test_aplicar_usa_os_titulos_que_o_teste_mostrou(tmp_path: Path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from lauda import cli
+
+    c = _cenario(tmp_path)
+    monkeypatch.setattr(cli, "TITLE_CACHE", tmp_path / "titulos.json")
+    monkeypatch.setattr("lauda.reorganize._gio_trash", lambda _p: None)
+    monkeypatch.setattr("lauda.summarize.ensure_ollama", lambda _o: (True, None))
+    args = ["reorganizar", "--de", str(c["antigo"]), "--midia", str(c["videos"]),
+            "--para", str(c["novo"])]
+
+    monkeypatch.setattr("lauda.summarize.suggest_title", lambda _t, _o: ("Primeira ideia", "ok"))
+    CliRunner().invoke(cli.app, args)
+    monkeypatch.setattr("lauda.summarize.suggest_title", lambda _t, _o: ("Outra ideia", "ok"))
+    saida = CliRunner().invoke(cli.app, [*args, "--aplicar"])
+
+    assert saida.exit_code == 0, saida.output
+    assert (c["novo"] / "primeira-ideia_25-11-2026").is_dir()

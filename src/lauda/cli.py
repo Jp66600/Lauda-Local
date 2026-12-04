@@ -503,6 +503,12 @@ def disco_command(
         )
 
 
+#: Títulos do modo de teste de `reorganizar`, para o `--aplicar` criar
+#: exatamente as pastas que foram mostradas (o modelo não repete palavra por
+#: palavra). Chave: hash do texto da transcrição.
+TITLE_CACHE = Path.home() / ".lauda" / "titulos-reorganizar.json"
+
+
 @app.command("reorganizar")
 def reorganizar_command(
     de: Path = typer.Option(..., "--de", help="Pasta antiga de saída do Lauda."),
@@ -526,16 +532,33 @@ def reorganizar_command(
     _ok, proc = summarize.ensure_ollama(opcoes)
     motivos: list[str] = []
 
+    import hashlib
+    import json
+
+    try:
+        guardados: dict[str, str | None] = json.loads(TITLE_CACHE.read_text("utf-8"))
+    except (OSError, ValueError):
+        guardados = {}
+
     def titulo(texto: str) -> str | None:
+        chave = hashlib.sha256(texto.encode("utf-8")).hexdigest()
+        if chave in guardados:
+            return guardados[chave]
         valor, motivo = summarize.suggest_title(texto, opcoes)
         if valor is None:
             motivos.append(motivo)
+        guardados[chave] = valor
         return valor
 
     try:
         trabalhos = plan(de, list(midia), para, titulo)
     finally:
         summarize.stop_ollama(proc)
+    try:
+        TITLE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        TITLE_CACHE.write_text(json.dumps(guardados, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        console.print(f"[yellow]Não guardei os títulos: {exc}[/yellow]")
 
     for linha in describe(trabalhos):
         console.print(linha, markup=False, highlight=False)
