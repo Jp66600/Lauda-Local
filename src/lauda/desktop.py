@@ -682,6 +682,7 @@ class LaudaApp:
             "fast": self.var_fast,
             "open_folder": self.var_open_folder,
             "subs_beside": self.var_subs_beside,
+            "move_original": self.var_move_original,
         }
         self._restore_prefs()
         for variavel in self._prefs_vars.values():
@@ -731,7 +732,7 @@ class LaudaApp:
         # uma vez só: depois disso a escolha volta a ser de quem usa.
         interruptores = [
             "diarize", "words", "srt", "vtt", "visual", "summarize", "fast",
-            "open_folder", "subs_beside",
+            "open_folder", "subs_beside", "move_original",
         ]
         if int(guardado.get("prefs_version") or 0) < PREFS_VERSION:
             interruptores.remove("srt")
@@ -1028,6 +1029,8 @@ class LaudaApp:
         self.var_vtt = tk.BooleanVar(value=False)
         self.var_visual = tk.BooleanVar(value=False)
         self.var_summarize = tk.BooleanVar(value=False)
+        # Leva o original para Lauda-Transcrições/<assunto>_<data>/ no fim.
+        self.var_move_original = tk.BooleanVar(value=True)
         # Preferências de depois do trabalho. Ficam em Configurações, não aqui:
         # não mudam o que é processado, só o que acontece quando termina.
         self.var_open_folder = tk.BooleanVar(value=True)
@@ -1039,6 +1042,7 @@ class LaudaApp:
             ("Gerar legenda .srt", self.var_srt),
             ("Gerar legenda .vtt", self.var_vtt),
             ("Extrair miniaturas (só vídeo)", self.var_visual),
+            ("Mover o original para a pasta do trabalho", self.var_move_original),
         ):
             self._switch(body, row, texto, variavel)
             row += 1
@@ -2281,6 +2285,9 @@ class LaudaApp:
             "summarize": self.var_summarize.get(),
             "limits": self.limits,
             "batch_size": BATCH_SIZE if self.var_fast.get() else 0,
+            # A pasta de cada trabalho leva o assunto no nome (Ollama local).
+            "auto_title": True,
+            "move_original": self.var_move_original.get(),
         }
 
     def start(self) -> None:
@@ -2924,7 +2931,9 @@ class LaudaApp:
 
     def _after_job(self, result: JobResult) -> None:
         """As preferências de pós-trabalho, todas em um lugar só."""
-        if self.var_subs_beside.get():
+        # Original movido: a legenda já está no zip, junto dele; copiar para a
+        # pasta de onde ele saiu só deixaria lixo para trás.
+        if self.var_subs_beside.get() and "original" not in result.outputs:
             self._extra_outputs = self._copy_subtitles_beside_source(result)
         else:
             self._extra_outputs = []
@@ -2933,6 +2942,8 @@ class LaudaApp:
         # Explorador. Abre uma vez, quando o último termina.
         if self.var_open_folder.get() and not self.pending:
             destino = Path(self.folder_var.get().strip() or str(PROJECT_ROOT / "saida"))
+            if result.outputs.get("zip"):
+                destino = Path(result.outputs["zip"]).parent
             if destino.exists():
                 self._reveal(destino)
 

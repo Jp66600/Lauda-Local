@@ -126,6 +126,14 @@ def run_command(
     summarize: bool = typer.Option(
         False, "--summarize", help="Bloco de resumo via Ollama local, se disponível."
     ),
+    mover_original: bool = typer.Option(
+        True, "--mover-original/--nao-mover-original",
+        help="Levar o original para Lauda-Transcrições/<assunto>_<data>/ no fim.",
+    ),
+    titulo_auto: bool = typer.Option(
+        True, "--titulo-auto/--sem-titulo-auto",
+        help="Nomear a pasta do trabalho pelo assunto (Ollama local).",
+    ),
     cpu: int = typer.Option(
         100, "--cpu", min=10, max=100, help="Limite de CPU em % (vira nº de threads)."
     ),
@@ -199,6 +207,8 @@ def run_command(
             write_json=json_out,
             visual=visual,
             summarize=summarize,
+            auto_title=titulo_auto,
+            move_original=mover_original,
             top_words=top_words,
             keep_temp=keep_temp,
             initial_prompt=initial_prompt,

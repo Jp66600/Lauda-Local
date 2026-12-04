@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from lauda.config import JobOptions
 from lauda import summarize
+from lauda.config import JobOptions
 from lauda.summarize import (
     ensure_ollama,
     ollama_available,

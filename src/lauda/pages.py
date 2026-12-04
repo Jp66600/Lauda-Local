@@ -21,9 +21,10 @@ from tkinter import messagebox, ttk
 from typing import Any
 
 from . import APP_NAME, history, serialize
-from .archive import write_archive
-from .config import WORK_DIRNAME, OutputPaths
+from .archive import locate_job, write_archive
+from .config import WORK_DIRNAME
 from .cues import DENSITY_LABELS
+from .organize import JOB_ROOT_DIRNAME
 from .subtitles import write_srt, write_vtt
 from .widgets import RoundedButton, RoundedCard, RoundedScrollbar, TabButton, mix
 
@@ -208,9 +209,9 @@ class FileTabsPage:
         return entradas
 
     def _folders(self) -> list[Path]:
-        """Onde há resultado: a pasta de trabalho e, de versões antigas, a de saída."""
+        """Onde há resultado: a de Lauda-Transcrições e, de versões antigas, as outras."""
         pasta = Path(self.app.folder_var.get().strip() or ".")
-        return [pasta / WORK_DIRNAME, pasta]
+        return [pasta / JOB_ROOT_DIRNAME / WORK_DIRNAME, pasta / WORK_DIRNAME, pasta]
 
     def _history_index(self) -> dict[str, history.HistoryEntry]:
         """Casa arquivo com trabalho pela **base** do caminho de saída."""
@@ -379,7 +380,7 @@ class FileTabsPage:
                 log.info("Legenda gerada de %s", arquivo.name)
             if feitos > antes and arquivo.parent.name == WORK_DIRNAME:
                 try:
-                    write_archive(OutputPaths(arquivo.parent, Path(base).name))
+                    write_archive(locate_job(arquivo.parent, Path(base).name))
                 except OSError as exc:
                     log.warning("Não consegui atualizar o zip de %s: %s", base, exc)
                     falharam.append(f"{Path(base).name}.zip: {exc}")
@@ -411,7 +412,7 @@ class FileTabsPage:
         """O zip do trabalho, quando houver: a pasta de trabalho fica oculta."""
         if arquivo.parent.name == WORK_DIRNAME:
             sufixo = next(s for s in self.spec.suffixes if arquivo.name.endswith(s))
-            pacote = arquivo.parent.parent / f"{arquivo.name[: -len(sufixo)]}.zip"
+            pacote = locate_job(arquivo.parent, arquivo.name[: -len(sufixo)]).archive
             if pacote.exists():
                 return pacote
         return arquivo

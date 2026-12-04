@@ -50,6 +50,9 @@ def app(tk_root, tmp_path: Path, monkeypatch):
     instance.folder_var.set(str(tmp_path))
     # Teste não pode abrir janela do Explorador na máquina de quem roda a suíte.
     instance.var_open_folder.set(False)
+    # Os vídeos de teste são compartilhados: mover o original só onde o teste
+    # trabalha numa cópia.
+    instance.var_move_original.set(False)
     try:
         yield instance
     finally:
@@ -118,7 +121,16 @@ def test_selecao_de_modelo_e_idioma_viram_valores_reais(app):
 @ffmpeg_required
 def test_processa_e_mostra_a_previa_na_janela(app, silent_video: Path, tmp_path: Path):
     """Fluxo completo: escolher arquivo, processar, ver o relatório na aba."""
-    app.input_path = silent_video
+    import shutil
+
+    from lauda.organize import JOB_ROOT_DIRNAME, job_folder_name
+
+    origem = tmp_path / "entrada" / silent_video.name
+    origem.parent.mkdir()
+    shutil.copy(silent_video, origem)
+    nome = job_folder_name(None, origem, None)
+    app.var_move_original.set(True)
+    app.input_path = origem
     app.start()
     _pump(app)
 
@@ -133,9 +145,12 @@ def test_processa_e_mostra_a_previa_na_janela(app, silent_video: Path, tmp_path:
     assert "ARQUIVOS GERADOS" in arquivos
     assert "report.txt" in arquivos
 
-    # Os arquivos existem mesmo, na pasta escolhida no passo 2.
-    assert (tmp_path / f"{silent_video.stem}.zip").exists()
-    gerado = tmp_path / ".arquivos" / f"{silent_video.stem}.report.txt"
+    # Os arquivos existem mesmo, na pasta do trabalho dentro da escolhida.
+    raiz = tmp_path / JOB_ROOT_DIRNAME
+    assert (raiz / nome / f"{nome}.zip").exists()
+    assert (raiz / nome / origem.name).exists(), "o original foi para a pasta"
+    assert not origem.exists()
+    gerado = raiz / ".arquivos" / f"{silent_video.stem}.report.txt"
     assert gerado.exists()
 
     for button in (app.page_report.button_folder, app.page_report.button_copy,
@@ -2347,6 +2362,7 @@ def test_gerar_legenda_que_faltava_atualiza_o_zip(app):
     import zipfile
 
     from tests_helpers import make_result
+
     from lauda.serialize import write_json
     from lauda.types import SegmentInfo
 
@@ -2361,3 +2377,75 @@ def test_gerar_legenda_que_faltava_atualiza_o_zip(app):
     assert (pasta / "aula.srt").exists()
     with zipfile.ZipFile(pasta.parent / "aula.zip") as pacote:
         assert "aula/aula.srt" in pacote.namelist()
+
+
+# --- pasta por trabalho em Lauda-Transcrições -------------------------------
+
+def _trabalho_novo(app, stem: str, nome: str) -> tuple[Path, Path]:
+    """Um trabalho no formato novo: soltos em .arquivos, zip na pasta dele."""
+    import json
+
+    raiz = Path(app.folder_var.get()) / "Lauda-Transcrições"
+    soltos = raiz / ".arquivos"
+    soltos.mkdir(parents=True, exist_ok=True)
+    pacote = raiz / nome / f"{nome}.zip"
+    pacote.parent.mkdir()
+    pacote.write_bytes(b"zip")
+    (soltos / f"{stem}.transcript.txt").write_text("texto", encoding="utf-8")
+    (soltos / f"{stem}.data.json").write_text(
+        json.dumps({"outputs": {"zip": str(pacote)}}), encoding="utf-8"
+    )
+    return soltos, pacote
+
+
+def test_abas_leem_a_pasta_lauda_transcricoes(app):
+    soltos, _ = _trabalho_novo(app, "aula", "aula-de-tom_03-12-2026")
+    caminhos = {entrada.path for entrada in app.page_transcript.entries()}
+    assert soltos / "aula.transcript.txt" in caminhos
+
+
+def test_botao_da_pasta_mostra_o_zip_da_pasta_do_trabalho(app, monkeypatch):
+    revelados: list[Path] = []
+    monkeypatch.setattr(app, "_reveal_in_folder", revelados.append)
+    _, pacote = _trabalho_novo(app, "aula", "aula-de-tom_03-12-2026")
+    app.page_transcript.rebuild()
+
+    app.page_transcript.open_folder()
+
+    assert revelados == [pacote]
+
+
+def test_opcoes_do_app_ligam_titulo_e_mover_original(app):
+    app.var_move_original.set(True)
+    opcoes = app._options_snapshot()
+    assert opcoes["auto_title"] is True
+    assert opcoes["move_original"] is True
+    app.var_move_original.set(False)
+    assert app._options_snapshot()["move_original"] is False
+    assert "move_original" in app._prefs_vars
+
+
+def test_original_movido_nao_deixa_legenda_para_tras(app, tmp_path: Path):
+    from tests_helpers import make_result
+
+    legenda = tmp_path / "x.srt"
+    legenda.write_text("1", encoding="utf-8")
+    resultado = make_result("Oi.")
+    resultado.outputs = {"srt": str(legenda), "original": str(tmp_path / "p" / "v.mp4")}
+    app.input_path = tmp_path / "fora" / "v.mp4"
+    app.var_subs_beside.set(True)
+
+    app._after_job(resultado)
+
+    assert app._extra_outputs == []
+    assert not (tmp_path / "fora").exists()
+
+
+def test_cli_tem_as_opcoes_novas():
+    from typer.testing import CliRunner
+
+    from lauda.cli import app as cli_app
+
+    ajuda = CliRunner().invoke(cli_app, ["run", "--help"], env={"COLUMNS": "200"}).output
+    assert "--mover-original" in ajuda
+    assert "--titulo-auto" in ajuda
