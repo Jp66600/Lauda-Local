@@ -54,6 +54,14 @@ Todos gerados por script a partir do código, então não envelhecem sozinhos:
 
 A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 
+**0.18.0-beta**
+- **Cada trabalho na sua pasta**, em `Lauda-Transcrições/<assunto>_<DD-MM-AAAA>/`,
+  com o arquivo original e a transcrição em zip. O assunto vem do Ollama local
+  (ligado e desligado pelo próprio Lauda); sem ele, a pasta leva o nome do
+  arquivo. O original só é movido depois que o zip está pronto.
+- `lauda reorganizar` leva os trabalhos antigos para o mesmo formato (com modo
+  de teste antes de mexer em qualquer coisa).
+
 **0.17.0-beta**
 - **A placa AMD, Intel ou integrada agora transcreve**, por um segundo motor
   (ONNX Runtime + DirectML). Quem decide se ela entra é uma **medição feita na

@@ -2,6 +2,26 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.18.0-beta] — 2026-12-04
+
+### Adicionado
+
+- **Uma pasta por trabalho** em `<saída>/Lauda-Transcrições/<assunto>_<DD-MM-AAAA>/`
+  (`organize.py`), com o original e o zip. A data vem dos metadados do arquivo,
+  do nome dele ou da modificação, nessa ordem; nomes repetidos ganham `-2`, `-3`.
+- **Assunto pelo Ollama** (`suggest_title`): o Lauda liga o Ollama se precisar e
+  desliga ao terminar. Sem ele, ou com transcrição curta, vale o nome do arquivo.
+- **Mover o original** para a pasta do trabalho, só depois do zip pronto e sem
+  nunca sobrescrever. Interruptor no app; na CLI `--mover-original/--nao-mover-original`
+  e `--titulo-auto/--sem-titulo-auto`.
+- `lauda reorganizar`: migra trabalhos antigos para o formato novo. Sem
+  `--aplicar` só mostra o plano; cópias repetidas vão para a lixeira apenas se
+  forem idênticas, e nada com vídeo ou áudio dentro vai para a lixeira.
+
+### Mudado
+
+- Os arquivos soltos que as abas do app leem ficam em `Lauda-Transcrições/.arquivos/`.
+
 ## [0.17.0-beta] — 2026-09-25
 
 ### Adicionado
