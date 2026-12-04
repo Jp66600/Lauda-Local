@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from lauda.config import JobOptions
-from lauda.summarize import ollama_available, pull_model, summarize_transcript
+from lauda import summarize
+from lauda.summarize import (
+    ensure_ollama,
+    ollama_available,
+    pull_model,
+    suggest_title,
+    summarize_transcript,
+)
 
 _ANSWER = {
     "resumo": "Duas pessoas discutem um projeto que roda totalmente offline.",
@@ -25,6 +33,9 @@ class _FakeOllama(BaseHTTPRequestHandler):
     # O modelo pode falar antes do JSON; o parser precisa aguentar isso.
     wrap_answer = False
     pull_events: list[dict] = []
+    #: Troca a resposta do chat (o título da pasta pede outro JSON).
+    answer: dict | None = None
+    last_body: dict = {}
 
     def _send(self, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -42,7 +53,9 @@ class _FakeOllama(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(length)
+        raw = self.rfile.read(length)
+        if self.path == "/api/chat":
+            type(self).last_body = json.loads(raw or b"{}")
         if self.path == "/api/pull":
             corpo = b"".join(
                 (json.dumps(evento) + chr(10)).encode("utf-8") for evento in self.pull_events
@@ -53,7 +66,7 @@ class _FakeOllama(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(corpo)
             return
-        content = json.dumps(_ANSWER, ensure_ascii=False)
+        content = json.dumps(self.answer or _ANSWER, ensure_ascii=False)
         if self.wrap_answer:
             content = f"Claro! Aqui vai:\n{content}\nEspero ter ajudado."
         self._send({"message": {"role": "assistant", "content": content}})
@@ -276,3 +289,74 @@ def test_host_invalido_nao_tenta_baixar(tmp_path: Path):
     ok, mensagem = pull_model(_options("file:///etc", tmp_path), "qwen3:14b")
     assert ok is False
     assert "http://" in mensagem
+
+
+# ------------------------------------------------- título da pasta do trabalho --
+
+_FALA = " ".join(["palavra"] * 40)
+
+
+def test_titulo_vem_do_modelo_sem_raciocinio(fake_ollama: str, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(_FakeOllama, "answer", {"titulo": "Orçamento da obra"})
+    titulo, motivo = suggest_title(_FALA, _options(fake_ollama, tmp_path))
+    assert (titulo, motivo) == ("Orçamento da obra", "ok")
+    assert _FakeOllama.last_body.get("think") is False
+
+
+def test_titulo_com_transcricao_curta_nao_chama_o_modelo(tmp_path: Path, monkeypatch):
+    def nao_pode(*_a, **_k):
+        raise AssertionError("não devia chamar o Ollama")
+
+    monkeypatch.setattr(summarize, "ensure_ollama", nao_pode)
+    titulo, motivo = suggest_title("só cinco palavras aqui hoje", _options("http://x", tmp_path))
+    assert titulo is None
+    assert motivo
+
+
+def test_titulo_sem_ollama_nem_binario_devolve_motivo(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(summarize.shutil, "which", lambda _nome: None)
+    titulo, motivo = suggest_title(_FALA, _options("http://127.0.0.1:9", tmp_path))
+    assert titulo is None
+    assert "Ollama" in motivo
+
+
+def test_titulo_com_erro_no_chat_devolve_motivo(fake_ollama: str, tmp_path: Path, monkeypatch):
+    def quebra(*_a, **_k):
+        raise urllib.error.URLError("caiu")
+
+    monkeypatch.setattr(summarize, "_chat", quebra)
+    titulo, motivo = suggest_title(_FALA, _options(fake_ollama, tmp_path))
+    assert titulo is None
+    assert motivo
+
+
+def test_ollama_no_ar_nao_e_ligado_de_novo(fake_ollama: str, tmp_path: Path, monkeypatch):
+    def nao_pode(*_a, **_k):
+        raise AssertionError("não devia ligar o Ollama")
+
+    monkeypatch.setattr(summarize.subprocess, "Popen", nao_pode)
+    assert ensure_ollama(_options(fake_ollama, tmp_path)) == (True, None)
+
+
+def test_ollama_fora_e_ligado_e_esperado(tmp_path: Path, monkeypatch):
+    respostas = iter([(None, "fora"), (None, "fora"), (["qwen3:8b"], "ok")])
+    monkeypatch.setattr(summarize, "list_models", lambda _o: next(respostas))
+    monkeypatch.setattr(summarize.shutil, "which", lambda _nome: "/bin/ollama")
+    monkeypatch.setattr(summarize.time, "sleep", lambda _s: None)
+    lancados: list[list[str]] = []
+
+    class _Proc:
+        def __init__(self, cmd, **_k):
+            lancados.append(cmd)
+
+    monkeypatch.setattr(summarize.subprocess, "Popen", _Proc)
+    ok, proc = ensure_ollama(_options("http://127.0.0.1:9", tmp_path))
+    assert ok and isinstance(proc, _Proc)
+    assert lancados == [["/bin/ollama", "serve"]]
+
+
+def test_titulo_com_resposta_sem_json_devolve_motivo(fake_ollama: str, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(summarize, "_chat", lambda *_a, **_k: "não sei")
+    titulo, motivo = suggest_title(_FALA, _options(fake_ollama, tmp_path))
+    assert titulo is None
+    assert motivo

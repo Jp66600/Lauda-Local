@@ -13,6 +13,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
+import subprocess
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -202,21 +205,32 @@ def _pull_label(status: str, feito: object, total: object) -> str:
     ).replace(".", ",")
 
 
-def _chat(options: JobOptions, prompt: str, model: str | None = None) -> str:
-    """Uma rodada de chat com o modelo local. Devolve o conteúdo bruto."""
+def _chat(
+    options: JobOptions,
+    prompt: str,
+    model: str | None = None,
+    *,
+    think: bool | None = None,
+) -> str:
+    """Uma rodada de chat com o modelo local. Devolve o conteúdo bruto.
+
+    `think=False` desliga o raciocínio dos modelos que pensam antes (qwen3):
+    para um título curto, pensar só gasta tempo.
+    """
     url = _safe_url(options.ollama_host, "/api/chat")
-    body = json.dumps(
-        {
-            "model": model or options.ollama_model,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0.2},
-            "messages": [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-        }
-    ).encode("utf-8")
+    corpo: dict[str, Any] = {
+        "model": model or options.ollama_model,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.2},
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    if think is not None:
+        corpo["think"] = think
+    body = json.dumps(corpo).encode("utf-8")
 
     request = urllib.request.Request(
         url, data=body, headers={"Content-Type": "application/json"}, method="POST"
@@ -347,3 +361,92 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
         action_items=_as_list(data.get("acoes")),
         quotes=_as_list(data.get("citacoes")),
     )
+
+
+# ------------------------------------------------- título da pasta do trabalho --
+
+#: Quanto da transcrição o título lê: o começo basta para dizer o assunto.
+_TITLE_CHARS = 6000
+#: Abaixo disto não há assunto a descobrir (vídeo mudo, "alô, testando").
+_TITLE_MIN_WORDS = 20
+
+
+def ensure_ollama(
+    options: JobOptions, wait: float = 30.0
+) -> tuple[bool, subprocess.Popen[bytes] | None]:
+    """Garante um Ollama no ar. `(ok, processo que ligamos ou None)`.
+
+    Já no ar: não mexe. Fora: roda `ollama serve` e espera até `wait` segundos.
+    Quem recebe um processo é quem desliga (`stop_ollama`).
+    """
+    if list_models(options)[0] is not None:
+        return True, None
+    binario = shutil.which("ollama")
+    if not binario:
+        return False, None
+    try:
+        proc = subprocess.Popen(
+            [binario, "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        log.warning("Não consegui ligar o Ollama: %s", exc)
+        return False, None
+    prazo = time.monotonic() + wait
+    while time.monotonic() < prazo:
+        if list_models(options)[0] is not None:
+            log.info("Ollama ligado pelo Lauda.")
+            return True, proc
+        time.sleep(0.5)
+    stop_ollama(proc)
+    return False, None
+
+
+def stop_ollama(proc: subprocess.Popen[bytes] | None) -> None:
+    """Desliga só o Ollama que o Lauda ligou."""
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    except (OSError, AttributeError):
+        return
+
+
+def suggest_title(text: str, options: JobOptions) -> tuple[str | None, str]:
+    """Título curto do assunto principal, para nomear a pasta. Nunca levanta."""
+    if len(text.split()) < _TITLE_MIN_WORDS:
+        return None, "transcrição curta demais para descobrir o assunto."
+
+    ok, proc = ensure_ollama(options)
+    if not ok:
+        return None, (
+            f"Ollama não respondeu em {options.ollama_host} e não deu para ligá-lo."
+        )
+    try:
+        names, motivo = list_models(options)
+        if names is None:
+            return None, motivo
+        modelo, motivo = pick_model(options, names)
+        if modelo is None:
+            return None, motivo
+        prompt = (
+            "Dê um título de 3 a 6 palavras, em português do Brasil, que diga o "
+            "assunto principal desta transcrição. Sem data, sem aspas. Responda "
+            'só com {"titulo": "..."}.\n\nTRANSCRIÇÃO:\n' + text[:_TITLE_CHARS]
+        )
+        try:
+            resposta = _parse_json_block(_chat(options, prompt, modelo, think=False))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            return None, f"o modelo não respondeu direito ({exc.__class__.__name__})."
+        bruto = resposta.get("titulo") if isinstance(resposta, dict) else None
+        titulo = str(bruto or "").strip()
+        if not titulo:
+            return None, "o modelo não devolveu um título."
+        return titulo, "ok"
+    finally:
+        stop_ollama(proc)
