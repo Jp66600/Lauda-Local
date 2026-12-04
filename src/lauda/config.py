@@ -86,6 +86,11 @@ class JobOptions:
     diarize: bool = False
     visual: bool = False
     summarize: bool = False
+    #: Nome da pasta do trabalho pelo assunto (Ollama). Desligado na biblioteca
+    #: e nos testes; o app e a CLI ligam.
+    auto_title: bool = False
+    #: Leva o original para a pasta do trabalho depois do zip pronto.
+    move_original: bool = False
 
     # Diarização
     diarize_backend: str = "auto"     # auto | pyannote | ecapa

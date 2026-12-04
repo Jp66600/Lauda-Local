@@ -15,6 +15,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from . import APP_NAME, APP_VERSION
@@ -39,7 +40,8 @@ from .probe import probe_media
 from .report import write_plain_transcript, write_report
 from .serialize import write_json
 from .subtitles import write_srt, write_vtt
-from .summarize import summarize_transcript
+from .organize import JOB_ROOT_DIRNAME, job_folder_name, move_into, resolve_job_dir
+from .summarize import suggest_title, summarize_transcript
 from .textstats import compute_stats
 from .transcribe import transcribe_audio
 from .types import (
@@ -217,8 +219,9 @@ def process_media(
     def already_done(stage: str) -> bool:
         return stage_index(stage) <= done_through
 
+    job_root = options.output_dir / JOB_ROOT_DIRNAME
     paths = OutputPaths(
-        base_dir=options.output_dir / WORK_DIRNAME, stem=safe_stem(options.input_path.stem)
+        base_dir=job_root / WORK_DIRNAME, stem=safe_stem(options.input_path.stem)
     )
 
     with temp_wav_path(keep=options.keep_temp) as temp_path:
@@ -402,6 +405,21 @@ def process_media(
     else:
         result.summary = SummaryInfo(available=False, reason="desligado (use --summarize).")
 
+    # ------------------------------------------------------- pasta do trabalho --
+    # Antes de gravar: o zip já nasce em Lauda-Transcrições/<assunto>_<data>/ e
+    # o laudo cita o caminho certo. Sem título, vale o nome do arquivo.
+    titulo: str | None = None
+    if options.auto_title:
+        report_progress("render", 0.9, "descobrindo o assunto para nomear a pasta")
+        base_titulo = result.summary.summary if result.summary.available else ""
+        titulo, motivo = suggest_title(base_titulo or result.text, options)
+        if titulo is None:
+            partial_failures.append(f"Nome da pasta: nome provisório ({motivo})")
+    job_dir = resolve_job_dir(
+        job_root, job_folder_name(titulo, options.input_path, probe.tags), options.input_path
+    )
+    paths = replace(paths, job_dir=job_dir, job_name=job_dir.name)
+
     # ----------------------------------------------------------------- render --
     # A conta da cobertura vem depois de tudo que mexe em segmento (align e
     # diarização) e antes de escrever: é ela que responde se o arquivo inteiro
@@ -459,6 +477,15 @@ def process_media(
             log.warning("Não consegui criar %s: %s", paths.archive, exc)
             del outputs["zip"]
             result.partial_failures.append(f"Zip: não foi criado ({exc}).")
+
+    # O original só sai do lugar com o zip pronto: se algo falhou antes, o
+    # arquivo continua onde o usuário o deixou.
+    if options.move_original and "zip" in outputs and paths.job_dir is not None:
+        try:
+            outputs["original"] = str(move_into(options.input_path, paths.job_dir))
+        except OSError as exc:
+            log.warning("Não consegui mover o original: %s", exc)
+            result.partial_failures.append(f"Original: não foi movido ({exc}).")
 
     # Concluiu: o ponto de retomada vira lixo e sai do disco.
     if store is not None:

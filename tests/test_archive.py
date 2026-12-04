@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from conftest import ffmpeg_required
 from lauda import pipeline
 from lauda.archive import locate_job, write_archive
 from lauda.config import WORK_DIRNAME, JobOptions, OutputPaths
+from lauda.organize import JOB_ROOT_DIRNAME, job_folder_name
 
 
 def _paths(tmp_path: Path, stem: str = "aula") -> OutputPaths:
@@ -62,24 +64,103 @@ def test_refazer_o_zip_substitui_o_anterior_sem_deixar_temporario(tmp_path: Path
     assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["aula.zip"]
 
 
+def _copia(video: Path, tmp_path: Path) -> Path:
+    """O original vai ser movido: os testes trabalham numa cópia."""
+    origem = tmp_path / "entrada" / video.name
+    origem.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(video, origem)
+    return origem
+
+
+def _pasta(origem: Path, assunto: str | None = None) -> str:
+    return job_folder_name(assunto, origem, None)
+
+
 @ffmpeg_required
-def test_pipeline_deixa_so_o_zip_a_vista(silent_video: Path, tmp_path: Path):
+def test_pipeline_deixa_so_a_pasta_do_trabalho_a_vista(silent_video: Path, tmp_path: Path):
+    origem = _copia(silent_video, tmp_path)
     saida = tmp_path / "saida"
-    result = pipeline.process_media(JobOptions(input_path=silent_video, output_dir=saida))
+    result = pipeline.process_media(JobOptions(input_path=origem, output_dir=saida))
 
-    stem = silent_video.stem
-    assert [p.name for p in saida.iterdir() if not p.name.startswith(".")] == [f"{stem}.zip"]
-    assert result.outputs["zip"] == str(saida / f"{stem}.zip")
-    assert (saida / WORK_DIRNAME / f"{stem}.report.txt").exists(), "as abas leem daqui"
+    stem = origem.stem
+    raiz = saida / JOB_ROOT_DIRNAME
+    nome = _pasta(origem)
+    assert [p.name for p in saida.iterdir()] == [JOB_ROOT_DIRNAME]
+    assert [p.name for p in raiz.iterdir() if not p.name.startswith(".")] == [nome]
+    assert result.outputs["zip"] == str(raiz / nome / f"{nome}.zip")
+    assert (raiz / WORK_DIRNAME / f"{stem}.report.txt").exists(), "as abas leem daqui"
+    assert origem.exists(), "sem move_original o original fica onde está"
 
-    with zipfile.ZipFile(saida / f"{stem}.zip") as pacote:
+    with zipfile.ZipFile(raiz / nome / f"{nome}.zip") as pacote:
         nomes = pacote.namelist()
-        assert f"{stem}/{stem}.report.txt" in nomes
-        assert f"{stem}/{stem}.data.json" in nomes
+        assert f"{nome}/{stem}.report.txt" in nomes
+        assert f"{nome}/{stem}.data.json" in nomes
         # O laudo dentro do zip é a versão final, que já cita o próprio zip.
-        laudo = pacote.read(f"{stem}/{stem}.report.txt").decode("utf-8")
-    assert f"{stem}.zip" in laudo
-    assert "Pasta de saída" in laudo and str(saida) in laudo
+        laudo = pacote.read(f"{nome}/{stem}.report.txt").decode("utf-8")
+    assert f"{nome}.zip" in laudo
+    assert "Pasta de saída" in laudo and str(raiz / nome) in laudo
+
+
+@ffmpeg_required
+def test_pipeline_move_o_original_para_a_pasta(silent_video: Path, tmp_path: Path):
+    origem = _copia(silent_video, tmp_path)
+    saida = tmp_path / "saida"
+    pasta = saida / JOB_ROOT_DIRNAME / _pasta(origem)
+    result = pipeline.process_media(
+        JobOptions(input_path=origem, output_dir=saida, move_original=True)
+    )
+
+    assert not origem.exists()
+    assert (pasta / origem.name).exists()
+    assert result.outputs["original"] == str(pasta / origem.name)
+
+
+@ffmpeg_required
+def test_pipeline_nomeia_a_pasta_pelo_assunto(silent_video: Path, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(pipeline, "suggest_title", lambda _t, _o: ("Teste de tom", "ok"))
+    origem = _copia(silent_video, tmp_path)
+    saida = tmp_path / "saida"
+    pipeline.process_media(JobOptions(input_path=origem, output_dir=saida, auto_title=True))
+
+    assert (saida / JOB_ROOT_DIRNAME / _pasta(origem, "Teste de tom")).is_dir()
+    assert _pasta(origem, "Teste de tom").startswith("teste-de-tom_")
+
+
+@ffmpeg_required
+def test_sem_ollama_a_pasta_leva_o_nome_provisorio(silent_video: Path, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(pipeline, "suggest_title", lambda _t, _o: (None, "Ollama fora"))
+    origem = _copia(silent_video, tmp_path)
+    saida = tmp_path / "saida"
+    result = pipeline.process_media(
+        JobOptions(input_path=origem, output_dir=saida, auto_title=True)
+    )
+
+    assert (saida / JOB_ROOT_DIRNAME / _pasta(origem)).is_dir()
+    assert any("Nome da pasta" in f and "Ollama fora" in f for f in result.partial_failures)
+
+
+@ffmpeg_required
+def test_original_nao_sobrescreve_quem_ja_esta_na_pasta(silent_video: Path, tmp_path: Path, monkeypatch):
+    origem = _copia(silent_video, tmp_path)
+    saida = tmp_path / "saida"
+    pasta = saida / JOB_ROOT_DIRNAME / _pasta(origem)
+    # Pasta ocupada por outro trabalho: o novo vai para "-2" e move sem conflito.
+    pasta.mkdir(parents=True)
+    (pasta / origem.name).write_bytes(b"outro")
+
+    def colide(_src: Path, job_dir: Path) -> Path:
+        raise FileExistsError(f"já existe {job_dir}")
+
+    monkeypatch.setattr(pipeline, "move_into", colide)
+    result = pipeline.process_media(
+        JobOptions(input_path=origem, output_dir=saida, move_original=True)
+    )
+
+    assert origem.exists()
+    assert (pasta / origem.name).read_bytes() == b"outro"
+    assert "original" not in result.outputs
+    assert any(f.startswith("Original") for f in result.partial_failures)
+    assert result.outputs["zip"].endswith(f"{_pasta(origem)}-2.zip")
 
 
 @ffmpeg_required
@@ -89,11 +170,15 @@ def test_falha_ao_zipar_nao_custa_o_trabalho(silent_video: Path, tmp_path: Path,
 
     monkeypatch.setattr(pipeline, "write_archive", quebra)
     saida = tmp_path / "saida"
-    result = pipeline.process_media(JobOptions(input_path=silent_video, output_dir=saida))
+    origem = _copia(silent_video, tmp_path)
+    result = pipeline.process_media(
+        JobOptions(input_path=origem, output_dir=saida, move_original=True)
+    )
 
     assert "zip" not in result.outputs
     assert any("disco cheio" in falha for falha in result.partial_failures)
-    assert (saida / WORK_DIRNAME / f"{silent_video.stem}.report.txt").exists()
+    assert (saida / JOB_ROOT_DIRNAME / WORK_DIRNAME / f"{origem.stem}.report.txt").exists()
+    assert origem.exists(), "sem zip o original não sai do lugar"
 
 
 # ------------------------------------------------ zip na pasta do trabalho --
