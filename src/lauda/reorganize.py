@@ -21,6 +21,7 @@ from pathlib import Path
 from .archive import write_archive
 from .config import WORK_DIRNAME, OutputPaths
 from .organize import job_folder_name, move_into
+from .utils import safe_stem
 
 log = logging.getLogger("lauda.reorganize")
 
@@ -155,12 +156,15 @@ def plan(
     trabalhos: list[Job] = []
 
     for stem in _find_stems(old_root):
+        if _already_migrated(work_dir, stem):
+            continue
         extraidas = [p for p in todos if p.is_dir() and p.name == stem]
         zips = [p for p in todos if p.is_file() and p.name == f"{stem}.zip"]
         nomes_originais = _original_names(stem)
         originais = [
             p for p in todos
-            if p.is_file() and p.suffix.lower() in MEDIA_SUFFIXES and p.stem in nomes_originais
+            if p.is_file() and p.suffix.lower() in MEDIA_SUFFIXES
+            and (p.stem in nomes_originais or safe_stem(p.stem) == stem)
         ]
         original = originais[0] if originais else None
 
@@ -192,7 +196,7 @@ def plan(
         for pasta in extraidas:
             if pasta == fonte:
                 continue
-            conteudo = [p for p in pasta.iterdir() if p not in originais]
+            conteudo = [p for p in pasta.iterdir() if p != original]
             igual = all(_same_tree(p, fonte / p.name) for p in conteudo)
             job.moves.append(Move("lixeira" if igual else "mantido", pasta))
         dentro_de = [fonte, *extraidas]
@@ -205,6 +209,21 @@ def plan(
 
         trabalhos.append(job)
     return trabalhos
+
+
+def _already_migrated(work_dir: Path, stem: str) -> bool:
+    """Já passou por aqui: o JSON na pasta nova aponta um zip que existe."""
+    try:
+        dados = json.loads((work_dir / f"{stem}.data.json").read_text(encoding="utf-8"))
+        return Path(str(dados["outputs"]["zip"])).is_file()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _has_media(path: Path) -> bool:
+    if path.is_file():
+        return path.suffix.lower() in MEDIA_SUFFIXES
+    return any(p.is_file() and p.suffix.lower() in MEDIA_SUFFIXES for p in path.rglob("*"))
 
 
 def _gio_trash(path: Path) -> None:
@@ -227,28 +246,43 @@ def apply(jobs: list[Job], trash: Callable[[Path], None] | None = None) -> list[
     trash = trash or _gio_trash
     linhas: list[str] = []
     for job in jobs:
-        job.work_dir.mkdir(parents=True, exist_ok=True)
-        for m in job.moves:
-            if m.kind == "solto" and m.target is not None and not m.target.exists():
-                shutil.move(str(m.source), str(m.target))
-        _point_json_at(job.work_dir, job.stem, job.job_dir / f"{job.name}.zip")
-        write_archive(OutputPaths(
-            base_dir=job.work_dir, stem=job.stem, job_dir=job.job_dir, job_name=job.name
-        ))
-        linhas.append(f"{job.name}: zip criado")
-        for m in job.moves:
-            if m.kind == "original":
-                try:
-                    move_into(m.source, job.job_dir)
-                    linhas.append(f"{job.name}: original movido ({m.source.name})")
-                except OSError as exc:
-                    linhas.append(f"{job.name}: original NÃO movido ({exc})")
-        for m in job.moves:
-            if m.kind == "lixeira" and m.source.exists():
-                trash(m.source)
-                linhas.append(f"{job.name}: lixeira {m.source}")
-            elif m.kind == "mantido":
-                linhas.append(f"{job.name}: mantido (diferente) {m.source}")
+        try:
+            linhas += _apply_job(job, trash)
+        except Exception as exc:  # um trabalho com problema não para os outros
+            log.warning("Falhou em %s: %s", job.name, exc)
+            linhas.append(f"{job.name}: ERRO, parou neste trabalho ({exc})")
+    return linhas
+
+
+def _apply_job(job: Job, trash: Callable[[Path], None]) -> list[str]:
+    linhas: list[str] = []
+    job.work_dir.mkdir(parents=True, exist_ok=True)
+    for m in job.moves:
+        if m.kind == "solto" and m.target is not None and not m.target.exists():
+            shutil.move(str(m.source), str(m.target))
+    _point_json_at(job.work_dir, job.stem, job.job_dir / f"{job.name}.zip")
+    write_archive(OutputPaths(
+        base_dir=job.work_dir, stem=job.stem, job_dir=job.job_dir, job_name=job.name
+    ))
+    linhas.append(f"{job.name}: zip criado")
+    for m in job.moves:
+        if m.kind == "original":
+            try:
+                move_into(m.source, job.job_dir)
+                linhas.append(f"{job.name}: original movido ({m.source.name})")
+            except OSError as exc:
+                linhas.append(f"{job.name}: original NÃO movido ({exc})")
+    for m in job.moves:
+        if m.kind == "lixeira" and m.source.exists():
+            # Nunca leva mídia para a lixeira: se o original não saiu (ou
+            # há outra versão dele), a pasta fica onde está.
+            if m.source.is_dir() and _has_media(m.source):
+                linhas.append(f"{job.name}: mantido (tem vídeo/áudio dentro) {m.source}")
+                continue
+            trash(m.source)
+            linhas.append(f"{job.name}: lixeira {m.source}")
+        elif m.kind == "mantido":
+            linhas.append(f"{job.name}: mantido (diferente) {m.source}")
     return linhas
 
 

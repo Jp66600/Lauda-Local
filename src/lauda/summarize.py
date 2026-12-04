@@ -211,6 +211,7 @@ def _chat(
     model: str | None = None,
     *,
     think: bool | None = None,
+    timeout: float | None = None,
 ) -> str:
     """Uma rodada de chat com o modelo local. Devolve o conteúdo bruto.
 
@@ -236,7 +237,7 @@ def _chat(
         url, data=body, headers={"Content-Type": "application/json"}, method="POST"
     )
     with urllib.request.urlopen(
-        request, timeout=_GENERATE_TIMEOUT
+        request, timeout=timeout or _GENERATE_TIMEOUT
     ) as response:
         payload = json.loads(response.read().decode("utf-8"))
     return str((payload.get("message") or {}).get("content", ""))
@@ -367,6 +368,8 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
 
 #: Quanto da transcrição o título lê: o começo basta para dizer o assunto.
 _TITLE_CHARS = 6000
+#: O título não pode segurar o fim do trabalho: com a GPU leva segundos.
+_TITLE_TIMEOUT = 120.0
 #: Abaixo disto não há assunto a descobrir (vídeo mudo, "alô, testando").
 _TITLE_MIN_WORDS = 20
 
@@ -440,8 +443,10 @@ def suggest_title(text: str, options: JobOptions) -> tuple[str | None, str]:
             'só com {"titulo": "..."}.\n\nTRANSCRIÇÃO:\n' + text[:_TITLE_CHARS]
         )
         try:
-            resposta = _parse_json_block(_chat(options, prompt, modelo, think=False))
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            resposta = _parse_json_block(
+                _chat(options, prompt, modelo, think=False, timeout=_TITLE_TIMEOUT)
+            )
+        except Exception as exc:  # nunca derruba o trabalho por causa do nome
             return None, f"o modelo não respondeu direito ({exc.__class__.__name__})."
         bruto = resposta.get("titulo") if isinstance(resposta, dict) else None
         titulo = str(bruto or "").strip()

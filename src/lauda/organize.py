@@ -7,12 +7,15 @@ novo ficarem idênticos.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import unicodedata
 from datetime import date, datetime
 from pathlib import Path
+
+from .utils import safe_stem
 
 #: A pasta visível com um trabalho por subpasta, dentro da pasta de saída.
 JOB_ROOT_DIRNAME = "Lauda-Transcrições"
@@ -82,15 +85,33 @@ def job_folder_name(title: str | None, source: Path, tags: dict[str, str] | None
     return f"{assunto}_{format_date(job_date(source, tags))}"
 
 
+def _belongs_to(source: Path, root: Path) -> bool:
+    """A pasta onde `source` está é do trabalho dele (e não de outro)?
+
+    Sem zip, a pasta não é de ninguém. Com zip, só é dele se o `.data.json`
+    deste arquivo aponta esse zip — senão um vídeo largado ali trocaria o zip
+    de outro trabalho.
+    """
+    pacote = source.parent / f"{source.parent.name}.zip"
+    if not pacote.exists():
+        return True
+    dados_path = root / ".arquivos" / f"{safe_stem(source.stem)}.data.json"
+    try:
+        dados = json.loads(dados_path.read_text(encoding="utf-8"))
+        return Path(str(dados["outputs"]["zip"])).resolve() == pacote
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def resolve_job_dir(root: Path, name: str, source: Path) -> Path:
     """A pasta do trabalho, sem pisar em outra.
 
     Um arquivo que já mora numa pasta de trabalho (transcrito de novo) fica na
     pasta dele. Fora isso, `name`, `name-2`, `name-3`…
     """
-    root = Path(root)
-    source = Path(source)
-    if source.parent.parent == root:
+    root = Path(root).resolve()
+    source = Path(source).resolve()
+    if source.parent.parent == root and _belongs_to(source, root):
         return source.parent
     candidato = root / name
     n = 2

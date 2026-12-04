@@ -165,3 +165,71 @@ def test_aplicar_usa_os_titulos_que_o_teste_mostrou(tmp_path: Path, monkeypatch)
 
     assert saida.exit_code == 0, saida.output
     assert (c["novo"] / "primeira-ideia_25-11-2026").is_dir()
+
+
+def test_pasta_com_o_original_nao_vai_para_a_lixeira_se_ele_nao_saiu(tmp_path: Path, monkeypatch):
+    c = _cenario(tmp_path)
+    extraida = c["antigo"] / "Trancrições" / STEM
+    extraida.mkdir()
+    for arquivo in (c["antigo"] / ".arquivos").glob(f"{STEM}.*"):
+        (extraida / arquivo.name).write_bytes(arquivo.read_bytes())
+    c["original"].rename(extraida / c["original"].name)
+
+    def falha(_src: Path, _dst: Path) -> Path:
+        raise FileExistsError("já existe")
+
+    monkeypatch.setattr("lauda.reorganize.move_into", falha)
+    lixeira: list[Path] = []
+    apply(plan(c["antigo"], [c["videos"]], c["novo"], _titulo), trash=lixeira.append)
+
+    assert extraida not in lixeira
+    assert (extraida / c["original"].name).exists()
+
+
+def test_segunda_copia_do_video_nao_some_junto_com_a_pasta(tmp_path: Path):
+    c = _cenario(tmp_path)
+    extraida = c["antigo"] / "Trancrições" / STEM
+    extraida.mkdir()
+    for arquivo in (c["antigo"] / ".arquivos").glob(f"{STEM}.*"):
+        (extraida / arquivo.name).write_bytes(arquivo.read_bytes())
+    (extraida / "2026-11-25 14-00-21.mkv").write_bytes(b"outra versao")
+    lixeira: list[Path] = []
+
+    apply(plan(c["antigo"], [c["videos"]], c["novo"], _titulo), trash=lixeira.append)
+
+    assert extraida not in lixeira
+
+
+def test_aplicar_de_novo_nao_duplica_o_que_ja_foi_migrado(tmp_path: Path):
+    c = _cenario(tmp_path)
+    extraida = c["antigo"] / "Trancrições" / STEM
+    extraida.mkdir()
+    for arquivo in (c["antigo"] / ".arquivos").glob(f"{STEM}.*"):
+        (extraida / arquivo.name).write_bytes(arquivo.read_bytes())
+    apply(plan(c["antigo"], [c["videos"]], c["novo"], _titulo), trash=lambda _p: None)
+
+    de_novo = plan(c["antigo"], [c["videos"]], c["novo"], _titulo)
+
+    assert [t.stem for t in de_novo] == []
+
+
+def test_erro_num_trabalho_nao_para_os_outros(tmp_path: Path):
+    c = _cenario(tmp_path)
+
+    def lixeira_quebrada(_p: Path) -> None:
+        raise RuntimeError("gio falhou")
+
+    linhas = apply(plan(c["antigo"], [c["videos"]], c["novo"], _titulo), trash=lixeira_quebrada)
+
+    assert (c["novo"] / "reuniao-de-obra_26-11-2026" / "reuniao-de-obra_26-11-2026.zip").exists()
+    assert any("gio falhou" in linha for linha in linhas)
+
+
+def test_acha_original_com_espacos_no_nome(tmp_path: Path):
+    c = _cenario(tmp_path)
+    audio = c["videos"] / "WhatsApp Audio 2026-11-26 at 10.08.17.ogg"
+    audio.write_bytes(b"ogg")
+
+    apply(plan(c["antigo"], [c["videos"]], c["novo"], _titulo), trash=lambda _p: None)
+
+    assert (c["novo"] / "reuniao-de-obra_26-11-2026" / audio.name).exists()

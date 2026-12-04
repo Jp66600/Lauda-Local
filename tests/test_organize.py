@@ -135,3 +135,24 @@ def test_mover_o_que_ja_esta_na_pasta_nao_faz_nada(tmp_path: Path):
     arquivo.write_bytes(b"x")
     assert move_into(arquivo, pasta) == arquivo
     assert arquivo.read_bytes() == b"x"
+
+
+def test_video_alheio_dentro_da_pasta_de_outro_trabalho_nao_reusa_a_pasta(tmp_path: Path):
+    pasta = tmp_path / "aula_01-01-2026"
+    pasta.mkdir()
+    (pasta / "aula_01-01-2026.zip").write_bytes(b"zip do outro trabalho")
+    destino = resolve_job_dir(tmp_path, "novo_02-02-2026", pasta / "outro.mp4")
+    assert destino == tmp_path / "novo_02-02-2026"
+
+
+def test_video_do_proprio_trabalho_reusa_a_pasta_mesmo_com_zip(tmp_path: Path):
+    import json
+
+    pasta = tmp_path / "aula_01-01-2026"
+    pasta.mkdir()
+    (pasta / "aula_01-01-2026.zip").write_bytes(b"zip")
+    (tmp_path / ".arquivos").mkdir()
+    (tmp_path / ".arquivos" / "v.data.json").write_text(
+        json.dumps({"outputs": {"zip": str(pasta / "aula_01-01-2026.zip")}}), encoding="utf-8"
+    )
+    assert resolve_job_dir(tmp_path, "novo_02-02-2026", pasta / "v.mp4") == pasta

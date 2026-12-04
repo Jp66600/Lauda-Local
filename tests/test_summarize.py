@@ -360,3 +360,26 @@ def test_titulo_com_resposta_sem_json_devolve_motivo(fake_ollama: str, tmp_path:
     titulo, motivo = suggest_title(_FALA, _options(fake_ollama, tmp_path))
     assert titulo is None
     assert motivo
+
+
+def test_titulo_nunca_levanta_nem_com_erro_estranho(fake_ollama: str, tmp_path: Path, monkeypatch):
+    import http.client
+
+    def quebra(*_a, **_k):
+        raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(summarize, "_chat", quebra)
+    titulo, motivo = suggest_title(_FALA, _options(fake_ollama, tmp_path))
+    assert titulo is None and motivo
+
+
+def test_titulo_tem_prazo_curto(fake_ollama: str, tmp_path: Path, monkeypatch):
+    prazos: list[float] = []
+
+    def chat(*_a, timeout: float | None = None, **_k):
+        prazos.append(timeout)
+        return '{"titulo": "x y"}'
+
+    monkeypatch.setattr(summarize, "_chat", chat)
+    suggest_title(_FALA, _options(fake_ollama, tmp_path))
+    assert prazos and prazos[0] is not None and prazos[0] <= 120
