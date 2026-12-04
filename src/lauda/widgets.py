@@ -1172,46 +1172,56 @@ def draw_icon(
         line((right - r * 0.15 - dobra, top), (right - r * 0.15 - dobra, top + dobra),
              (right - r * 0.15, top + dobra))
 
-    elif name == "transcript":  # círculo com seta para baixo
-        oval(left, top, right, bottom)
-        line((cx, cy - r * 0.45), (cx, cy + r * 0.4))
-        line((cx - r * 0.32, cy + r * 0.08), (cx, cy + r * 0.4), (cx + r * 0.32, cy + r * 0.08))
+    elif name == "transcript":  # folha com linhas de texto
+        dobra = size * 0.3
+        x1, x2 = left + r * 0.15, right - r * 0.15
+        line((x1, top), (x2 - dobra, top), (x2, top + dobra), (x2, bottom),
+             (x1, bottom), (x1, top))
+        line((x2 - dobra, top), (x2 - dobra, top + dobra), (x2, top + dobra))
+        for fracao in (0.42, 0.58, 0.74):
+            y = top + size * fracao
+            line((x1 + r * 0.25, y), (x2 - r * 0.25, y))
+        line((x1 + r * 0.25, top + size * 0.26), (cx, top + size * 0.26))
 
-    elif name == "folder":
+    elif name == "folder":  # aba à direita, como na referência
         aba = size * 0.22
         line(
-            (left, bottom - size * 0.05), (left, top + aba * 0.6),
-            (left + size * 0.38, top + aba * 0.6), (left + size * 0.5, top + aba * 1.5),
-            (right, top + aba * 1.5), (right, bottom - size * 0.05),
+            (left, bottom - size * 0.05), (left, top + aba * 1.5),
+            (right - size * 0.5, top + aba * 1.5), (right - size * 0.38, top + aba * 0.6),
+            (right, top + aba * 0.6), (right, bottom - size * 0.05),
             (left, bottom - size * 0.05),
         )
 
-    elif name == "chart":
-        base = bottom - size * 0.06
-        for indice, altura in enumerate((0.42, 0.72, 0.55)):
-            x = left + size * (0.2 + indice * 0.3)
-            line((x, base), (x, base - size * altura))
+    elif name == "chart":  # eixos em L e três barras crescentes
+        line((left, top), (left, bottom), (right, bottom))
+        base = bottom - size * 0.14
+        for indice, altura in enumerate((0.3, 0.5, 0.7)):
+            x = left + size * (0.32 + indice * 0.26)
+            line((x, base), (x, base - size * altura), width=width * 1.6)
 
     elif name == "gear":
-        # Silhueta fechada com seis dentes. Raios soltos em volta de um círculo
+        # Silhueta fechada com oito dentes. Raios soltos em volta de um círculo
         # viram um sol, não uma engrenagem.
-        dentes, raio_interno = 6, r * 0.74
+        dentes, raio_interno = 8, r * 0.76
         pontos: list[tuple[float, float]] = []
         for indice in range(dentes):
             base = 2 * math.pi * indice / dentes
             for angulo, raio in (
-                (base - 0.30, raio_interno), (base - 0.17, r),
-                (base + 0.17, r), (base + 0.30, raio_interno),
+                (base - 0.24, raio_interno), (base - 0.13, r),
+                (base + 0.13, r), (base + 0.24, raio_interno),
             ):
                 pontos.append((cx + math.cos(angulo) * raio, cy + math.sin(angulo) * raio))
         canvas.create_polygon(
             pontos, fill="", outline=color, width=width, joinstyle="round", tags=tags
         )
-        oval(cx - r * 0.3, cy - r * 0.3, cx + r * 0.3, cy + r * 0.3)
+        oval(cx - r * 0.34, cy - r * 0.34, cx + r * 0.34, cy + r * 0.34)
 
-    elif name == "globe":
+    elif name == "globe":  # contorno, meridianos e três paralelos
         oval(left, top, right, bottom)
         line((left, cy), (right, cy))
+        for dy in (-r * 0.5, r * 0.5):
+            line((cx - r * 0.8, cy + dy), (cx + r * 0.8, cy + dy))
+        line((cx, top), (cx, bottom))
         canvas.create_arc(
             cx - r * 0.5, top, cx + r * 0.5, bottom, start=90, extent=180,
             style="arc", outline=color, width=width, tags=tags,
@@ -1221,15 +1231,14 @@ def draw_icon(
             style="arc", outline=color, width=width, tags=tags,
         )
 
-    elif name == "sliders":
-        for indice, fracao in enumerate((0.35, 0.62)):
+    elif name == "sliders":  # trilhos com botões vazados
+        botao = r * 0.24
+        for indice, fracao in enumerate((0.35, 0.65)):
             y = top + size * (0.3 + indice * 0.4)
-            line((left, y), (right, y))
             x = left + size * fracao
-            canvas.create_oval(
-                x - width * 1.6, y - width * 1.6, x + width * 1.6, y + width * 1.6,
-                fill=color, outline=color, tags=tags,
-            )
+            line((left, y), (x - botao, y))
+            line((x + botao, y), (right, y))
+            oval(x - botao, y - botao, x + botao, y + botao)
 
     elif name == "play":
         canvas.create_polygon(
@@ -1245,23 +1254,28 @@ def draw_icon(
         line((left, top), (right, bottom))
         line((right, top), (left, bottom))
 
-    elif name == "film":
-        canvas.create_rectangle(
-            left, top + size * 0.1, right, bottom - size * 0.1,
-            outline=color, width=width, tags=tags,
-        )
+    elif name == "film":  # claquete: corpo + barra com listras inclinadas
+        barra_topo, barra_base = top + size * 0.12, top + size * 0.36
+        line((left, barra_base), (left, bottom - size * 0.04),
+             (right, bottom - size * 0.04), (right, barra_base), (left, barra_base))
+        line((left, barra_base), (left, barra_topo), (right, barra_topo), (right, barra_base))
         for indice in range(3):
-            y = top + size * (0.26 + indice * 0.24)
-            line((left, y), (left + size * 0.16, y))
-            line((right - size * 0.16, y), (right, y))
+            x = left + size * (0.16 + indice * 0.28)
+            line((x, barra_base), (x + size * 0.14, barra_topo))
 
     elif name == "help":
         oval(left, top, right, bottom)
-        # O ponto de interrogação sai melhor como texto do que como traço: em
-        # 20 px o desenho vira um rabisco.
-        canvas.create_text(
-            cx, cy, text="?", fill=color, tags=tags,
-            font=("Segoe UI", max(7, int(size * 0.62)), "bold"),
+        # Desenhado, não texto: no Linux deste PC o Tk só tem fonte bitmap.
+        gancho = r * 0.3
+        canvas.create_arc(
+            cx - gancho, cy - r * 0.28 - gancho, cx + gancho, cy - r * 0.28 + gancho,
+            start=180, extent=-250, style="arc", outline=color, width=width, tags=tags,
+        )
+        line((cx + gancho * 0.34, cy), (cx, cy + r * 0.12), (cx, cy + r * 0.24))
+        ponto = max(1.2, width * 0.75)
+        canvas.create_oval(
+            cx - ponto, cy + r * 0.5 - ponto, cx + ponto, cy + r * 0.5 + ponto,
+            fill=color, outline=color, tags=tags,
         )
 
     elif name == "cloud":

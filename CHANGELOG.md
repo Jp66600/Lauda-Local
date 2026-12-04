@@ -2,6 +2,18 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.20.0-beta] — 2026-12-04
+
+### Mudado
+
+- **Ícones redesenhados** a partir das referências enviadas (continuam
+  desenhados em código, em traço, e seguem a cor do tema): Transcrição vira
+  folha com linhas de texto; Legendas, uma claquete; Desempenho, gráfico com
+  eixos e barras crescentes; Configurações, engrenagem de oito dentes; Idioma,
+  globo com meridiano e paralelos; Qualidade, trilhos com botões vazados;
+  pasta com a aba à direita; o "?" da Ajuda agora é desenhado, sem depender da
+  fonte.
+
 ## [0.19.0-beta] — 2026-12-04
 
 ### Mudado

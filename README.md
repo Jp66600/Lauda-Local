@@ -54,6 +54,11 @@ Todos gerados por script a partir do código, então não envelhecem sozinhos:
 
 A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 
+**0.20.0-beta**
+- Ícones redesenhados: folha com linhas na Transcrição, claquete nas Legendas,
+  gráfico com eixos, engrenagem de oito dentes, globo com paralelos, controles
+  com botões vazados, pasta com aba à direita e "?" desenhado na Ajuda.
+
 **0.19.0-beta**
 - Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,
   Cantarell…), aviso do Ollama sem corte, abas com o assunto da pasta, tema
