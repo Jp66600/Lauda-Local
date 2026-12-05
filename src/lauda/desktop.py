@@ -49,6 +49,7 @@ from .hardware import (
     recommended_for,
     select_runtime,
 )
+from .help_page import HelpPage
 from .limits import DEFAULT as LIMITS_DEFAULT
 from .limits import MAX_PERCENT, MIN_PERCENT, PRESETS, ResourceLimits, preset_by_key, preset_for
 from .limits import load as load_limits
@@ -230,53 +231,6 @@ STAGE_STEP = {
     "render": 4,
 }
 
-STEPS_TEXT = """COMO USAR — 4 PASSOS
-
-  1.  ESCOLHER O ARQUIVO
-      Em "Novo trabalho", arraste o áudio ou vídeo para a área tracejada —
-      ou clique nela para abrir o explorador de arquivos.
-      Serve qualquer formato comum: mp4, mkv, mov, avi, mp3, wav, m4a...
-
-  2.  CONFERIR A PASTA DE SAÍDA
-      No painel da direita, embaixo, está a pasta onde o .txt vai ficar.
-      Já vem preenchida com a pasta "saida"; pode deixar assim.
-
-  3.  (OPCIONAL) LIGAR OS RECURSOS
-      Se souber o idioma do áudio, selecione-o: melhora o resultado.
-      Ligue "Diarização de falantes" em entrevistas e reuniões.
-      O resto pode ficar como está.
-
-  4.  CLICAR EM "PROCESSAR"
-      Acompanhe a trilha de etapas no rodapé. Ao terminar, o relatório
-      aparece na página "Relatório" e os arquivos ficam salvos na pasta.
-
-      Suas escolhas ficam guardadas: na próxima vez a tela abre do jeito
-      que você deixou. Para zerar, use "Restaurar padrões" em Configurações.
-
-
-O QUE VOCÊ RECEBE
-
-  relatorio (.report.txt)     o laudo completo: dados do arquivo,
-                             qualidade do áudio, idioma e a transcrição
-                             com marcação de tempo
-  transcricao (.transcript)   só o texto corrido, para copiar e colar
-  dados (.data.json)          os mesmos dados em formato de programa
-  legenda (.srt)              a mesma fala do laudo com tempo de entrada
-                             e de saída, pronta para o player
-  legenda (.vtt)              o mesmo, no formato de vídeo na web, se você
-                             ligar a opção
-
-
-BOM SABER
-
-  -  A primeira vez demora mais: o modelo está sendo baixado.
-     Da segunda em diante, tudo funciona sem internet.
-
-  -  Nada do seu arquivo sai do computador. Nunca.
-
-  -  Se algo não puder ser feito, o relatório escreve o motivo em vez
-     de simplesmente omitir. Procure por [INDISPONÍVEL].
-"""
 
 
 #: Quantas linhas do registro ficam guardadas para a tela. O arquivo em disco
@@ -717,6 +671,8 @@ class LaudaApp:
             pagina.apply_theme()
         if hasattr(self, "page_files"):
             self.page_files.apply_theme()
+        if hasattr(self, "page_help"):
+            self.page_help.apply_theme()
         self._paint_ollama_pill()
         self._paint_prefs_pills()
 
@@ -837,7 +793,6 @@ class LaudaApp:
         self.nav.on_change = self._on_page_changed
         self._register_prefs()
         self._refresh_prefs_summary()
-        self._set_text(self.text_help, STEPS_TEXT)
         for pagina in self.file_pages:
             pagina.rebuild()
         self._refresh_files_page()
@@ -1407,9 +1362,13 @@ class LaudaApp:
         if caminho == tela or caminho.startswith(tela + "."):
             self._scroll_options(self._wheel_delta(event))
             return
-        tabela = str(self.page_files.canvas) if hasattr(self, "page_files") else None
-        if tabela and (caminho == tabela or caminho.startswith(tabela + ".")):
-            self.page_files.scroll_wheel(self._wheel_delta(event))
+        for pagina in (getattr(self, "page_files", None), getattr(self, "page_help", None)):
+            if pagina is None:
+                continue
+            alvo = str(pagina.canvas)
+            if caminho == alvo or caminho.startswith(alvo + "."):
+                pagina.scroll_wheel(self._wheel_delta(event))
+                return
 
     def _update_density_hint(self) -> None:
         self.density_hint.configure(text=DENSITY_HINTS[self.density_segments.index])
@@ -1846,11 +1805,8 @@ class LaudaApp:
         Manual de uso não é preferência: quem abre Configurações quer mudar
         alguma coisa, não ler um tutorial.
         """
-        card = RoundedCard(self.content, padding=12, radius=16)
-        self._cards.append(card)
-        self.tab_help = card
-        _, self.text_help = self._text_area(card.body)
-        self.nav.add(card, "Ajuda", "help")
+        self.page_help = HelpPage(self)
+        self.tab_help = self.page_help.card
 
     def reset_job_prefs(self) -> None:
         """Devolve as opções de processamento ao estado de fábrica.

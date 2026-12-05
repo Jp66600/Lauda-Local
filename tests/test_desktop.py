@@ -87,9 +87,10 @@ def _pump(app, seconds: float = 120.0) -> None:
 
 def test_janela_abre_com_o_passo_a_passo(app):
     assert app.root.title().startswith("Lauda Local")
-    ajuda = app.text_help.get("1.0", "end-1c")
-    assert "COMO USAR" in ajuda
-    assert "1." in ajuda and "4." in ajuda
+    ajuda = app.page_help
+    assert ajuda.title_label.cget("text") == "Como usar em 4 passos"
+    assert [c.title for c in ajuda.steps] == [
+        "Escolher o arquivo", "Conferir a pasta", "Ligar recursos", "Processar"]
     # Os botões de cada página só liberam quando há arquivo para mostrar.
     assert str(app.page_report.button_folder["state"]) == "disabled"
 
@@ -847,7 +848,7 @@ def test_o_passo_a_passo_saiu_de_configuracoes(app):
 def test_a_ajuda_tem_a_sua_propria_pagina(app):
     app.nav.select(app.tab_help)
     assert app.nav.select() == str(app.tab_help)
-    assert "COMO USAR" in app.text_help.get("1.0", "end")
+    assert app.page_help.card is app.tab_help
 
 
 def test_configuracoes_resume_o_que_esta_guardado(app):
@@ -3426,3 +3427,26 @@ def test_janela_da_maquina_no_padrao_dos_avisos(app):
     assert botao._radius >= 999
     janela.destroy()
     app._machine_dialog = None
+
+
+# ------------------------------------------------------------- Ajuda 0.20 --
+def test_ajuda_mostra_o_que_voce_recebe_com_extensao_em_pilula(app):
+    ajuda = app.page_help
+    assert [p._text for p in ajuda.output_pills] == [
+        ".report.txt", ".transcript.txt", ".data.json", ".srt", ".vtt"]
+    assert all(str(p._font) == str(app.font_mono_small) for p in ajuda.output_pills)
+
+
+def test_ajuda_bom_saber_com_ponto_colorido(app):
+    ajuda = app.page_help
+    cores = [d.color for d in ajuda.tip_dots]
+    assert len(cores) == 4
+    assert app.theme.accent_warm in cores and app.theme.accent in cores
+    app.set_theme("escuro")
+    assert app.theme.accent in [d.color for d in ajuda.tip_dots], "repinta com o tema"
+
+
+def test_textos_da_ajuda_maiusculos_e_sem_caracteres_ausentes(app):
+    for texto in app.page_help.all_texts():
+        assert texto[0].isupper() or texto[0].isdigit(), texto
+        assert not set(texto) & set("–—…"), texto
