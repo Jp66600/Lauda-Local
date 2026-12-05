@@ -18,6 +18,7 @@ os usa — nem dos testes.
 
 from __future__ import annotations
 
+import itertools
 import math
 import tkinter as tk
 from collections.abc import Callable
@@ -1341,44 +1342,6 @@ def draw_icon(
         )
 
 
-def draw_dashed_round_rect(
-    canvas: tk.Canvas,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-    radius: float,
-    color: str,
-    *,
-    width: float = 1.6,
-    dash: tuple[int, int] = (6, 5),
-    tags: str = "dashed",
-) -> None:
-    """Contorno tracejado de cantos redondos: quatro retas e quatro arcos.
-
-    O `create_polygon` do Tk não aceita tracejado, então a borda é montada em
-    pedaços — é o que permite a zona de soltar arquivo ter o visual de recorte.
-    """
-    r = min(radius, (x2 - x1) / 2, (y2 - y1) / 2)
-    for pontos in (
-        [(x1 + r, y1), (x2 - r, y1)],
-        [(x1 + r, y2), (x2 - r, y2)],
-        [(x1, y1 + r), (x1, y2 - r)],
-        [(x2, y1 + r), (x2, y2 - r)],
-    ):
-        canvas.create_line(
-            pontos, fill=color, width=width, dash=dash, tags=tags, capstyle="round"
-        )
-    for cx, cy, start in (
-        (x1 + r, y1 + r, 90), (x2 - r, y1 + r, 0),
-        (x2 - r, y2 - r, 270), (x1 + r, y2 - r, 180),
-    ):
-        canvas.create_arc(
-            cx - r, cy - r, cx + r, cy + r, start=start, extent=90, style="arc",
-            outline=color, width=width, dash=dash, tags=tags,
-        )
-
-
 # --------------------------------------------------------------------------- #
 # Navegação lateral
 # --------------------------------------------------------------------------- #
@@ -2031,13 +1994,68 @@ class TextPill(RoundedSurface):
         self.set_surface(fill=fill, outline=outline, parent_bg=parent_bg)
 
 
-class DropZone(RoundedSurface):
-    """Área grande de soltar/escolher arquivo, com contorno tracejado.
+def _round_rect_path(
+    x1: float, y1: float, x2: float, y2: float, r: float, steps: int = 12
+) -> list[tuple[float, float]]:
+    """Contorno fechado de um retângulo de cantos redondos, em pontos."""
+    r = min(r, (x2 - x1) / 2, (y2 - y1) / 2)
+    cantos = ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0),
+              (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180))
+    pontos: list[tuple[float, float]] = []
+    for cx, cy, inicio in cantos:
+        for k in range(steps + 1):
+            a = math.radians(inicio + 90 * k / steps)
+            pontos.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    pontos.append(pontos[0])
+    return pontos
 
-    O arrastar-e-soltar depende do `tkinterdnd2` (extra `ui`). Sem ele a área
-    continua funcionando pelo clique, e o texto muda para não prometer o que
-    não faz.
+
+def _draw_dashed_path(
+    drawer: Any, pontos: list[tuple[float, float]], dash: float, gap: float,
+    color: tuple[int, int, int], width: int,
+) -> None:
+    """Tracejado ao longo de uma linha quebrada (o Pillow não tem `dash`)."""
+    ligado, resta = True, dash
+    for (ax, ay), (bx, by) in itertools.pairwise(pontos):
+        trecho = math.hypot(bx - ax, by - ay)
+        feito = 0.0
+        while trecho - feito > 1e-6:
+            passo = min(resta, trecho - feito)
+            if ligado:
+                t0, t1 = feito / trecho, (feito + passo) / trecho
+                drawer.line(
+                    [(ax + (bx - ax) * t0, ay + (by - ay) * t0),
+                     (ax + (bx - ax) * t1, ay + (by - ay) * t1)],
+                    fill=color, width=width,
+                )
+            feito += passo
+            resta -= passo
+            if resta <= 1e-6:
+                ligado = not ligado
+                resta = dash if ligado else gap
+
+
+class DropZone(RoundedSurface):
+    """Zona de soltar/escolher arquivo: ampla, tracejada, com selo e formatos.
+
+    Fundo, contorno tracejado (raio 14), selo da nuvem (56 × 56) e as pílulas
+    dos formatos saem numa única imagem do Pillow (supersampling 4×); só os
+    textos são do Tk. Como tudo mora no mesmo Canvas, passar o mouse do selo
+    para o texto não "pisca" o realce. O arrastar-e-soltar depende do
+    `tkinterdnd2` (extra `ui`); sem ele a zona funciona pelo clique e o texto
+    não promete o que não faz.
     """
+
+    RADIUS = 14
+    DASH = (6, 5)
+    DASH_WIDTH = 1.75
+    BADGE = 56
+    BADGE_RADIUS = 14
+    ICON = 28
+    PILL_H = 24
+    PILL_PAD_X = 8
+    PILL_GAP = 6
+    PAD = (20, 24)
 
     def __init__(
         self,
@@ -2046,100 +2064,186 @@ class DropZone(RoundedSurface):
         command: Callable[[], None],
         title: str,
         subtitle: str,
-        hint: str,
+        formats: list[str],
         font_title: Any = None,
         font_body: Any = None,
-        font_small: Any = None,
-        accent: str = "#1F7A73",
-        ink: str = "#12151C",
-        ink_soft: str = "#4A5163",
+        font_mono: Any = None,
         **kwargs: Any,
     ) -> None:
+        kwargs.pop("fill", None)
         self._command = command
         self._title = title
         self._subtitle = subtitle
-        self._hint = hint
+        self._formats = list(formats)
         self._font_title = font_title
         self._font_body = font_body
-        self._font_small = font_small
-        self._accent = accent
-        self._ink = ink
-        self._ink_soft = ink_soft
+        self._font_mono = font_mono
+        self._hovering = False
         self._active = False
-        self._cloud: Any = None  # a referência precisa sobreviver ao coletor
-        super().__init__(master, radius=14, **kwargs)
-        self.bind("<Button-1>", lambda _e: self._command(), add="+")
+        self._badge_lift = 0
+        self._colors = {
+            "surface": "#F7F9FC", "paper": "#FFFFFF", "line": "#D9DEE7",
+            "accent": "#1F7A73", "ink": "#12151C", "ink_soft": "#4A5163",
+            "hover": "#E1EFED",
+        }
+        super().__init__(master, radius=self.RADIUS, **kwargs)
+        self.bind("<Button-1>", self._on_click, add="+")
         self.bind("<Enter>", self._enter, add="+")
         self.bind("<Leave>", self._leave, add="+")
 
-    def _enter(self, _event: tk.Event) -> None:
-        self.configure(cursor="hand2")
+    # ------------------------------------------------------------- estado --
+    def _on_click(self, _event: tk.Event | None) -> None:
+        self._command()
 
-    def _leave(self, _event: tk.Event) -> None:
+    def _enter(self, _event: tk.Event | None) -> None:
+        self._hovering = True
+        self.configure(cursor="hand2")
+        self.redraw()
+
+    def _leave(self, _event: tk.Event | None) -> None:
+        self._hovering = False
         self.configure(cursor="")
+        self.redraw()
 
     def set_active(self, active: bool) -> None:
         """Realce enquanto um arquivo está sendo arrastado por cima."""
         self._active = active
+        self._badge_lift = 2 if active else 0
         self.redraw()
 
+    def _state_colors(self) -> dict[str, str]:
+        c = self._colors
+        realce = self._hovering or self._active
+        return {
+            "zone": c["hover"] if realce else c["surface"],
+            "dash": c["accent"] if realce else mix(c["line"], c["accent"], 0.35),
+            "badge": c["paper"],
+            "badge_border": c["accent"] if realce else c["line"],
+            "icon": c["accent"],
+            "pill": c["paper"],
+            "pill_border": mix(c["line"], c["accent"], 0.45) if realce else c["line"],
+            "pill_fg": c["ink"] if realce else c["ink_soft"],
+        }
+
+    # ------------------------------------------------------------ desenho --
+    def _pill_width(self, texto: str) -> float:
+        medida = self._font_mono.measure(texto) if self._font_mono is not None else 8 * len(texto)
+        return medida + 2 * self.PILL_PAD_X
+
+    def _pill_rows(self, largura: float) -> list[list[str]]:
+        """Formatos em linhas que cabem em `largura` (quebra quando estreita)."""
+        linhas: list[list[str]] = [[]]
+        usado = 0.0
+        for fmt in self._formats:
+            w = self._pill_width(fmt)
+            extra = w if not linhas[-1] else w + self.PILL_GAP
+            if linhas[-1] and usado + extra > largura:
+                linhas.append([fmt])
+                usado = w
+            else:
+                linhas[-1].append(fmt)
+                usado += extra
+        return linhas
+
+    @staticmethod
+    def _line_height(font: Any, fallback: int) -> int:
+        return font.metrics("linespace") if font is not None else fallback
+
     def redraw(self) -> None:
-        super().redraw()
-        self.delete("conteudo")
+        self.delete("all")
         largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
         if largura <= 1 or altura <= 1:
             return
-
-        cor_traco = self._accent if self._active else mix(self._accent, self._ink_soft, 0.45)
+        c = self._state_colors()
+        h_titulo = self._line_height(self._font_title, 24)
+        h_sub = self._line_height(self._font_body, 16)
+        linhas = self._pill_rows(largura - 2 * self.PAD[0])
+        h_pilulas = len(linhas) * self.PILL_H + (len(linhas) - 1) * self.PILL_GAP
+        bloco = self.BADGE + 14 + h_titulo + 6 + h_sub + 14 + h_pilulas
+        topo = max(self.PAD[1], (altura - bloco) / 2)
         meio = largura / 2
 
-        # O bloco inteiro — moldura tracejada e três linhas de texto — fica
-        # centrado no espaço disponível, seja ele qual for.
-        caixa_w, caixa_h = 132.0, 92.0
-        alturas = (30.0, 27.0, 32.0)
-        topo = max(8.0, (altura - (caixa_h + sum(alturas))) / 2)
+        selo_y = topo - self._badge_lift
+        titulo_y = topo + self.BADGE + 14 + h_titulo / 2
+        sub_y = topo + self.BADGE + 14 + h_titulo + 6 + h_sub / 2
+        pilulas_y = topo + self.BADGE + 14 + h_titulo + 6 + h_sub + 14
+        caixas: list[tuple[str, float, float, float]] = []  # texto, x1, y1, largura
+        for n, linha in enumerate(linhas):
+            total = sum(self._pill_width(f) for f in linha) + self.PILL_GAP * (len(linha) - 1)
+            x = meio - total / 2
+            y = pilulas_y + n * (self.PILL_H + self.PILL_GAP)
+            for fmt in linha:
+                w = self._pill_width(fmt)
+                caixas.append((fmt, x, y, w))
+                x += w + self.PILL_GAP
 
-        draw_dashed_round_rect(
-            self, meio - caixa_w / 2, topo, meio + caixa_w / 2, topo + caixa_h,
-            18, cor_traco, tags="conteudo",
-        )
-        icone_y = topo + caixa_h / 2
-        self._cloud = tinted_icon(str(CLOUD_PNG), 74, cor_traco, master=self)
-        if self._cloud is not None:
-            self.create_image(meio, icone_y, image=self._cloud, tags="conteudo")
-        else:  # pragma: no cover - sem Pillow ou sem o arquivo
-            draw_icon(self, "cloud", meio, icone_y, 52, cor_traco, width=2.0,
-                      tags="conteudo")
-            self.create_line(
-                [(meio, icone_y + 4), (meio, icone_y - 22)],
-                fill=cor_traco, width=2.0, capstyle="round", tags="conteudo",
+        if _HAS_PIL:
+            k = _SUPERSAMPLE
+            camada = Image.new("RGBA", (largura * k, altura * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(camada)
+            d.rounded_rectangle((0, 0, largura * k - 1, altura * k - 1),
+                                radius=self.RADIUS * k, fill=_hex_to_rgb(c["zone"]))
+            margem = self.DASH_WIDTH * k / 2 + k
+            _draw_dashed_path(
+                d,
+                _round_rect_path(margem, margem, largura * k - margem, altura * k - margem,
+                                 self.RADIUS * k - margem, steps=10 * k),
+                self.DASH[0] * k, self.DASH[1] * k, _hex_to_rgb(c["dash"]),
+                round(self.DASH_WIDTH * k),
             )
-            self.create_line(
-                [(meio - 8, icone_y - 14), (meio, icone_y - 23), (meio + 8, icone_y - 14)],
-                fill=cor_traco, width=2.0, capstyle="round", joinstyle="round",
-                tags="conteudo",
+            sx = meio - self.BADGE / 2
+            d.rounded_rectangle(
+                (sx * k, selo_y * k, (sx + self.BADGE) * k - 1, (selo_y + self.BADGE) * k - 1),
+                radius=self.BADGE_RADIUS * k, fill=_hex_to_rgb(c["badge"]),
+                outline=_hex_to_rgb(c["badge_border"]), width=k,
             )
+            try:
+                with Image.open(CLOUD_PNG) as arquivo:
+                    forma = arquivo.convert("RGBA").resize((self.ICON * k, self.ICON * k), _LANCZOS)
+                nuvem = Image.new("RGBA", forma.size, (*_hex_to_rgb(c["icon"]), 0))
+                nuvem.putalpha(forma.getchannel("A"))
+                canto = (round((meio - self.ICON / 2) * k),
+                         round((selo_y + (self.BADGE - self.ICON) / 2) * k))
+                camada.alpha_composite(nuvem, canto)
+            except OSError:  # pragma: no cover - arquivo ausente
+                pass
+            for _fmt, x, y, w in caixas:
+                d.rounded_rectangle(
+                    (x * k, y * k, (x + w) * k - 1, (y + self.PILL_H) * k - 1),
+                    radius=self.PILL_H * k // 2, fill=_hex_to_rgb(c["pill"]),
+                    outline=_hex_to_rgb(c["pill_border"]), width=k,
+                )
+            camada = camada.resize((largura, altura), _LANCZOS)
+            base = Image.new("RGBA", (largura, altura), (*_hex_to_rgb(self._parent_bg), 255))
+            base.alpha_composite(camada)
+            self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
+            self.create_image(0, 0, image=self._photo, anchor="nw")
+        else:  # pragma: no cover - sem Pillow
+            self.create_rectangle(0, 0, largura, altura, fill=c["zone"], outline=c["dash"],
+                                  dash=self.DASH)
 
-        y = topo + caixa_h
-        for texto, fonte, cor, avanco in (
-            (self._title, self._font_title, self._ink, alturas[0]),
-            (self._subtitle, self._font_body, self._ink_soft, alturas[1]),
-            (self._hint, self._font_small, self._ink_soft, alturas[2]),
-        ):
-            y += avanco
-            self.create_text(
-                meio, y, text=texto, font=fonte, fill=cor, tags="conteudo"
-            )
+        self.create_text(meio, titulo_y, text=self._title, font=self._font_title,
+                         fill=self._colors["ink"])
+        self.create_text(meio, sub_y, text=self._subtitle, font=self._font_body,
+                         fill=self._colors["ink_soft"])
+        for fmt, x, y, w in caixas:
+            self.create_text(x + w / 2, y + self.PILL_H / 2, text=fmt,
+                             font=self._font_mono, fill=c["pill_fg"])
 
     def apply_theme(
-        self, *, fill: str, outline: str | None, parent_bg: str, accent: str,
-        ink: str, ink_soft: str,
+        self, *, surface: str, paper: str, line: str, accent: str, ink: str,
+        ink_soft: str, hover: str, parent_bg: str,
     ) -> None:
-        self._accent, self._ink, self._ink_soft = accent, ink, ink_soft
-        self.set_surface(fill=fill, outline=outline, parent_bg=parent_bg)
+        self._colors = {
+            "surface": surface, "paper": paper, "line": line, "accent": accent,
+            "ink": ink, "ink_soft": ink_soft, "hover": hover,
+        }
+        self._parent_bg = parent_bg
+        tk.Canvas.configure(self, background=parent_bg)
+        self.redraw()
 
-    def set_texts(self, *, title: str, subtitle: str, hint: str) -> None:
-        self._title, self._subtitle, self._hint = title, subtitle, hint
+    def set_texts(self, *, title: str, subtitle: str) -> None:
+        self._title, self._subtitle = title, subtitle
         self.redraw()
 
 

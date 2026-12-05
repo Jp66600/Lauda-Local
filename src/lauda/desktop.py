@@ -469,6 +469,7 @@ class LaudaApp:
         self.font_title_small = tkfont.Font(family=family, size=13, weight="bold")
         mono_family = _resolve_family(instaladas, PREFERRED_MONO_FAMILIES, "Courier")
         self.font_mono = tkfont.Font(family=mono_family, size=10)
+        self.font_mono_small = tkfont.Font(family=mono_family, size=9)
 
     # ----------------------------------------------------------------- tema --
     def _apply_theme(self) -> None:
@@ -592,12 +593,14 @@ class LaudaApp:
             on_check=theme.primary_text,
         )
         self.drop.apply_theme(
-            fill=theme.surface,
-            outline=None,
-            parent_bg=theme.paper,
+            surface=theme.surface,
+            paper=theme.paper,
+            line=theme.line,
             accent=theme.accent,
             ink=theme.ink,
             ink_soft=theme.ink_soft,
+            hover=mix(theme.paper, theme.accent, 0.14 if theme.dark else 0.11),
+            parent_bg=theme.paper,
         )
         self._paint_thumb()
         self._paint_state_dot()
@@ -997,16 +1000,13 @@ class LaudaApp:
             command=self.pick_file,
             title="Solte seu arquivo de mídia aqui" if soltar
             else "Clique para escolher seu arquivo",
-            subtitle="ou clique para escolher." if soltar else "áudio ou vídeo.",
-            hint="MP4, MKV, MOV, AVI, MP3, WAV, M4A e outros",
+            subtitle="ou clique para procurar no computador" if soltar
+            else "áudio ou vídeo",
+            formats=["MP4", "MKV", "MOV", "AVI", "MP3", "WAV", "M4A", "+ outros"],
             font_title=self.font_drop,
             font_body=self.font_body,
-            font_small=self.font_small,
-            fill=self.theme.surface,
+            font_mono=self.font_mono_small,
             parent_bg=self.theme.paper,
-            accent=self.theme.accent,
-            ink=self.theme.ink,
-            ink_soft=self.theme.ink_soft,
         )
         self.drop.grid(row=0, column=0, sticky="nsew")
         self._enable_drop(self.drop)

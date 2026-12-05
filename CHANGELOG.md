@@ -38,6 +38,13 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - **Integrar com Ollama** num subcartão que recolhe: desligado mostra uma
   linha ("gera transcrição e legenda sem IA de texto"); ligado mostra o que
   ele acrescenta e o selo do modelo (`Modelo: qwen3:14b`).
+- **Zona de soltar ampla**: a área inteira é tracejada (raio 14, traço 1,75)
+  e clicável, com o selo 56 × 56 da nuvem no centro, a chamada, "ou clique
+  para procurar no computador" e os formatos em pílulas mono (MP4, MKV, MOV,
+  AVI, MP3, WAV, M4A, + outros) que quebram linha quando a janela estreita.
+  Mouse em cima ou arquivo arrastado: véu do acento, tracejado e selo no
+  acento (o selo sobe 2 px ao arrastar). Tudo numa imagem do Pillow 4×, sem
+  piscar ao passar entre os elementos.
 
 ### Corrigido
 

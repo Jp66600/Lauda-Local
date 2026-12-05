@@ -2747,3 +2747,75 @@ def test_cores_do_cartao_do_ollama(app, tema):
     assert app.ollama_header._background == t.surface
     pill = app.ollama_model_pill
     assert (pill._fill, pill._outline, pill._parent_bg) == (t.nav_active, t.line, t.surface)
+
+
+# ----------------------------------------- zona de soltar (opção 3, pílulas)
+FORMATOS_ZONA = ["MP4", "MKV", "MOV", "AVI", "MP3", "WAV", "M4A", "+ outros"]
+
+
+def test_zona_de_soltar_textos_e_formatos(app):
+    from lauda import desktop
+
+    assert app.drop._formats == FORMATOS_ZONA
+    if desktop._HAS_DND:
+        assert app.drop._title == "Solte seu arquivo de mídia aqui"
+        assert app.drop._subtitle == "ou clique para procurar no computador"
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_zona_de_soltar_cores_parada_e_com_mouse(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t, zona = app.theme, app.drop
+    zona._leave(None)
+    assert zona._state_colors() == {
+        "zone": t.surface, "dash": mix(t.line, t.accent, 0.35), "badge": t.paper,
+        "badge_border": t.line, "icon": t.accent, "pill": t.paper,
+        "pill_border": t.line, "pill_fg": t.ink_soft,
+    }
+    assert zona._parent_bg == t.paper
+    zona._enter(None)
+    assert zona._state_colors() == {
+        "zone": mix(t.paper, t.accent, 0.14 if t.dark else 0.11), "dash": t.accent,
+        "badge": t.paper, "badge_border": t.accent, "icon": t.accent, "pill": t.paper,
+        "pill_border": mix(t.line, t.accent, 0.45), "pill_fg": t.ink,
+    }
+    zona._leave(None)
+
+
+def test_arrastar_por_cima_realca_e_levanta_o_selo(app):
+    zona = app.drop
+    zona.set_active(True)
+    assert zona._state_colors()["dash"] == app.theme.accent
+    assert zona._badge_lift == 2
+    zona.set_active(False)
+    assert zona._badge_lift == 0
+    assert zona._state_colors()["dash"] != app.theme.accent
+
+
+def test_zona_de_soltar_desenhada_lisa(app, monkeypatch):
+    _com_tamanho(app.drop, 520, 420, monkeypatch)
+    app.drop.redraw()
+    tipos = {app.drop.type(i) for i in app.drop.find_all()}
+    assert tipos == {"image", "text"}, "tracejado, selo e pílulas vêm do Pillow"
+    textos = {app.drop.itemcget(i, "text") for i in app.drop.find_all()
+              if app.drop.type(i) == "text"}
+    assert set(FORMATOS_ZONA) <= textos
+
+
+def test_pilulas_de_formato_quebram_linha_quando_estreita(app):
+    zona = app.drop
+    assert len(zona._pill_rows(900)) == 1
+    estreita = zona._pill_rows(180)
+    assert len(estreita) > 1
+    assert [p for linha in estreita for p in linha] == FORMATOS_ZONA
+
+
+def test_clicar_em_qualquer_ponto_da_zona_abre_o_seletor(app):
+    chamadas = []
+    app.drop._command = lambda: chamadas.append(1)
+    assert "<Button-1>" in app.drop.bind()
+    app.drop.event_generate("<Button-1>", x=5, y=5)
+    app.drop._on_click(None)
+    assert chamadas
