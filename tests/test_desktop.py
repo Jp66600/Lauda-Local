@@ -3417,6 +3417,50 @@ def test_resumo_do_desempenho_em_tres_blocos_com_barra(app):
     assert blocos[0][2] > 0
 
 
+def test_desempenho_abas_do_tamanho_do_texto(app):
+    """Protótipo 0.20 (t5): cada aba do seletor tem a largura do próprio rótulo."""
+    larguras = [x2 - x1 for x1, _y1, x2, _y2 in app.perf_segments._segments()]
+    assert larguras[2] > larguras[0], "Diagnóstico é mais largo que Resumo"
+    assert int(app.perf_segments.cget("width")) == round(app.perf_segments.natural_width())
+
+
+def test_desempenho_texto_do_prototipo(app):
+    from tkinter import ttk
+
+    from lauda.desktop import PRESET_TAGLINES
+
+    assert PRESET_TAGLINES["equilibrado"] == "Metade da máquina."
+    textos = [w.cget("text") for w in app.perf_pages[0].winfo_children()
+              if isinstance(w, ttk.Label)]
+    assert "Como o Lauda vai usar este computador" in textos
+
+
+def test_desempenho_frase_do_preset_so_no_ajuste_manual(app):
+    """Com um jeito aceso, o cartão já explica; a frase só aparece no ajuste manual."""
+    app.apply_preset("rapido")
+    app.root.update_idletasks()
+    assert not app.preset_blurb.winfo_ismapped() and app.preset_blurb.winfo_manager() == ""
+    app._on_slider("cpu_percent", "35")
+    assert app.preset_blurb.winfo_manager() == "grid"
+
+
+def test_desempenho_blocos_com_barra_de_8px(app):
+    import tkinter.font as tkfont
+
+    for _bloco, _titulo, valor, barra in app.perf_tiles:
+        assert int(barra.cget("height")) == 8
+        assert abs(tkfont.Font(font=valor.cget("font")).metrics("linespace")
+                   - tkfont.Font(size=-18, weight="bold").metrics("linespace")) <= 2
+
+
+def test_janela_da_maquina_pilulas_de_22px(app):
+    app.machine = _check("ruim")
+    janela = app.show_machine_dialog()
+    assert all(int(p.cget("height")) == 22 for p in janela.level_pills)
+    janela.destroy()
+    app._machine_dialog = None
+
+
 def test_sem_placa_o_bloco_diz_isso(app):
     _maquina(app, cuda=False)
     assert app.perf_tile_values()[2][1] == "Sem placa"
