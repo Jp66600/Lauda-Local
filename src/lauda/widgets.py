@@ -2268,6 +2268,56 @@ def _chevron(
     )
 
 
+class IconBadge(tk.Canvas):
+    """Selo quadrado arredondado com um ícone no meio (avisos, estados vazios).
+
+    Fundo = véu da cor sobre o papel, borda = meio caminho entre a linha e a
+    cor, ícone na cor. Desenhado no Pillow 4×.
+    """
+
+    def __init__(
+        self, master: tk.Misc, *, icon: str, color: str, paper: str, line: str,
+        size: int = 40, radius: int = 12, icon_size: int = 22, veil: float = 0.12,
+        parent_bg: str = "#FFFFFF", **kwargs: Any,
+    ) -> None:
+        self.icon = icon
+        self.color = color
+        self._paper, self._line, self._parent_bg = paper, line, parent_bg
+        self._size, self._radius, self._icon_size, self._veil = size, radius, icon_size, veil
+        self._photo: Any = None
+        super().__init__(master, width=size, height=size, highlightthickness=0,
+                         borderwidth=0, background=parent_bg, **kwargs)
+        self.redraw()
+
+    def colors(self) -> tuple[str, str]:
+        """(fundo, borda) do selo."""
+        return mix(self._paper, self.color, self._veil), mix(self._line, self.color, 0.5)
+
+    def redraw(self) -> None:
+        self.delete("all")
+        n, k = self._size, _SUPERSAMPLE
+        fundo, borda = self.colors()
+        if _HAS_PIL:
+            camada = Image.new("RGBA", (n * k, n * k), (0, 0, 0, 0))
+            ImageDraw.Draw(camada).rounded_rectangle(
+                (0, 0, n * k - 1, n * k - 1), radius=self._radius * k,
+                fill=_hex_to_rgb(fundo), outline=_hex_to_rgb(borda), width=k,
+            )
+            camada = camada.resize((n, n), _LANCZOS)
+            base = Image.new("RGBA", (n, n), (*_hex_to_rgb(self._parent_bg), 255))
+            base.alpha_composite(camada)
+            self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
+            self.create_image(0, 0, image=self._photo, anchor="nw")
+        else:  # pragma: no cover - sem Pillow
+            self.create_rectangle(0, 0, n - 1, n - 1, fill=fundo, outline=borda)
+        draw_icon(self, self.icon, n / 2, n / 2, self._icon_size * 19 / 24, self.color)
+
+    def apply_theme(self, *, color: str, paper: str, line: str, parent_bg: str) -> None:
+        self.color, self._paper, self._line, self._parent_bg = color, paper, line, parent_bg
+        tk.Canvas.configure(self, background=parent_bg)
+        self.redraw()
+
+
 class CustomSelect(tk.Canvas):
     """Seletor arredondado com menu próprio, no lugar do `ttk.Combobox`.
 

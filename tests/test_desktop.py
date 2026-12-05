@@ -102,7 +102,7 @@ def test_processar_sem_arquivo_avisa_e_nao_roda(app, monkeypatch):
     avisos: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showwarning",
-        lambda title, message: avisos.append(message),
+        lambda title, message, **k: avisos.append(message),
     )
     app.start()
     assert avisos and "Escolha primeiro um arquivo" in avisos[0]
@@ -165,7 +165,7 @@ def test_erro_do_pipeline_vira_mensagem_amigavel(app, invalid_file: Path, monkey
     erros: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showerror",
-        lambda title, message: erros.append(message),
+        lambda title, message, **k: erros.append(message),
     )
     app.input_path = invalid_file
     app.start()
@@ -309,7 +309,7 @@ def test_os_limites_chegam_ao_processamento(app, silent_video: Path, monkeypatch
 
     monkeypatch.setattr(runner, "run_with_recovery", fake_run)
     monkeypatch.setattr(
-        "lauda.desktop.messagebox.showerror", lambda title, message: None
+        "lauda.desktop.messagebox.showerror", lambda title, message, **k: None
     )
 
     app._on_slider("cpu_percent", "40")
@@ -354,7 +354,7 @@ def test_o_modo_rapido_chega_ao_processamento(app, silent_video, monkeypatch):
 
     monkeypatch.setattr(runner, "run_with_recovery", fake_run)
     monkeypatch.setattr(
-        "lauda.desktop.messagebox.showerror", lambda title, message: None
+        "lauda.desktop.messagebox.showerror", lambda title, message, **k: None
     )
 
     app.var_fast.set(True)
@@ -533,7 +533,7 @@ def test_soltar_uma_pasta_avisa_em_vez_de_aceitar(app, tmp_path: Path, monkeypat
     avisos: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showwarning",
-        lambda title, message: avisos.append(message),
+        lambda title, message, **k: avisos.append(message),
     )
     evento = types.SimpleNamespace(data="{" + str(tmp_path) + "}")
     app._on_drop(evento)
@@ -566,7 +566,7 @@ def test_o_estado_na_lateral_segue_o_progresso(app):
 
 def test_erro_pinta_o_estado_de_vermelho(app, monkeypatch):
     monkeypatch.setattr(
-        "lauda.desktop.messagebox.showerror", lambda title, message: None
+        "lauda.desktop.messagebox.showerror", lambda title, message, **k: None
     )
     app._on_error("deu ruim")
 
@@ -1347,7 +1347,7 @@ def test_o_trabalho_terminado_entra_no_historico(app, tmp_path: Path):
 def test_o_erro_tambem_entra_no_historico(app, silent_video: Path, monkeypatch):
     from lauda import history
 
-    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a: None)
+    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a, **k: None)
     app._accept_file(silent_video)
 
     app._on_error("ffprobe não encontrado")
@@ -1361,7 +1361,7 @@ def test_o_erro_tambem_entra_no_historico(app, silent_video: Path, monkeypatch):
 def test_erro_no_meio_da_fila_nao_para_os_outros(
     app, silent_video: Path, tone_wav: Path, monkeypatch
 ):
-    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a: None)
+    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a, **k: None)
     chamadas: list[Path] = []
     app._accept_files([silent_video, tone_wav])
     app.start = lambda: chamadas.append(app.input_path)  # type: ignore[method-assign]
@@ -1377,7 +1377,7 @@ def test_limpar_o_historico_esvazia_a_pagina(app, monkeypatch):
     from lauda import history
 
     app._on_done(make_result())
-    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a: True)
+    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a, **k: True)
 
     app.clear_history()
 
@@ -1393,7 +1393,7 @@ def test_limpar_o_historico_respeita_o_cancelar(app, monkeypatch):
     from lauda import history
 
     app._on_done(make_result())
-    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a: False)
+    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a, **k: False)
 
     app.clear_history()
 
@@ -1404,7 +1404,7 @@ def test_abrir_o_laudo_do_historico_avisa_quando_nao_ha(app, monkeypatch):
     avisos: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showinfo",
-        lambda title, message: avisos.append(message),
+        lambda title, message, **k: avisos.append(message),
     )
     app.open_history_report()
 
@@ -2991,3 +2991,137 @@ def test_pasta_de_saida_e_uma_barra_unica(app, tema):
     botao = campo.button
     assert botao._text == "Alterar" and botao._radius == 9 and botao._border == t.line
     assert botao._parent_bg == t.surface
+
+
+# ------------------------------------------------- avisos no visual da 0.20 --
+def test_avisos_usam_a_janela_propria_do_lauda():
+    from lauda import desktop, dialogs, pages
+
+    assert desktop.messagebox is dialogs
+    assert pages.messagebox is dialogs
+
+
+def _dialogo(app, **kw):
+    from lauda import dialogs
+
+    padrao = {"kind": "question", "message": "O processamento ainda está rodando.",
+              "heading": "Fechar o Lauda agora?"}
+    padrao.update(kw)
+    return dialogs.create(app, **padrao)
+
+
+def test_dialogo_nasce_escondido_e_confirma(app):
+    d = _dialogo(app, ok="Fechar mesmo assim", cancel="Continuar processando")
+    try:
+        assert d.state() == "withdrawn", "teste nunca mostra janela; run() é quem mostra"
+        assert d.heading_label.cget("text") == "Fechar o Lauda agora?"
+        assert d.ok_button.cget("text") == "Fechar mesmo assim"
+        assert d.cancel_button.cget("text") == "Continuar processando"
+        assert d.ok_button._radius >= 999 and d.cancel_button._radius >= 999, "botões em pílula"
+        d._press(True)
+        assert d.result is True
+        assert not d.winfo_exists()
+    finally:
+        if d.winfo_exists():
+            d.destroy()
+
+
+def test_dialogo_esc_cancela_e_enter_confirma(app):
+    d = _dialogo(app, ok="Sim", cancel="Não")
+    d._on_escape(None)
+    assert d.result is False
+    d = _dialogo(app, ok="Sim", cancel="Não")
+    d._on_return(None)
+    assert d.result is True
+
+
+def test_aviso_sem_pergunta_tem_um_botao_so(app):
+    d = _dialogo(app, kind="warning", heading="Falta escolher o arquivo",
+                 message="Solte um áudio ou vídeo.")
+    try:
+        assert d.cancel_button is None
+        assert d.ok_button.cget("text") == "Entendi"
+    finally:
+        d.destroy()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+@pytest.mark.parametrize(("tipo", "icone", "cor"), [
+    ("question", "help", "accent"), ("info", "info", "accent"),
+    ("warning", "alert", "accent_warm"), ("error", "close", "danger"),
+])
+def test_selo_do_dialogo_tem_a_cor_do_tipo(app, tema, tipo, icone, cor):
+    app.set_theme(tema)
+    d = _dialogo(app, kind=tipo)
+    try:
+        assert d.badge_icon == icone
+        assert d.badge_color == getattr(app.theme, cor)
+        assert d.card._fill == app.theme.paper
+        assert d.heading_label.cget("foreground") == app.theme.ink
+        assert d.message_label.cget("foreground") == app.theme.ink_soft
+    finally:
+        d.destroy()
+
+
+def test_acao_perigosa_tem_botao_vermelho(app):
+    d = _dialogo(app, ok="Apagar o histórico", cancel="Cancelar", danger=True)
+    try:
+        assert d.ok_button._fill_rest == app.theme.danger
+    finally:
+        d.destroy()
+    d = _dialogo(app, ok="Fechar", cancel="Cancelar")
+    try:
+        assert d.ok_button._fill_rest == app.theme.primary
+    finally:
+        d.destroy()
+
+
+def test_dialogo_mostra_o_caminho_em_mono(app):
+    caminho = "/home/voce/Documentos/Lauda-Transcrições/reuniao"
+    d = _dialogo(app, kind="error", heading="Não consegui abrir a pasta",
+                 message="A pasta pode ter sido movida.", detail=caminho)
+    try:
+        assert d.detail_label.cget("text") == caminho
+        assert str(d.detail_label.cget("font")) == str(app.font_mono_small)
+    finally:
+        d.destroy()
+
+
+def test_sem_app_ligado_cai_no_aviso_do_sistema(monkeypatch):
+    from lauda import dialogs
+
+    chamadas = []
+    monkeypatch.setattr(dialogs, "_app", None)
+    monkeypatch.setattr(dialogs._native, "showerror", lambda t, m, **k: chamadas.append(m))
+    dialogs.showerror("Lauda Local", "falhou", heading="Algo deu errado")
+    assert chamadas == ["falhou"]
+
+
+def test_titulos_dos_avisos_comecam_com_maiuscula(app, monkeypatch):
+    from lauda import dialogs
+
+    pedidos = []
+    monkeypatch.setattr(dialogs, "_ask", lambda *a, **k: (pedidos.append(k), True)[1])
+    app.clear_history()
+    assert pedidos[-1]["heading"] == "Apagar o histórico?"
+    assert pedidos[-1]["danger"] is True
+    assert pedidos[-1]["ok"] == "Apagar o histórico"
+    app.input_path = None
+    app.start()
+    assert pedidos[-1]["heading"] == "Falta escolher o arquivo"
+    for pedido in pedidos:
+        assert pedido["heading"][0].isupper()
+
+
+def test_cartao_do_aviso_cabe_o_texto_inteiro(app):
+    d = _dialogo(app, kind="error", heading="Não consegui abrir a pasta",
+                 message="A pasta pode ter sido movida ou apagada. " * 3,
+                 detail="/home/voce/Documentos/Lauda-Transcrições/reuniao-equipe_2026-12-03")
+    try:
+        d.update_idletasks()
+        corpo = d.card.body
+        pad = d.card._padding
+        assert int(d.card.cget("width")) >= corpo.winfo_reqwidth() + 2 * pad
+        assert int(d.card.cget("height")) == corpo.winfo_reqheight() + 2 * pad, "sem sobra embaixo"
+    finally:
+        d.destroy()

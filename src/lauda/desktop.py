@@ -30,11 +30,12 @@ import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from tkinter import Tk, filedialog, messagebox, ttk
+from tkinter import Tk, filedialog, ttk
 from tkinter import font as tkfont
 from typing import Any
 
 from . import APP_NAME, APP_VERSION, history, onnx_engine
+from . import dialogs as messagebox
 from .config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, JobOptions
 from .cues import DENSITY_LABELS
 from .errors import LaudaError
@@ -445,6 +446,7 @@ class LaudaApp:
         self._build_fonts()
         self._build_layout()
         self._apply_theme()
+        messagebox.bind(self)  # avisos no tema do app, não na caixa do sistema
         self._after_id = self.root.after(80, self._drain_queue)
 
     # ---------------------------------------------------------------- janela --
@@ -1498,7 +1500,10 @@ class LaudaApp:
         if LOG_DIR.exists():
             self._reveal(LOG_DIR)
         else:  # pragma: no cover - só antes da primeira execução
-            messagebox.showinfo(APP_NAME, f"Ainda não há logs em:\n{LOG_DIR}")
+            messagebox.showinfo(
+                APP_NAME, "Os logs aparecem depois do primeiro trabalho.",
+                heading="Ainda não há registro salvo", detail=str(LOG_DIR),
+            )
 
     def copy_log(self) -> None:
         self.root.clipboard_clear()
@@ -1553,9 +1558,10 @@ class LaudaApp:
     def clear_history(self) -> None:
         if not messagebox.askokcancel(
             APP_NAME,
-            "Apagar o histórico de trabalhos?\n\n"
-            "Os relatórios e as legendas já gerados continuam onde estão — some "
+            "Os relatórios e as legendas já gerados continuam onde estão; some "
             "só a lista desta página.",
+            heading="Apagar o histórico?", ok="Apagar o histórico", cancel="Cancelar",
+            danger=True,
         ):
             return
         history.clear()
@@ -1571,8 +1577,9 @@ class LaudaApp:
                 return
         messagebox.showinfo(
             APP_NAME,
-            "Nenhum laudo do histórico foi encontrado em disco. Talvez a pasta de "
-            "saída tenha sido movida ou apagada.",
+            "Nenhum laudo do histórico está no disco. Talvez a pasta de saída "
+            "tenha sido movida ou apagada.",
+            heading="Nenhum laudo encontrado",
         )
 
     def _text_area(self, parent: tk.Misc) -> tuple[tk.Frame, tk.Text]:
@@ -2328,7 +2335,10 @@ class LaudaApp:
         """
         arquivos = [caminho for caminho in paths if caminho.is_file()]
         if not arquivos:
-            messagebox.showwarning(APP_NAME, "Solte um arquivo de áudio ou vídeo.")
+            messagebox.showwarning(
+                APP_NAME, "Solte um arquivo de áudio ou vídeo (uma pasta não serve).",
+                heading="Isso não é um arquivo de mídia",
+            )
             return
         if self.worker and self.worker.is_alive():
             self.pending.extend(arquivos)
@@ -2535,7 +2545,10 @@ class LaudaApp:
             return
         if not self.input_path or not self.input_path.exists():
             messagebox.showwarning(
-                APP_NAME, "Escolha primeiro um arquivo de áudio ou vídeo."
+                APP_NAME,
+                "Escolha primeiro um arquivo de áudio ou vídeo: solte na área de "
+                "\"Novo trabalho\" ou clique nela para procurar.",
+                heading="Falta escolher o arquivo",
             )
             return
 
@@ -2552,7 +2565,8 @@ class LaudaApp:
             destination.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             messagebox.showerror(
-                APP_NAME, f"Não consegui usar essa pasta:\n{destination}\n\n{exc}"
+                APP_NAME, f"Confira se ela existe e se você pode gravar nela. ({exc})",
+                heading="Não consegui usar essa pasta", detail=str(destination),
             )
             self._batch_options = None
             return
@@ -2565,7 +2579,7 @@ class LaudaApp:
                 **escolhas,
             )
         except ValueError as exc:
-            messagebox.showerror(APP_NAME, str(exc))
+            messagebox.showerror(APP_NAME, str(exc), heading="Não deu para começar")
             self._batch_options = None
             return
 
@@ -2766,9 +2780,10 @@ class LaudaApp:
         if self.input_path is None:
             messagebox.showinfo(
                 APP_NAME,
-                "Escolha um arquivo em \"Novo trabalho\" primeiro. A medição usa "
-                "um trecho do seu próprio áudio — sotaque e ruído mudam o tempo, "
-                "e um trecho inventado mediria outra coisa.",
+                "A medição usa um trecho do seu próprio áudio: sotaque e ruído mudam "
+                "o tempo, e um trecho inventado mediria outra coisa. Escolha um "
+                "arquivo em \"Novo trabalho\" primeiro.",
+                heading="Escolha um arquivo primeiro",
             )
             return
         placa = self.machine.hardware.graphics if (self.machine and self.machine.hardware) else None
@@ -3202,7 +3217,7 @@ class LaudaApp:
         if self.input_path is not None:
             history.record(history.entry_from_failure(self.input_path, message))
             self._refresh_files_page()
-        messagebox.showerror(APP_NAME, message)
+        messagebox.showerror(APP_NAME, message, heading="O trabalho não terminou")
         # Um arquivo ruim no meio de dez não pode parar os outros nove.
         self._advance_queue()
 
@@ -3216,7 +3231,10 @@ class LaudaApp:
             else:
                 subprocess.Popen(["xdg-open", str(path)])
         except Exception as exc:  # pragma: no cover - ambiente sem shell gráfico
-            messagebox.showerror(APP_NAME, f"Não consegui abrir:\n{path}\n\n{exc}")
+            messagebox.showerror(
+                APP_NAME, f"O arquivo pode ter sido movido ou apagado. ({exc})",
+                heading="Não consegui abrir", detail=str(path),
+            )
 
     # ------------------------------------------------------------- pausar --
     def _clear_pause(self) -> None:
@@ -3294,7 +3312,8 @@ class LaudaApp:
                 subprocess.Popen(["xdg-open", str(path.parent)])
         except Exception as exc:  # pragma: no cover - ambiente sem shell gráfico
             messagebox.showerror(
-                APP_NAME, f"Não consegui abrir a pasta de:\n{path}\n\n{exc}"
+                APP_NAME, f"A pasta pode ter sido movida ou apagada. ({exc})",
+                heading="Não consegui abrir a pasta", detail=str(path.parent),
             )
 
     def open_folder(self) -> None:
@@ -3323,7 +3342,11 @@ class LaudaApp:
     def _on_close(self) -> None:
         if self.worker and self.worker.is_alive():
             if not messagebox.askokcancel(
-                APP_NAME, "O processamento ainda está rodando. Fechar mesmo assim?"
+                APP_NAME,
+                "O processamento ainda está rodando. Se fechar agora, este trabalho "
+                "para no meio.",
+                heading="Fechar o Lauda agora?", ok="Fechar mesmo assim",
+                cancel="Continuar processando", danger=True,
             ):
                 return
             # Avisa o supervisor para encerrar o processo filho antes de sair.

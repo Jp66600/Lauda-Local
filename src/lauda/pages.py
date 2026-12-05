@@ -17,10 +17,11 @@ import logging
 import tkinter as tk
 from dataclasses import dataclass, field
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import ttk
 from typing import Any
 
 from . import APP_NAME, history, serialize
+from . import dialogs as messagebox
 from .archive import locate_job, write_archive
 from .config import WORK_DIRNAME
 from .cues import DENSITY_LABELS
@@ -444,7 +445,8 @@ class FileTabsPage:
             self.app._reveal(Path(entrada.report_path))
         else:
             messagebox.showinfo(
-                APP_NAME, "O laudo deste trabalho não está na pasta de saída."
+                APP_NAME, "O laudo deste trabalho não está na pasta de saída.",
+                heading="Laudo não encontrado",
             )
 
 
