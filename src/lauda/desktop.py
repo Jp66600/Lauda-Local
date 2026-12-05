@@ -1019,7 +1019,7 @@ class LaudaApp:
         self._pulling = False
         self.ollama_progress.grid_remove()
         self.button_ollama_pull.configure(
-            state="normal", text=f"Baixar {DEFAULT_OLLAMA_MODEL}"
+            state="normal", text="Baixar modelo"
         )
         log.info("Download do modelo: %s", mensagem)
         if ok:
@@ -1778,7 +1778,7 @@ class LaudaApp:
         )
         self.button_ollama_check.pack(side="left")
         self.button_ollama_pull = RoundedButton(
-            botoes_ollama, text=f"Baixar {DEFAULT_OLLAMA_MODEL}",
+            botoes_ollama, text="Baixar modelo",
             command=self.download_ollama_model, font=self.font_bold, state="disabled",
             radius=999, padding=(11, 5),
         )
