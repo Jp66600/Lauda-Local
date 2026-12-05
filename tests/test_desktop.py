@@ -2819,3 +2819,130 @@ def test_clicar_em_qualquer_ponto_da_zona_abre_o_seletor(app):
     app.drop.event_generate("<Button-1>", x=5, y=5)
     app.drop._on_click(None)
     assert chamadas
+
+
+# ---------------------- painel com rolagem, seletores próprios e pasta unificada
+def _todos(widget):
+    for filho in widget.winfo_children():
+        yield filho
+        yield from _todos(filho)
+
+
+def test_painel_de_opcoes_rola_ate_a_pasta_de_saida(app, monkeypatch):
+    # Janela escondida (withdraw): o Tk não dá altura real ao painel, então a
+    # rolagem de verdade é conferida por foto; aqui, a ligação e a lógica.
+    from lauda.widgets import RoundedScrollbar
+
+    app.root.update_idletasks()
+    tela = app.options_canvas
+    assert app.options_body.winfo_parent() == str(tela), "conteúdo mora num Canvas rolável"
+    assert isinstance(app.options_scrollbar, RoundedScrollbar)
+    assert app.options_scrollbar in app._scrollbars
+    assert str(tela.cget("yscrollcommand"))
+    fundo_da_pasta = app.folder_field.winfo_y() + app.folder_field.winfo_reqheight()
+    assert float(tela.bbox("all")[3]) >= fundo_da_pasta > 600, "não cabe em 800 px de janela"
+
+    pedidos = []
+    monkeypatch.setattr(tela, "yview_scroll", lambda n, what: pedidos.append((n, what)))
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
+    app._scroll_options(3)
+    assert pedidos == [(3, "units")], "a roda do mouse desce o painel"
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 1.0))
+    app._scroll_options(3)
+    assert pedidos == [(3, "units")], "se tudo cabe, não rola"
+
+
+def test_painel_rola_com_a_roda_em_qualquer_controle(app):
+    assert app._wheel_delta(type("E", (), {"num": 5, "delta": 0})()) > 0
+    assert app._wheel_delta(type("E", (), {"num": 4, "delta": 0})()) < 0
+    assert app._wheel_delta(type("E", (), {"num": 0, "delta": -120})()) > 0
+
+
+def test_idioma_e_qualidade_sao_seletores_proprios(app):
+    from tkinter import ttk
+
+    from lauda.widgets import CustomSelect
+
+    assert isinstance(app.language_select, CustomSelect)
+    assert isinstance(app.model_select, CustomSelect)
+    assert not [w for w in _todos(app.options_body) if isinstance(w, ttk.Combobox)]
+    assert not [w for w in _todos(app.options_body) if isinstance(w, ttk.Entry)]
+
+
+def test_menu_do_idioma_abre_escolhe_e_fecha(app):
+    from lauda.desktop import LANGUAGES
+
+    sel = app.language_select
+    sel.open()
+    assert sel.is_open and len(sel._menu_items) == len(LANGUAGES)
+    sel._choose(1)
+    assert not sel.is_open
+    assert app.language_var.get() == "Português"
+    sel.open()
+    sel._on_key_escape(None)
+    assert not sel.is_open
+
+
+def test_menu_anda_com_as_setas_e_confirma_com_enter(app):
+    sel = app.language_select
+    app.language_var.set("Detectar automaticamente")
+    sel.open()
+    sel._move(1)
+    sel._move(1)
+    sel._confirm()
+    assert app.language_var.get() == "Inglês"
+    assert not sel.is_open
+
+
+def test_qualidade_separa_nome_e_selo_tecnico(app):
+    app.model_var.set("Máxima qualidade — lento (large-v3)")
+    sel = app.model_select
+    assert sel.display() == ("Máxima qualidade", "large-v3 · lento")
+    for _rotulo, nome, selo in sel._items:
+        assert "  " not in nome and "—" not in nome and "–" not in nome
+        assert selo and "—" not in selo
+    sel.open()
+    assert all(item["badge"] for item in sel._menu_items)
+    sel.close()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_seletor(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t, sel = app.theme, app.language_select
+    assert sel._field_colors() == (t.surface, t.line, t.ink_soft)
+    sel._enter(None)
+    assert sel._field_colors() == (t.surface, mix(t.line, t.accent, 0.45), t.ink_soft)
+    sel._leave(None)
+    sel.open()
+    assert sel._field_colors() == (t.surface, t.accent, t.accent)
+    selecionado = next(i for i in sel._menu_items if i["selected"])
+    cores = sel._item_colors(selecionado, hover=False)
+    assert cores["fill"] == mix(t.paper, t.accent, 0.14 if t.dark else 0.11)
+    assert cores["fg"] == t.accent
+    outro = next(i for i in sel._menu_items if not i["selected"])
+    assert sel._item_colors(outro, hover=True)["fill"] == t.nav_active
+    assert sel._item_colors(outro, hover=False) == {"fill": t.paper, "fg": t.ink}
+    sel.close()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_pasta_de_saida_e_uma_barra_unica(app, tema):
+    from lauda.widgets import UnifiedPathField
+
+    app.set_theme(tema)
+    t, campo = app.theme, app.folder_field
+    assert isinstance(campo, UnifiedPathField)
+    e = campo.entry
+    assert (int(e.cget("bd")), int(e.cget("highlightthickness")), e.cget("relief")) == (0, 0, "flat")
+    assert (e.cget("bg"), e.cget("fg"), e.cget("insertbackground")) == (t.surface, t.ink, t.accent)
+    assert e.cget("textvariable") == str(app.folder_var)
+    assert (campo._fill, campo._outline) == (t.surface, t.line)
+    campo._set_focus(True)
+    assert campo._outline == t.accent
+    campo._set_focus(False)
+    botao = campo.button
+    assert botao._text == "Alterar" and botao._radius == 9 and botao._border == t.line
+    assert botao._parent_bg == t.surface

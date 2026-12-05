@@ -66,6 +66,8 @@ A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 - Tamanho das legendas em seletor segmentado; Ollama num subcartão que
   recolhe quando desligado.
 - Zona de soltar ampla, com selo da nuvem e os formatos em pílulas.
+- Painel de opções com rolagem; idioma e qualidade em seletores próprios;
+  pasta de saída numa barra única com "Alterar" embutido.
 
 **0.19.0-beta**
 - Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,

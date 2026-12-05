@@ -18,6 +18,7 @@ os usa — nem dos testes.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import math
 import tkinter as tk
@@ -135,6 +136,7 @@ class RoundedSurface(tk.Canvas):
         self._fill = fill
         self._outline = outline
         self._parent_bg = parent_bg
+        self._outline_width = 1.0
         self._photo: Any = None  # a referência precisa sobreviver ao garbage collector
         self.bind("<Configure>", self._on_resize, add="+")
 
@@ -177,7 +179,7 @@ class RoundedSurface(tk.Canvas):
             radius=self._radius * scale,
             fill=_hex_to_rgb(self._fill),
             outline=_hex_to_rgb(self._outline) if self._outline else None,
-            width=scale if self._outline else 0,
+            width=round(scale * self._outline_width) if self._outline else 0,
         )
         image = image.resize((width, height), _LANCZOS)
 
@@ -236,8 +238,10 @@ class RoundedButton(RoundedSurface):
         width: int | None = None,
         state: str = "normal",
         icon: str | None = None,
+        border: str | None = None,
         **kwargs: Any,
     ) -> None:
+        self._border = border
         # `state` precisa ser NOSSO estado, não o do Canvas: o Canvas também tem
         # uma opção com esse nome, e deixar passar fazia um botão criado como
         # "disabled" nascer clicável.
@@ -288,7 +292,8 @@ class RoundedButton(RoundedSurface):
         # Desligado, o fundo quase some no painel: o contorno mantém o botão
         # reconhecível como ação que existe, só não agora.
         self._outline = (
-            mix(self._disabled_fg, self._parent_bg, 0.45) if self._state == "disabled" else None
+            mix(self._disabled_fg, self._parent_bg, 0.45) if self._state == "disabled"
+            else self._border
         )
         super().redraw()
         self.delete("label")
@@ -369,8 +374,11 @@ class RoundedButton(RoundedSurface):
         return self.cget(key)
 
     def apply_theme(
-        self, *, fill: str, hover: str, foreground: str, disabled_fg: str, parent_bg: str
+        self, *, fill: str, hover: str, foreground: str, disabled_fg: str, parent_bg: str,
+        border: str | None = None,
     ) -> None:
+        if border is not None:
+            self._border = border
         self._fill_rest = fill
         self._fill_hover = hover
         self._foreground = foreground
@@ -2245,6 +2253,428 @@ class DropZone(RoundedSurface):
     def set_texts(self, *, title: str, subtitle: str) -> None:
         self._title, self._subtitle = title, subtitle
         self.redraw()
+
+
+def _chevron(
+    drawer: Any, cx: float, cy: float, size: float, up: bool,
+    color: tuple[int, int, int], width: int,
+) -> None:
+    """Chevron fino ("v" ou "^") centrado em (cx, cy), para desenho no Pillow."""
+    meia, alto = size * 0.3, size * 0.15
+    sinal = -1 if up else 1
+    drawer.line(
+        [(cx - meia, cy - sinal * alto), (cx, cy + sinal * alto), (cx + meia, cy - sinal * alto)],
+        fill=color, width=width, joint="curve",
+    )
+
+
+class CustomSelect(tk.Canvas):
+    """Seletor arredondado com menu próprio, no lugar do `ttk.Combobox`.
+
+    `variable` guarda o rótulo completo da opção (o mesmo de antes, para as
+    preferências salvas valerem); a tela mostra `nome` e, se houver, o `selo`
+    técnico numa pílula à direita. O menu é um `Toplevel` sem moldura, 6 px
+    abaixo do campo e da mesma largura; fecha ao escolher, com `Escape` ou ao
+    clicar fora, e anda com as setas e `Enter`.
+    """
+
+    HEIGHT = 38
+    RADIUS = 11
+    BORDER = 1.5
+    PAD_X = 12
+    ICON = 18
+    MENU_RADIUS = 12
+    MENU_PAD = 5
+    ITEM_PAD = (10, 7)
+    ITEM_RADIUS = 8
+    ITEM_GAP = 2
+
+    def __init__(
+        self, master: tk.Misc, *, variable: tk.StringVar,
+        items: list[tuple[str, str, str | None]], icon: str, font: Any = None,
+        font_bold: Any = None, font_mono: Any = None, parent_bg: str = "#FFFFFF",
+        **kwargs: Any,
+    ) -> None:
+        self._variable = variable
+        self._items = list(items)
+        self._icon = icon
+        self._font = font
+        self._font_bold = font_bold or font
+        self._font_mono = font_mono or font
+        self._parent_bg = parent_bg
+        self._hovering = False
+        self._menu: tk.Toplevel | None = None
+        self._menu_canvas: tk.Canvas | None = None
+        self._menu_items: list[dict[str, Any]] = []
+        self._menu_hover: int | None = None
+        self._photo: Any = None
+        self._menu_photo: Any = None
+        self._colors = {
+            "surface": "#F7F9FC", "paper": "#FFFFFF", "line": "#D9DEE7",
+            "accent": "#1F7A73", "ink": "#12151C", "ink_soft": "#4A5163",
+            "nav_active": "#FFFFFF", "selected": "#E3F0EE",
+        }
+        super().__init__(master, highlightthickness=0, borderwidth=0, background=parent_bg,
+                         height=self.HEIGHT, takefocus=1, **kwargs)
+        self.bind("<Configure>", lambda _e: self.redraw(), add="+")
+        self.bind("<Button-1>", lambda _e: self.toggle(), add="+")
+        self.bind("<Enter>", self._enter, add="+")
+        self.bind("<Leave>", self._leave, add="+")
+        for tecla in ("<Key-Return>", "<Key-space>", "<Key-Down>"):
+            self.bind(tecla, lambda _e: (self.open(), "break")[1], add="+")
+        variable.trace_add("write", lambda *_a: self.redraw())
+
+    # -------------------------------------------------------------- dados --
+    @property
+    def is_open(self) -> bool:
+        return self._menu is not None
+
+    def _index(self) -> int:
+        valor = self._variable.get()
+        for i, (rotulo, _nome, _selo) in enumerate(self._items):
+            if rotulo == valor:
+                return i
+        return 0
+
+    def display(self) -> tuple[str, str | None]:
+        _rotulo, nome, selo = self._items[self._index()]
+        return nome, selo
+
+    # ------------------------------------------------------------- cores --
+    def _field_colors(self) -> tuple[str, str, str]:
+        """(fundo, borda, cor do ícone e do chevron) do campo fechado."""
+        c = self._colors
+        if self.is_open:
+            return c["surface"], c["accent"], c["accent"]
+        borda = mix(c["line"], c["accent"], 0.45) if self._hovering else c["line"]
+        return c["surface"], borda, c["ink_soft"]
+
+    def _item_colors(self, item: dict[str, Any], *, hover: bool) -> dict[str, str]:
+        c = self._colors
+        if item["selected"]:
+            return {"fill": c["selected"], "fg": c["accent"]}
+        if hover:
+            return {"fill": c["nav_active"], "fg": c["ink"]}
+        return {"fill": c["paper"], "fg": c["ink"]}
+
+    def _badge_colors(self, selecionado: bool) -> tuple[str, str, str]:
+        c = self._colors
+        if selecionado:
+            return c["selected"], mix(c["line"], c["accent"], 0.5), c["accent"]
+        return c["surface"], c["line"], c["ink_soft"]
+
+    def _badge_width(self, texto: str) -> float:
+        fonte = self._font_mono
+        return (fonte.measure(texto) if fonte is not None else 7 * len(texto)) + 16
+
+    # ----------------------------------------------------------- desenho --
+    def redraw(self) -> None:
+        self.delete("all")
+        largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
+        if largura <= 1 or altura <= 1:
+            return
+        fundo, borda, cor_icone = self._field_colors()
+        nome, selo = self.display()
+        chevron_x = largura - self.PAD_X - 8
+        selo_w = self._badge_width(selo) if selo else 0
+        selo_x2 = chevron_x - 8 - 6
+        selo_x1 = selo_x2 - selo_w
+        selo_h = (self._font_mono.metrics("linespace") if self._font_mono else 14) + 6
+        if _HAS_PIL:
+            k = _SUPERSAMPLE
+            camada = Image.new("RGBA", (largura * k, altura * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(camada)
+            d.rounded_rectangle((0, 0, largura * k - 1, altura * k - 1), radius=self.RADIUS * k,
+                                fill=_hex_to_rgb(fundo), outline=_hex_to_rgb(borda),
+                                width=round(self.BORDER * k))
+            if selo:
+                f, b, _t = self._badge_colors(False)
+                y1 = (altura - selo_h) / 2
+                d.rounded_rectangle((selo_x1 * k, y1 * k, selo_x2 * k, (y1 + selo_h) * k),
+                                    radius=selo_h * k // 2, fill=_hex_to_rgb(f),
+                                    outline=_hex_to_rgb(b), width=k)
+            _chevron(d, chevron_x * k, altura / 2 * k, 16 * k, self.is_open,
+                     _hex_to_rgb(cor_icone), round(1.75 * k))
+            camada = camada.resize((largura, altura), _LANCZOS)
+            base = Image.new("RGBA", (largura, altura), (*_hex_to_rgb(self._parent_bg), 255))
+            base.alpha_composite(camada)
+            self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
+            self.create_image(0, 0, image=self._photo, anchor="nw")
+        else:  # pragma: no cover - sem Pillow
+            self.create_rectangle(0, 0, largura, altura, fill=fundo, outline=borda)
+        draw_icon(self, self._icon, self.PAD_X + self.ICON / 2, altura / 2,
+                  self.ICON * 19 / 24, cor_icone)
+        self.create_text(self.PAD_X + self.ICON + 10, altura / 2, text=nome, anchor="w",
+                         font=self._font, fill=self._colors["ink"])
+        if selo:
+            self.create_text((selo_x1 + selo_x2) / 2, altura / 2, text=selo,
+                             font=self._font_mono, fill=self._badge_colors(False)[2])
+
+    def _enter(self, _event: tk.Event | None) -> None:
+        self._hovering = True
+        self.configure(cursor="hand2")
+        self.redraw()
+
+    def _leave(self, _event: tk.Event | None) -> None:
+        self._hovering = False
+        self.configure(cursor="")
+        self.redraw()
+
+    # --------------------------------------------------------------- menu --
+    def toggle(self) -> None:
+        if self.is_open:
+            self.close()
+        else:
+            self.open()
+
+    def open(self) -> None:
+        if self.is_open:
+            return
+        atual = self._index()
+        self._menu_items = [
+            {"label": rotulo, "name": nome, "badge": selo, "selected": i == atual}
+            for i, (rotulo, nome, selo) in enumerate(self._items)
+        ]
+        self._menu_hover = atual
+        linha = (self._font_bold.metrics("linespace") if self._font_bold else 16)
+        self._item_h = linha + 2 * self.ITEM_PAD[1]
+        largura = max(self.winfo_width(), 200)
+        altura = (2 * self.MENU_PAD + len(self._items) * self._item_h
+                  + (len(self._items) - 1) * self.ITEM_GAP)
+        x = self.winfo_rootx()
+        y = self.winfo_rooty() + max(self.winfo_height(), self.HEIGHT) + 6
+        if y + altura > self.winfo_screenheight():  # sem espaço embaixo: abre em cima
+            y = self.winfo_rooty() - altura - 6
+        menu = tk.Toplevel(self)
+        menu.overrideredirect(True)
+        menu.configure(background=self._parent_bg)
+        with contextlib.suppress(tk.TclError):
+            menu.wm_attributes("-topmost", True)
+        menu.geometry(f"{largura}x{altura}+{x}+{max(0, y)}")
+        tela = tk.Canvas(menu, width=largura, height=altura, highlightthickness=0,
+                         borderwidth=0, background=self._parent_bg)
+        tela.pack(fill="both", expand=True)
+        self._menu, self._menu_canvas = menu, tela
+        self._menu_size = (largura, altura)
+        tela.bind("<Motion>", self._menu_motion, add="+")
+        tela.bind("<Leave>", lambda _e: self._set_menu_hover(None), add="+")
+        menu.bind("<Button-1>", self._menu_click, add="+")
+        menu.bind("<Key-Escape>", self._on_key_escape, add="+")
+        menu.bind("<Key-Up>", lambda _e: self._move(-1), add="+")
+        menu.bind("<Key-Down>", lambda _e: self._move(1), add="+")
+        menu.bind("<Key-Return>", lambda _e: self._confirm(), add="+")
+        menu.bind("<FocusOut>", lambda _e: self.after_idle(self._close_if_unfocused), add="+")
+        self._draw_menu()
+        self.redraw()
+        with contextlib.suppress(tk.TclError):
+            menu.focus_force()
+            menu.grab_set()  # clique fora chega aqui com coordenadas de fora
+
+    def close(self) -> None:
+        if self._menu is None:
+            return
+        menu, self._menu, self._menu_canvas = self._menu, None, None
+        with contextlib.suppress(tk.TclError):
+            menu.grab_release()
+            menu.destroy()
+        self._menu_photo = None
+        self.redraw()
+        with contextlib.suppress(tk.TclError):
+            self.focus_set()
+
+    def _close_if_unfocused(self) -> None:
+        if self._menu is None:
+            return
+        with contextlib.suppress(tk.TclError, KeyError):
+            focado = self._menu.focus_get()
+            if focado is not None and str(focado).startswith(str(self._menu)):
+                return
+        self.close()
+
+    def _on_key_escape(self, _event: tk.Event | None) -> str:
+        self.close()
+        return "break"
+
+    def _item_box(self, i: int) -> tuple[float, float, float, float]:
+        largura = self._menu_size[0]
+        y = self.MENU_PAD + i * (self._item_h + self.ITEM_GAP)
+        return self.MENU_PAD, y, largura - self.MENU_PAD, y + self._item_h
+
+    def _item_at(self, y: float) -> int | None:
+        for i in range(len(self._menu_items)):
+            _x1, y1, _x2, y2 = self._item_box(i)
+            if y1 <= y <= y2:
+                return i
+        return None
+
+    def _menu_motion(self, event: tk.Event) -> None:
+        self._set_menu_hover(self._item_at(event.y))
+
+    def _set_menu_hover(self, i: int | None) -> None:
+        if i != self._menu_hover:
+            self._menu_hover = i
+            self._draw_menu()
+
+    def _menu_click(self, event: tk.Event) -> None:
+        largura, altura = self._menu_size
+        if not (0 <= event.x <= largura and 0 <= event.y <= altura):
+            self.close()  # clique fora do menu
+            return
+        i = self._item_at(event.y)
+        if i is not None:
+            self._choose(i)
+
+    def _move(self, delta: int) -> str:
+        atual = self._menu_hover if self._menu_hover is not None else self._index()
+        self._set_menu_hover(max(0, min(len(self._menu_items) - 1, atual + delta)))
+        return "break"
+
+    def _confirm(self) -> str:
+        if self._menu_hover is not None:
+            self._choose(self._menu_hover)
+        return "break"
+
+    def _choose(self, i: int) -> None:
+        self._variable.set(self._items[i][0])
+        self.close()
+
+    def _draw_menu(self) -> None:
+        tela = self._menu_canvas
+        if tela is None:
+            return
+        tela.delete("all")
+        largura, altura = self._menu_size
+        c = self._colors
+        itens = [
+            (i, item, self._item_colors(item, hover=i == self._menu_hover))
+            for i, item in enumerate(self._menu_items)
+        ]
+        if _HAS_PIL:
+            k = _SUPERSAMPLE
+            camada = Image.new("RGBA", (largura * k, altura * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(camada)
+            d.rounded_rectangle((0, 0, largura * k - 1, altura * k - 1),
+                                radius=self.MENU_RADIUS * k, fill=_hex_to_rgb(c["paper"]),
+                                outline=_hex_to_rgb(c["line"]), width=k)
+            for i, item, cores in itens:
+                x1, y1, x2, y2 = self._item_box(i)
+                if cores["fill"] != c["paper"]:
+                    d.rounded_rectangle((x1 * k, y1 * k, x2 * k, y2 * k),
+                                        radius=self.ITEM_RADIUS * k, fill=_hex_to_rgb(cores["fill"]))
+                if item["badge"]:
+                    f, b, _t = self._badge_colors(item["selected"])
+                    bw = self._badge_width(item["badge"])
+                    bh = (self._font_mono.metrics("linespace") if self._font_mono else 14) + 6
+                    bx2 = x2 - self.ITEM_PAD[0]
+                    by1 = (y1 + y2 - bh) / 2
+                    d.rounded_rectangle(((bx2 - bw) * k, by1 * k, bx2 * k, (by1 + bh) * k),
+                                        radius=bh * k // 2, fill=_hex_to_rgb(f),
+                                        outline=_hex_to_rgb(b), width=k)
+            camada = camada.resize((largura, altura), _LANCZOS)
+            base = Image.new("RGBA", (largura, altura), (*_hex_to_rgb(self._parent_bg), 255))
+            base.alpha_composite(camada)
+            self._menu_photo = ImageTk.PhotoImage(base.convert("RGB"), master=tela)
+            tela.create_image(0, 0, image=self._menu_photo, anchor="nw")
+        for i, item, cores in itens:
+            x1, y1, x2, y2 = self._item_box(i)
+            meio = (y1 + y2) / 2
+            tela.create_text(x1 + self.ITEM_PAD[0], meio, text=item["name"], anchor="w",
+                             font=self._font_bold if item["selected"] else self._font,
+                             fill=cores["fg"])
+            if item["badge"]:
+                bw = self._badge_width(item["badge"])
+                tela.create_text(x2 - self.ITEM_PAD[0] - bw / 2, meio, text=item["badge"],
+                                 font=self._font_mono, fill=self._badge_colors(item["selected"])[2])
+            elif item["selected"]:
+                draw_icon(tela, "check", x2 - self.ITEM_PAD[0] - 7, meio, 14 * 19 / 24,
+                          c["accent"])
+
+    def apply_theme(self, *, surface: str, paper: str, line: str, accent: str, ink: str,
+                    ink_soft: str, nav_active: str, selected: str, parent_bg: str) -> None:
+        self._colors = {
+            "surface": surface, "paper": paper, "line": line, "accent": accent, "ink": ink,
+            "ink_soft": ink_soft, "nav_active": nav_active, "selected": selected,
+        }
+        self._parent_bg = parent_bg
+        tk.Canvas.configure(self, background=parent_bg)
+        self.redraw()
+        self._draw_menu()
+
+
+class UnifiedPathField(RoundedSurface):
+    """Barra única da pasta de saída: ícone, campo de texto sem borda e "Alterar".
+
+    O `tk.Entry` não tem borda nem anel de foco próprios: quem mostra o foco é
+    a borda da barra, que vai para o acento.
+    """
+
+    HEIGHT = 40
+    RADIUS = 12
+    PAD = (12, 4, 3)  # esquerda, direita, cima/baixo
+    ICON = 18
+
+    def __init__(
+        self, master: tk.Misc, *, variable: tk.StringVar, command: Callable[[], None],
+        font: Any = None, font_button: Any = None, parent_bg: str = "#FFFFFF",
+        **kwargs: Any,
+    ) -> None:
+        self._focused = False
+        self._icon_color = "#4A5163"
+        self._colors = {"surface": "#F7F9FC", "line": "#D9DEE7", "accent": "#1F7A73",
+                        "ink_soft": "#4A5163"}
+        super().__init__(master, radius=self.RADIUS, fill="#F7F9FC", outline="#D9DEE7",
+                         parent_bg=parent_bg, height=self.HEIGHT, **kwargs)
+        self._outline_width = 1.5
+        self.entry = tk.Entry(
+            self, textvariable=variable, font=font, bd=0, highlightthickness=0,
+            relief="flat",
+        )
+        linha = font_button.metrics("linespace") if font_button is not None else 16
+        self.button = RoundedButton(
+            self, text="Alterar", command=command, font=font_button, radius=9,
+            padding=(12, max(2, (30 - linha) // 2)),
+        )
+        self._entry_win = self.create_window(0, 0, window=self.entry, anchor="w")
+        self._button_win = self.create_window(0, 0, window=self.button, anchor="e")
+        self.entry.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.entry.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+
+    def _set_focus(self, focado: bool) -> None:
+        self._focused = focado
+        c = self._colors
+        self._outline = c["accent"] if focado else c["line"]
+        self._icon_color = c["accent"] if focado else c["ink_soft"]
+        self.redraw()
+
+    def redraw(self) -> None:
+        super().redraw()
+        self.delete("conteudo")
+        largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
+        if largura <= 1:
+            return
+        esquerda, direita, _vertical = self.PAD
+        draw_icon(self, "folder", esquerda + self.ICON / 2, altura / 2, self.ICON * 19 / 24,
+                  self._icon_color, tags="conteudo")
+        self.coords(self._button_win, largura - direita, altura / 2)
+        inicio = esquerda + self.ICON + 10
+        fim = largura - direita - self.button.winfo_reqwidth() - 8
+        self.coords(self._entry_win, inicio, altura / 2)
+        self.itemconfigure(self._entry_win, width=max(20, fim - inicio))
+
+    def apply_theme(
+        self, *, surface: str, line: str, accent: str, ink: str, ink_soft: str,
+        selection: str, selection_text: str, button: str, button_active: str,
+        button_text: str, parent_bg: str,
+    ) -> None:
+        self._colors = {"surface": surface, "line": line, "accent": accent, "ink_soft": ink_soft}
+        self.entry.configure(bg=surface, fg=ink, insertbackground=accent,
+                             selectbackground=selection, selectforeground=selection_text,
+                             disabledbackground=surface, readonlybackground=surface)
+        self.button.apply_theme(fill=button, hover=button_active, foreground=button_text,
+                                disabled_fg=ink_soft, parent_bg=surface, border=line)
+        self.set_surface(fill=surface, outline=accent if self._focused else line,
+                         parent_bg=parent_bg)
+        self._set_focus(self._focused)
 
 
 class Stepper(tk.Canvas):

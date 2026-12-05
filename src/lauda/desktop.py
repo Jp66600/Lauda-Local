@@ -71,6 +71,7 @@ from .theme import (
 from .types import JobResult
 from .utils import human_size
 from .widgets import (
+    CustomSelect,
     DropZone,
     FormatChip,
     OptionCard,
@@ -86,6 +87,7 @@ from .widgets import (
     Stepper,
     TextPill,
     ToggleSwitch,
+    UnifiedPathField,
     draw_icon,
     mix,
 )
@@ -153,6 +155,18 @@ MODEL_LABELS: list[tuple[str, str]] = [
     ("Alta qualidade alternativa (distil-large-v3)", "distil-large-v3"),
     ("Máxima qualidade — lento (large-v3)", "large-v3"),
 ]
+
+#: Como cada qualidade aparece no seletor: nome amigável + selo técnico. O
+#: rótulo completo (acima) continua sendo o valor guardado nas preferências.
+MODEL_DISPLAY: dict[str, tuple[str, str]] = {
+    "tiny": ("Rascunho", "tiny · bem rápido"),
+    "base": ("Básico", "base"),
+    "small": ("Recomendado", "small · equilibrado"),
+    "medium": ("Melhor qualidade", "medium"),
+    "large-v3-turbo": ("Alta qualidade", "large-v3-turbo · rápido"),
+    "distil-large-v3": ("Alta qualidade alternativa", "distil-large-v3"),
+    "large-v3": ("Máxima qualidade", "large-v3 · lento"),
+}
 
 #: Tamanho do lote quando o "modo rápido" está ligado. 16 foi o melhor ponto
 #: medido em GPU de 4 GB; acima disso o ganho some e a VRAM aperta.
@@ -566,6 +580,24 @@ class LaudaApp:
                 hover=mix(theme.surface, theme.nav_active, 0.6), muted=theme.muted,
                 parent_bg=theme.paper,
             )
+        for seletor in (getattr(self, "language_select", None),
+                        getattr(self, "model_select", None)):
+            if seletor is not None:
+                seletor.apply_theme(
+                    surface=theme.surface, paper=theme.paper, line=theme.line,
+                    accent=theme.accent, ink=theme.ink, ink_soft=theme.ink_soft,
+                    nav_active=theme.nav_active,
+                    selected=mix(theme.paper, theme.accent, 0.14 if theme.dark else 0.11),
+                    parent_bg=theme.paper,
+                )
+        if hasattr(self, "folder_field"):
+            self.folder_field.apply_theme(
+                surface=theme.surface, line=theme.line, accent=theme.accent, ink=theme.ink,
+                ink_soft=theme.ink_soft, selection=theme.selection,
+                selection_text=theme.selection_text, button=theme.button,
+                button_active=theme.button_active, button_text=theme.ink,
+                parent_bg=theme.paper,
+            )
         if hasattr(self, "ollama_model_pill"):
             self.ollama_model_pill.apply_theme(
                 fill=theme.nav_active, outline=theme.line, foreground=theme.ink,
@@ -607,9 +639,11 @@ class LaudaApp:
         self._refresh_machine_summary()
 
         for scrollbar in self._scrollbars:
+            fundo = (theme.paper if scrollbar is getattr(self, "options_scrollbar", None)
+                     else theme.preview_bg)
             scrollbar.apply_theme(
-                thumb=mix(theme.preview_bg, theme.ink_soft, 0.55),
-                background=theme.preview_bg,
+                thumb=mix(fundo, theme.ink_soft, 0.55),
+                background=fundo,
             )
 
         for card in self._cards:
@@ -1054,7 +1088,31 @@ class LaudaApp:
         card = RoundedCard(page, padding=18, radius=16)
         card.grid(row=0, column=1, sticky="nsew")
         self._cards.append(card)
-        body = card.body
+        # O conteúdo passa da altura da janela inicial (a pasta de saída ficava
+        # escondida): mora num Canvas que rola com a roda e com a barra.
+        card.body.rowconfigure(0, weight=1)
+        card.body.columnconfigure(0, weight=1)
+        self.options_canvas = tk.Canvas(card.body, highlightthickness=0, borderwidth=0,
+                                        background=self.theme.paper)
+        self.options_canvas.grid(row=0, column=0, sticky="nsew")
+        self._panels.append(self.options_canvas)
+        self.options_scrollbar = RoundedScrollbar(
+            card.body, orient="vertical", command=self.options_canvas.yview,
+            background=self.theme.paper,
+        )
+        self.options_scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+        self._scrollbars.append(self.options_scrollbar)
+        self.options_canvas.configure(yscrollcommand=self.options_scrollbar.set)
+        body = self.options_body = tk.Frame(self.options_canvas, background=self.theme.paper)
+        self._panels.append(body)
+        janela = self.options_canvas.create_window(0, 0, window=body, anchor="nw")
+        body.bind("<Configure>", lambda _e: self.options_canvas.configure(
+            scrollregion=self.options_canvas.bbox("all")), add="+")
+        self.options_canvas.bind("<Configure>", lambda e: self.options_canvas.itemconfigure(
+            janela, width=e.width), add="+")
+        for alvo in (self.options_canvas, body):
+            alvo.bind("<Enter>", lambda _e: self._bind_options_wheel(True), add="+")
+            alvo.bind("<Leave>", lambda _e: self._bind_options_wheel(False), add="+")
         body.columnconfigure(0, weight=1)
         row = 0
 
@@ -1063,18 +1121,13 @@ class LaudaApp:
         )
         row += 1
         self.language_var = tk.StringVar(value=LANGUAGES[0][0])
-        campo_idioma = RoundedField(
-            body, height=38, parent_bg=self.theme.paper, icon="globe",
-            icon_color=self.theme.ink_soft,
+        self.language_select = CustomSelect(
+            body, variable=self.language_var,
+            items=[(rotulo, rotulo, None) for rotulo, _ in LANGUAGES], icon="globe",
+            font=self.font_body, font_bold=self.font_bold, font_mono=self.font_mono_small,
+            parent_bg=self.theme.paper,
         )
-        campo_idioma.grid(row=row, column=0, sticky="ew", pady=(4, 12))
-        campo_idioma.attach(
-            ttk.Combobox(
-                campo_idioma, textvariable=self.language_var, state="readonly",
-                values=[label for label, _ in LANGUAGES], font=self.font_body,
-            )
-        )
-        self._fields.append(campo_idioma)
+        self.language_select.grid(row=row, column=0, sticky="ew", pady=(4, 12))
         row += 1
 
         ttk.Label(body, text="Qualidade", style="Card.TLabel").grid(
@@ -1082,18 +1135,13 @@ class LaudaApp:
         )
         row += 1
         self.model_var = tk.StringVar(value=MODEL_LABELS[2][0])
-        campo_modelo = RoundedField(
-            body, height=38, parent_bg=self.theme.paper, icon="sliders",
-            icon_color=self.theme.ink_soft,
+        self.model_select = CustomSelect(
+            body, variable=self.model_var,
+            items=[(rotulo, *MODEL_DISPLAY[valor]) for rotulo, valor in MODEL_LABELS],
+            icon="sliders", font=self.font_body, font_bold=self.font_bold,
+            font_mono=self.font_mono_small, parent_bg=self.theme.paper,
         )
-        campo_modelo.grid(row=row, column=0, sticky="ew", pady=(4, 14))
-        campo_modelo.attach(
-            ttk.Combobox(
-                campo_modelo, textvariable=self.model_var, state="readonly",
-                values=[label for label, _ in MODEL_LABELS], font=self.font_body,
-            )
-        )
-        self._fields.append(campo_modelo)
+        self.model_select.grid(row=row, column=0, sticky="ew", pady=(4, 14))
         row += 1
 
         self.var_diarize = tk.BooleanVar(value=False)
@@ -1217,25 +1265,36 @@ class LaudaApp:
         )
         row += 1
         self.folder_var = tk.StringVar(value=str(self.output_dir))
-        pasta = tk.Frame(body, background=self.theme.paper)
-        pasta.grid(row=row, column=0, sticky="ew", pady=(4, 0))
-        pasta.columnconfigure(0, weight=1)
-        self._panels.append(pasta)
+        self.folder_field = UnifiedPathField(
+            body, variable=self.folder_var, command=self.pick_folder,
+            font=self.font_mono_small, font_button=self.font_bold, parent_bg=self.theme.paper,
+        )
+        self.folder_field.grid(row=row, column=0, sticky="ew", pady=(4, 0))
 
-        campo_pasta = RoundedField(
-            pasta, height=38, parent_bg=self.theme.paper, icon="folder",
-            icon_color=self.theme.ink_soft,
-        )
-        campo_pasta.grid(row=0, column=0, sticky="ew")
-        campo_pasta.attach(
-            ttk.Entry(campo_pasta, textvariable=self.folder_var, font=self.font_small)
-        )
-        self._fields.append(campo_pasta)
-        botao_pasta = RoundedButton(
-            pasta, text="Alterar", command=self.pick_folder, font=self.font_body
-        )
-        botao_pasta.grid(row=0, column=1, padx=(8, 0))
-        self._buttons.append(botao_pasta)
+    @staticmethod
+    def _wheel_delta(event: Any) -> int:
+        """Unidades a rolar: positivo desce. Linux manda botões 4/5; Windows, `delta`."""
+        if getattr(event, "num", 0) == 5:
+            return 3
+        if getattr(event, "num", 0) == 4:
+            return -3
+        delta = getattr(event, "delta", 0)
+        return -3 if delta > 0 else 3 if delta < 0 else 0
+
+    def _scroll_options(self, unidades: int) -> None:
+        topo, fundo = self.options_canvas.yview()
+        if unidades and not (topo <= 0.0 and fundo >= 1.0):  # só rola se não couber
+            self.options_canvas.yview_scroll(unidades, "units")
+
+    def _bind_options_wheel(self, ligar: bool) -> None:
+        """A roda vale em qualquer controle do painel, só enquanto o mouse está nele."""
+        for evento in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            if ligar:
+                self.root.bind_all(
+                    evento, lambda e: self._scroll_options(self._wheel_delta(e)), add="+"
+                )
+            else:
+                self.root.unbind_all(evento)
 
     def _update_density_hint(self) -> None:
         self.density_hint.configure(text=DENSITY_HINTS[self.density_segments.index])

@@ -45,6 +45,17 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   Mouse em cima ou arquivo arrastado: véu do acento, tracejado e selo no
   acento (o selo sobe 2 px ao arrastar). Tudo numa imagem do Pillow 4×, sem
   piscar ao passar entre os elementos.
+- **Painel de opções com rolagem** (roda do mouse em qualquer controle, barra
+  própria que some quando tudo cabe): na janela inicial de 1200 × 800 a pasta
+  de saída ficava escondida.
+- **Idioma e Qualidade em seletores próprios** (`CustomSelect`): campo de raio
+  11 com borda 1,5 (acento ao abrir), chevron fino, menu sem moldura 6 px
+  abaixo, item escolhido com véu do acento e "v", setas/`Enter`/`Escape`,
+  fecha ao clicar fora. A qualidade mostra o nome ("Máxima qualidade") e um
+  selo técnico ("large-v3 · lento"); as preferências salvas seguem valendo.
+- **Pasta de saída numa barra única** (`UnifiedPathField`): ícone, campo de
+  texto sem borda nativa e botão "Alterar" embutido (raio 9); a borda da
+  barra vai para o acento quando o campo ganha foco.
 
 ### Corrigido
 
