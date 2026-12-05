@@ -3450,3 +3450,81 @@ def test_textos_da_ajuda_maiusculos_e_sem_caracteres_ausentes(app):
     for texto in app.page_help.all_texts():
         assert texto[0].isupper() or texto[0].isdigit(), texto
         assert not set(texto) & set("–—…"), texto
+
+
+# ---------------------------------------------------------- Registro 0.20 --
+def _faixas(texto, tag):
+    r = texto.tag_ranges(tag)
+    return [texto.get(r[i], r[i + 1]) for i in range(0, len(r), 2)]
+
+
+def test_linha_do_registro_tem_hora_discreta_e_nivel_em_pilula(app):
+    import logging
+
+    logging.getLogger("lauda.teste").warning("trecho sem fala")
+    _drenar(app)
+    linha = app._log_lines[-1]
+    assert linha.split("  ")[1] == "Aviso" and linha.endswith("trecho sem fala")
+    texto = app.text_log
+    assert [s.strip() for s in _faixas(texto, "nivel_aviso")] == ["Aviso"]
+    assert _faixas(texto, "hora")[-1].count(":") == 2
+    assert len(texto.image_names()) >= 2, "as pontas arredondadas da pílula"
+
+
+def test_filtro_do_registro(app):
+    import logging
+
+    app._log_lines.clear()
+    registro = logging.getLogger("lauda.teste")
+    registro.info("so info")
+    registro.warning("um aviso")
+    registro.error("um erro")
+    _drenar(app)
+    texto = app.text_log
+    app.log_filter_var.set("Avisos")
+    visivel = texto.get("1.0", "end")
+    assert "um aviso" in visivel and "so info" not in visivel and "um erro" not in visivel
+    app.log_filter_var.set("Erros")
+    assert "um erro" in texto.get("1.0", "end") and "um aviso" not in texto.get("1.0", "end")
+    app.log_filter_var.set("Tudo")
+    assert "so info" in texto.get("1.0", "end")
+
+
+def test_registro_vazio_mostra_selo_e_frase(app):
+    app._log_lines.clear()
+    app.log_view.render()
+    assert app.log_view.empty_title.cget("text") == "Nada rodando agora"
+    assert app.log_view.empty.winfo_manager() == "place"
+    app._append_log("10:00:00  Info  começou")
+    assert app.log_view.empty.winfo_manager() == ""
+
+
+def test_registro_mostra_a_etapa_atual_em_pilula(app):
+    from lauda.desktop import STAGE_LABELS, Progress
+
+    app._on_progress(Progress(stage="asr", fraction=0.42, message=""))
+    pilula = app.log_view.stage_pill
+    assert pilula._text == f"{STAGE_LABELS['asr']} 42%"
+    assert pilula.winfo_manager() == "pack"
+    app._set_state("Pronto", app.theme.ink_soft)
+    assert pilula.winfo_manager() == ""
+
+
+def test_botoes_do_registro_em_pilula_com_icone(app):
+    assert app.button_log_copy._icon == "copy" and app.button_log_copy._radius >= 999
+    assert app.button_log_folder._icon == "folder"
+
+
+def test_pontas_da_pilula_tem_a_altura_do_fundo(app):
+    """O fundo da tag cobre o espaçamento da linha; sem espaçamento, ele e as
+    pontas (imagens) têm a mesma altura e a pílula fecha certinha."""
+    import logging
+
+    logging.getLogger("lauda.teste").warning("x")
+    _drenar(app)
+    texto = app.text_log
+    assert int(texto.cget("spacing1")) == 0 and int(texto.cget("spacing3")) == 0
+    imagem = texto.image_cget(texto.image_names()[0], "image")
+    altura = int(app.root.tk.call("image", "height", imagem))
+    assert altura == app.font_mono.metrics("linespace")
+    assert "gap" in texto.tag_names(), "o respiro entre linhas vem de uma linha fina"

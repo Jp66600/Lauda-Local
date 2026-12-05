@@ -54,6 +54,7 @@ from .limits import DEFAULT as LIMITS_DEFAULT
 from .limits import MAX_PERCENT, MIN_PERCENT, PRESETS, ResourceLimits, preset_by_key, preset_for
 from .limits import load as load_limits
 from .limits import save as save_limits
+from .log_page import LogView
 from .logging_setup import LOG_DIR, LOG_PATH, log_uncaught, setup_logging
 from .pages import FileTabsPage, PageSpec
 from .profile import icon_path, migrate_legacy_profile, models_dir
@@ -320,9 +321,14 @@ class QueueLogHandler(logging.Handler):
     def __init__(self, fila: queue.Queue) -> None:
         super().__init__(level=logging.INFO)
         self._fila = fila
-        self.setFormatter(logging.Formatter("%(asctime)s  %(message)s", datefmt="%H:%M:%S"))
+        self.setFormatter(
+            logging.Formatter("%(asctime)s  %(nivel)s  %(message)s", datefmt="%H:%M:%S")
+        )
 
     def emit(self, record: logging.LogRecord) -> None:
+        # O nível em português e com inicial maiúscula: vira a pílula da tela.
+        record.nivel = ("Erro" if record.levelno >= logging.ERROR
+                        else "Aviso" if record.levelno >= logging.WARNING else "Info")
         try:
             self._fila.put(("log", self.format(record)))
         except Exception:  # pragma: no cover - fila fechada durante o encerramento
@@ -673,6 +679,8 @@ class LaudaApp:
             self.page_files.apply_theme()
         if hasattr(self, "page_help"):
             self.page_help.apply_theme()
+        if hasattr(self, "log_view"):
+            self.log_view.apply_theme()
         self._paint_ollama_pill()
         self._paint_prefs_pills()
 
@@ -912,17 +920,10 @@ class LaudaApp:
         self._log_lines.append(linha)
         if len(self._log_lines) > LOG_VIEW_LINES:
             del self._log_lines[: len(self._log_lines) - LOG_VIEW_LINES]
-        if not hasattr(self, "text_log"):
+        if not hasattr(self, "log_view"):
             return
-
-        # Só acompanha o fim se a pessoa já estava no fim. Quem rolou para cima
-        # está lendo alguma coisa; puxar a tela seria hostil.
-        no_fim = self.text_log.yview()[1] > 0.999
-        self.text_log.configure(state="normal")
-        self.text_log.insert("end", linha + "\n")
-        self.text_log.configure(state="disabled")
-        if no_fim:
-            self.text_log.see("end")
+        # Só acompanha o fim se a pessoa já estava no fim (ver LogView.append).
+        self.log_view.append(linha)
 
     def check_ollama(self) -> None:
         """Pergunta ao Ollama o que ele tem, sem travar a janela."""
@@ -1037,6 +1038,8 @@ class LaudaApp:
     def _set_state(self, text: str, color: str) -> None:
         """Atualiza o indicador do rodapé da barra lateral."""
         self.state_label.configure(text=text)
+        if hasattr(self, "log_view"):
+            self.log_view.set_stage(None)   # _on_progress põe de volta
         self._paint_state_dot(color)
 
     # ------------------------------------------------------ página do trabalho --
@@ -1507,30 +1510,11 @@ class LaudaApp:
         self._cards.append(card)
         self.tab_log = card
 
-        ttk.Label(
-            card.body,
-            text="O que está acontecendo agora. Durante um trabalho, cada etapa "
-                 "aparece aqui na hora em que acontece.",
-            style="Hint.TLabel", justify="left", wraplength=760,
-        ).pack(fill="x", pady=(0, 8))
-
-        _, self.text_log = self._text_area(card.body)
-
-        fileira = tk.Frame(card.body, background=self.theme.paper)
-        fileira.pack(fill="x", pady=(10, 2))
-        self._panels.append(fileira)
-
-        self.button_log_folder = RoundedButton(
-            fileira, text="Abrir a pasta dos logs", command=self.open_log_folder,
-            font=self.font_body, icon="folder",
-        )
-        self.button_log_folder.pack(side="left")
-        self.button_log_copy = RoundedButton(
-            fileira, text="Copiar o registro", command=self.copy_log,
-            font=self.font_body,
-        )
-        self.button_log_copy.pack(side="left", padx=(10, 0))
-        self._buttons += [self.button_log_folder, self.button_log_copy]
+        self.log_view = LogView(self, card.body)
+        self.text_log = self.log_view.text
+        self.log_filter_var = self.log_view.filter_var
+        self.button_log_folder = self.log_view.button_folder
+        self.button_log_copy = self.log_view.button_copy
 
         self.nav.add(card, "Registro", "sliders")
 
@@ -1546,7 +1530,7 @@ class LaudaApp:
 
     def copy_log(self) -> None:
         self.root.clipboard_clear()
-        self.root.clipboard_append(self.text_log.get("1.0", "end-1c"))
+        self.root.clipboard_append("\n".join(self._log_lines))
         self.status_label.configure(text="Registro copiado para a área de transferência.")
 
     def _on_page_changed(self, page: tk.Widget) -> None:
@@ -2876,6 +2860,7 @@ class LaudaApp:
         )
         self.stepper.set_note(f"{progress.fraction * 100:.0f}%{restante}")
         self._set_state(f"{label}  {progress.fraction * 100:.0f}%", self.theme.accent)
+        self.log_view.set_stage(f"{label} {progress.fraction * 100:.0f}%")
 
     def _estimate_remaining(self, fraction: float) -> float | None:
         """Quanto ainda falta, em segundos, pelo ritmo medido até agora.
