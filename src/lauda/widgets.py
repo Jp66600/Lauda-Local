@@ -196,17 +196,35 @@ class RoundedCard(RoundedSurface):
     """Painel arredondado. Coloque o conteúdo em `card.body`."""
 
     def __init__(
-        self, master: tk.Misc, *, padding: int = 20, radius: int = 16, **kwargs: Any
+        self, master: tk.Misc, *, padding: int = 20, radius: int = 16, fit: bool = False,
+        **kwargs: Any,
     ) -> None:
         super().__init__(master, radius=radius, **kwargs)
         self._padding = padding
+        #: fit=True: a altura segue o conteúdo (o Canvas não faz isso sozinho).
+        self._fit = fit
         self.body = tk.Frame(self, background=self._fill, highlightthickness=0, bd=0)
         self._window = self.create_window(
             padding, padding, window=self.body, anchor="nw", tags="body"
         )
         self.bind("<Configure>", self._resize_body, add="+")
+        if fit:
+            self.body.bind("<Configure>", self._follow_body, add="+")
+
+    def _follow_body(self, _event: tk.Event) -> None:
+        self.fit_now()
+
+    def fit_now(self) -> None:
+        """Acerta a altura agora (com a janela escondida o <Configure> não vem)."""
+        self.update_idletasks()
+        altura = self.body.winfo_reqheight() + 2 * self._padding
+        if self.winfo_reqheight() != altura:
+            self.configure(height=altura)
 
     def _resize_body(self, event: tk.Event) -> None:
+        if self._fit:
+            self.itemconfigure(self._window, width=max(1, event.width - 2 * self._padding))
+            return
         self.itemconfigure(
             self._window,
             width=max(1, event.width - 2 * self._padding),

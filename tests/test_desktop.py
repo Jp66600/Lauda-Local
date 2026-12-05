@@ -185,12 +185,16 @@ def test_alterna_para_o_modo_escuro(app):
 
     app.set_theme("claro")
     assert app.theme is LIGHT
-    assert app.theme_button["text"] == "Modo escuro"
+    assert app.theme_segments.labels == ["Claro", "Escuro"]
+    assert app.theme_segments.index == 0
 
-    app.toggle_theme()
+    app.theme_segments.select(1)
     assert app.theme is DARK
     assert app.theme_choice == "escuro"
-    assert app.theme_button["text"] == "Modo claro", "o botão precisa oferecer a volta"
+    assert app.theme_segments.index == 1
+
+    app.toggle_theme()
+    assert app.theme is LIGHT and app.theme_segments.index == 0
 
 
 def test_o_modo_escuro_repinta_a_previa(app):
@@ -837,7 +841,7 @@ def test_o_passo_a_passo_saiu_de_configuracoes(app):
 
     em_configuracoes = " ".join(textos(app.tab_settings))
     assert "Como usar" not in em_configuracoes
-    assert "Opções de processamento" in em_configuracoes
+    assert "Opções salvas do \"Novo trabalho\"" in em_configuracoes
 
 
 def test_a_ajuda_tem_a_sua_propria_pagina(app):
@@ -851,10 +855,11 @@ def test_configuracoes_resume_o_que_esta_guardado(app):
     app.var_srt.set(True)
     app._save_prefs()
 
-    resumo = app.prefs_summary.cget("text")
-    assert "identificar quem fala" in resumo
-    assert ".srt" in resumo
-    assert "Pasta de saída" in resumo
+    pilulas = app.prefs_pill_texts()
+    assert "Falantes" in pilulas
+    assert ".srt" in pilulas
+    assert all(p[0].isupper() or p.startswith(".") for p in pilulas), pilulas
+    assert "Pasta de saída" in app.prefs_summary.cget("text")
 
 
 def test_restaurar_padroes_volta_ao_padrao(app):
@@ -878,8 +883,9 @@ def test_restaurar_padroes_volta_ao_padrao(app):
     assert app.model_var.get() == "Recomendado — equilibrado (small)"
     assert load_value("job", {})["diarize"] is False
     assert load_value("job", {})["srt"] is True
-    assert app.prefs_summary.cget("text").count(".srt") == 1
-    assert ".vtt" not in app.prefs_summary.cget("text")
+    assert app.prefs_pill_texts().count(".srt") == 1
+    assert ".vtt" not in app.prefs_pill_texts()
+    assert "Recomendado" in app.prefs_pill_texts()
 
 
 # --------------------------------------------------------------------------- #
@@ -3323,3 +3329,56 @@ def test_linha_selecionada_ganha_veu_e_novo_trabalho_vira_o_selecionado(app, tmp
     app._refresh_files_page()
     assert app.files_selected.file_name == "novo.mp4", "trabalho novo vem selecionado"
     assert app.files_rows[0].cget("background") == veu
+
+
+# ----------------------------------------------------- Configurações 0.20 --
+def test_ollama_tem_status_em_pilula(app):
+    from lauda.desktop import DEFAULT_OLLAMA_MODEL
+
+    app._on_ollama((None, "Ollama não respondeu."))
+    assert app.ollama_pill._text == "Sem Ollama"
+    app._on_ollama((["mistral:7b"], "ok"))
+    assert app.ollama_pill._text == "Falta o modelo"
+    app._on_ollama(([DEFAULT_OLLAMA_MODEL], "ok"))
+    assert app.ollama_pill._text == "Pronto"
+    assert app.ollama_pill._fg == app.theme.accent
+    app._on_pull((0.4, "40%"))
+    assert app.ollama_pill._text == "Baixando"
+
+
+def test_ollama_fica_num_subcartao(app):
+    from lauda.widgets import RoundedCard
+
+    assert isinstance(app.ollama_settings_card, RoundedCard)
+    assert app.ollama_settings_card._fill == app.theme.surface
+    assert app.button_ollama_check.cget("text") == "Verificar de novo"
+
+
+def test_textos_da_configuracao_sem_caracteres_que_a_fonte_nao_tem(app):
+    app._on_ollama((None, "Ollama não respondeu."))
+    app._on_pull((0.4, "40%"))
+    for texto in (app.ollama_status.cget("text"), app.button_ollama_pull.cget("text")):
+        assert not set(texto) & set("–—…"), texto
+
+
+def test_cartao_com_fit_acompanha_a_altura_do_conteudo(app):
+    import tkinter as tk
+
+    from lauda.widgets import RoundedCard
+
+    cartao = RoundedCard(app.root, padding=12, radius=12, fit=True)
+    rotulo = tk.Label(cartao.body, text="uma linha")
+    rotulo.pack()
+    cartao.pack()
+    cartao.fit_now()
+    assert int(cartao.cget("height")) == rotulo.winfo_reqheight() + 24
+    tk.Label(cartao.body, text="outra linha").pack()
+    cartao.fit_now()
+    assert int(cartao.cget("height")) == 2 * rotulo.winfo_reqheight() + 24
+    cartao.destroy()
+
+
+def test_subcartao_do_ollama_nao_sobra_espaco(app):
+    cartao = app.ollama_settings_card
+    cartao.fit_now()
+    assert int(cartao.cget("height")) == cartao.body.winfo_reqheight() + 2 * cartao._padding

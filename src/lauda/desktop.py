@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tkinter import Tk, filedialog, ttk
 from tkinter import font as tkfont
-from typing import Any
+from typing import Any, ClassVar
 
 from . import APP_NAME, APP_VERSION, history, onnx_engine
 from . import dialogs as messagebox
@@ -407,6 +407,8 @@ class LaudaApp:
         self._switches: list[ToggleSwitch] = []
         self._chips: list[FormatChip] = []
         self._surface_frames: list[tk.Frame] = []
+        #: Botões dentro de subcartão (fundo surface nos cantos).
+        self._surface_buttons: list[RoundedButton] = []
         self._scrollbars: list[RoundedScrollbar] = []
         self._thumbnail: Any = None  # a referência precisa sobreviver ao coletor
         self.machine: MachineCheck | None = None
@@ -665,7 +667,8 @@ class LaudaApp:
                 hover=theme.primary_active if primario else theme.button_active,
                 foreground=theme.primary_text if primario else theme.button_text,
                 disabled_fg=theme.ink_soft,
-                parent_bg=theme.canvas if button in self._canvas_buttons else theme.paper,
+                parent_bg=theme.canvas if button in self._canvas_buttons
+                else theme.surface if button in self._surface_buttons else theme.paper,
                 # Secundário com contorno fino, como o "Alterar" da pasta (0.20).
                 border=None if primario else theme.line,
             )
@@ -702,6 +705,8 @@ class LaudaApp:
             pagina.apply_theme()
         if hasattr(self, "page_files"):
             self.page_files.apply_theme()
+        self._paint_ollama_pill()
+        self._paint_prefs_pills()
 
         for panel in self._panels:
             panel.configure(background=theme.paper)
@@ -716,14 +721,55 @@ class LaudaApp:
                 selectforeground=theme.selection_text,
             )
 
-        if hasattr(self, "theme_button"):
-            self.theme_button.configure(text="Modo claro" if theme.dark else "Modo escuro")
+        if hasattr(self, "theme_var"):
+            desejado = "Escuro" if theme.dark else "Claro"
+            if self.theme_var.get() != desejado:
+                self.theme_var.set(desejado)
         if hasattr(self, "file_label") and self.input_path:
             self.file_label.configure(foreground=theme.ink)
         if hasattr(self, "status_label"):
             self.status_label.configure(foreground=theme.ink_soft)
 
         apply_titlebar(self.root, theme.dark)
+
+    def _on_theme_segment(self) -> None:
+        """O seletor Claro/Escuro mudou: troca o tema (se ainda não for esse)."""
+        escolha = self.theme_var.get().lower()
+        if escolha in ("claro", "escuro") and (escolha == "escuro") != self.theme.dark:
+            self.set_theme(escolha)
+
+    #: estado do Ollama -> (texto da pílula, campo do tema com a cor)
+    OLLAMA_PILLS: ClassVar[dict[str, tuple[str, str]]] = {
+        "verificando": ("Verificando", "ink_soft"),
+        "pronto": ("Pronto", "accent"),
+        "falta": ("Falta o modelo", "accent_warm"),
+        "sem": ("Sem Ollama", "ink_soft"),
+        "baixando": ("Baixando", "accent"),
+        "erro": ("Não deu certo", "danger"),
+    }
+
+    def _set_ollama_state(self, estado: str) -> None:
+        self._ollama_kind = estado
+        texto, _campo = self.OLLAMA_PILLS[estado]
+        self.ollama_pill._text = texto
+        largura = self.font_small.measure(texto) + 20
+        self.ollama_pill.configure(width=largura)
+        self._paint_ollama_pill()
+
+    def _paint_ollama_pill(self) -> None:
+        if not hasattr(self, "ollama_pill"):
+            return
+        t = self.theme
+        _texto, campo = self.OLLAMA_PILLS.get(self._ollama_kind, ("", "ink_soft"))
+        cor = getattr(t, campo)
+        self.ollama_pill.apply_theme(
+            fill=mix(t.surface, cor, 0.14), outline=mix(t.line, cor, 0.5),
+            foreground=cor, parent_bg=t.surface,
+        )
+        self.ollama_settings_card.apply_theme(fill=t.surface, outline=t.line,
+                                              parent_bg=t.paper)
+        self.ollama_title.configure(background=t.surface, foreground=t.ink)
+        self.ollama_status.configure(background=t.surface, foreground=t.ink_soft)
 
     def toggle_theme(self) -> None:
         """Alterna claro/escuro e guarda a escolha para a próxima abertura."""
@@ -913,7 +959,8 @@ class LaudaApp:
 
     def check_ollama(self) -> None:
         """Pergunta ao Ollama o que ele tem, sem travar a janela."""
-        self.ollama_status.configure(text="Verificando…")
+        self.ollama_status.configure(text="Verificando...")
+        self._set_ollama_state("verificando")
         self.button_ollama_pull.configure(state="disabled")
 
         def trabalho() -> None:
@@ -927,9 +974,10 @@ class LaudaApp:
         nomes, motivo = payload
         if nomes is None:
             self.ollama_status.configure(
-                text=f"{motivo}\nSem Ollama o aplicativo funciona igual — só não "
+                text=f"{motivo}\nSem Ollama o aplicativo funciona igual, só não "
                 "acrescenta resumo ao relatório."
             )
+            self._set_ollama_state("sem")
             self.button_ollama_pull.configure(state="disabled")
             return
 
@@ -945,6 +993,7 @@ class LaudaApp:
                 f"Baixados: {', '.join(nomes) or 'nenhum'}."
             )
         self.ollama_status.configure(text=texto)
+        self._set_ollama_state("pronto" if escolhido else "falta")
         self.button_ollama_pull.configure(
             state="disabled" if escolhido == DEFAULT_OLLAMA_MODEL else "normal"
         )
@@ -954,7 +1003,7 @@ class LaudaApp:
         if self._pulling:
             return
         self._pulling = True
-        self.button_ollama_pull.configure(state="disabled", text="Baixando…")
+        self.button_ollama_pull.configure(state="disabled", text="Baixando...")
         self.ollama_progress.grid()
         self.ollama_progress.configure(value=0)
         log.info("Baixando o modelo %s do Ollama.", DEFAULT_OLLAMA_MODEL)
@@ -974,7 +1023,8 @@ class LaudaApp:
         fracao, texto = payload
         if fracao is not None:
             self.ollama_progress.configure(value=fracao * 100)
-        self.ollama_status.configure(text=f"Baixando {DEFAULT_OLLAMA_MODEL} — {texto}")
+        self.ollama_status.configure(text=f"Baixando {DEFAULT_OLLAMA_MODEL}: {texto}")
+        self._set_ollama_state("baixando")
 
     def _on_pull_done(self, payload: tuple[bool, str]) -> None:
         ok, mensagem = payload
@@ -988,6 +1038,7 @@ class LaudaApp:
             self.check_ollama()
         else:
             self.ollama_status.configure(text=f"Não deu certo: {mensagem}")
+            self._set_ollama_state("erro")
 
     def _build_sidebar_footer(self) -> None:
         """Versão e estado atual, no pé da barra lateral."""
@@ -1669,12 +1720,16 @@ class LaudaApp:
         linha = tk.Frame(body, background=self.theme.paper)
         linha.grid(row=1, column=0, sticky="w", pady=(6, 0))
         self._panels.append(linha)
-        self.theme_button = RoundedButton(
-            linha, text="Modo escuro", command=self.toggle_theme,
-            font=self.font_body, radius=11, width=140,
+        self.theme_var = tk.StringVar(value="Escuro" if self.theme.dark else "Claro")
+        self.theme_segments = SegmentedPill(
+            linha, options=["Claro", "Escuro"], values=["Claro", "Escuro"],
+            variable=self.theme_var, font=self.font_bold, height=34,
+            parent_bg=self.theme.paper,
         )
-        self.theme_button.pack(side="left")
-        self._buttons.append(self.theme_button)
+        self.theme_segments.configure(width=200)
+        self.theme_segments.pack(side="left")
+        self._segmented.append(self.theme_segments)
+        self.theme_var.trace_add("write", lambda *_a: self._on_theme_segment())
         ttk.Label(
             linha,
             text="A escolha fica salva para as próximas vezes.",
@@ -1696,7 +1751,7 @@ class LaudaApp:
         )
         ttk.Label(
             depois,
-            text="A legenda ao lado do arquivo é o que faz o player achá-la sozinho. "
+            text="Com a legenda ao lado do vídeo, o player acha sozinho. "
             "A cópia na pasta de saída continua lá.",
             style="Hint.TLabel",
             justify="left",
@@ -1705,52 +1760,68 @@ class LaudaApp:
 
         self._divider(body, 5)
 
-        ttk.Label(body, text="Ollama (a IA de texto)", style="Section.TLabel").grid(
-            row=6, column=0, sticky="w"
-        )
-        ollama = tk.Frame(body, background=self.theme.paper)
-        ollama.grid(row=7, column=0, sticky="ew", pady=(4, 0))
+        # Ollama num subcartão, com o estado numa pílula.
+        sub = RoundedCard(body, padding=12, radius=12, fit=True)
+        sub.grid(row=6, column=0, rowspan=2, sticky="ew")
+        self.ollama_settings_card = sub
+        ollama = sub.body
         ollama.columnconfigure(0, weight=1)
-        self._panels.append(ollama)
-        self.ollama_status = ttk.Label(
-            ollama, text="Verificando…", style="Hint.TLabel", justify="left",
-            wraplength=620,
+        self._surface_frames.append(ollama)
+        topo = tk.Frame(ollama, background=self.theme.surface)
+        topo.grid(row=0, column=0, sticky="ew")
+        self._surface_frames.append(topo)
+        self.ollama_title = tk.Label(topo, text="Ollama (IA de texto)", font=self.font_step,
+                                     anchor="w")
+        self.ollama_title.pack(side="left")
+        self.ollama_pill = TextPill(topo, text="Verificando", font=self.font_small,
+                                    parent_bg=self.theme.surface)
+        self.ollama_pill.pack(side="right")
+        self._ollama_kind = "neutro"
+        self.ollama_status = tk.Label(
+            ollama, text="Verificando...", font=self.font_body, justify="left",
+            anchor="w", wraplength=600,
         )
-        self.ollama_status.grid(row=0, column=0, sticky="w")
-        botoes_ollama = tk.Frame(ollama, background=self.theme.paper)
-        botoes_ollama.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        self._panels.append(botoes_ollama)
+        self.ollama_status.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        botoes_ollama = tk.Frame(ollama, background=self.theme.surface)
+        botoes_ollama.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self._surface_frames.append(botoes_ollama)
         self.button_ollama_check = RoundedButton(
-            botoes_ollama, text="Verificar", command=self.check_ollama,
-            font=self.font_body,
+            botoes_ollama, text="Verificar de novo", command=self.check_ollama,
+            font=self.font_bold, radius=999, icon="refresh",
         )
         self.button_ollama_check.pack(side="left")
         self.button_ollama_pull = RoundedButton(
             botoes_ollama, text=f"Baixar {DEFAULT_OLLAMA_MODEL}",
-            command=self.download_ollama_model, font=self.font_body, state="disabled",
+            command=self.download_ollama_model, font=self.font_bold, state="disabled",
+            radius=999,
         )
-        self.button_ollama_pull.pack(side="left", padx=(10, 0))
+        self.button_ollama_pull.pack(side="left", padx=(8, 0))
         self._buttons += [self.button_ollama_check, self.button_ollama_pull]
+        self._surface_buttons += [self.button_ollama_check, self.button_ollama_pull]
         self.ollama_progress = RoundedProgress(ollama, height=5, maximum=100)
-        self.ollama_progress.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.ollama_progress.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         self.ollama_progress.grid_remove()
 
         self._divider(body, 8)
 
-        ttk.Label(body, text="Opções de processamento", style="Section.TLabel").grid(
-            row=9, column=0, sticky="w"
+        ttk.Label(body, text="Opções salvas do \"Novo trabalho\"",
+                  style="Section.TLabel").grid(row=9, column=0, sticky="w")
+        self.prefs_pills_frame = tk.Frame(body, background=self.theme.paper)
+        self.prefs_pills_frame.grid(row=10, column=0, sticky="ew", pady=(6, 0))
+        self._panels.append(self.prefs_pills_frame)
+        self.prefs_pills: list[TextPill] = []
+        self.prefs_summary = tk.Label(
+            body, text="", font=self.font_mono_small, justify="left", anchor="w",
+            wraplength=620,
         )
-        self.prefs_summary = ttk.Label(
-            body, text="", style="Hint.TLabel", justify="left", wraplength=620
-        )
-        self.prefs_summary.grid(row=10, column=0, sticky="w", pady=(4, 0))
+        self.prefs_summary.grid(row=11, column=0, sticky="w", pady=(8, 0))
 
         acoes = tk.Frame(body, background=self.theme.paper)
-        acoes.grid(row=11, column=0, sticky="w", pady=(10, 0))
+        acoes.grid(row=12, column=0, sticky="w", pady=(12, 0))
         self._panels.append(acoes)
         botao_reset = RoundedButton(
             acoes, text="Restaurar padrões", command=self.reset_job_prefs,
-            font=self.font_body,
+            font=self.font_bold, radius=999,
         )
         botao_reset.pack(side="left")
         self._buttons.append(botao_reset)
@@ -1788,31 +1859,52 @@ class LaudaApp:
         self._refresh_prefs_summary()
 
     def _refresh_prefs_summary(self) -> None:
-        """Uma linha dizendo o que está guardado, para não precisar caçar."""
+        """O que está guardado, em pílulas, para não precisar caçar."""
         if not hasattr(self, "prefs_summary"):  # pragma: no cover - antes do layout
             return
-        ligados = [
+        idioma = self.language_var.get().split(" (")[0]
+        textos = [
+            f"Idioma: {idioma[:1].upper()}{idioma[1:]}",
+            self.model_var.get().split(" — ")[0].split(" - ")[0],
+        ]
+        textos += [
             rotulo
             for rotulo, variavel in (
-                ("identificar quem fala", self.var_diarize),
-                ("tempo das palavras", self.var_words),
+                ("Falantes", self.var_diarize),
+                ("Tempo das palavras", self.var_words),
                 (".srt", self.var_srt),
                 (".vtt", self.var_vtt),
-                ("miniaturas", self.var_visual),
+                ("Miniaturas", self.var_visual),
                 ("Ollama", self.var_summarize),
-                ("lotes", self.var_fast),
+                ("Lotes", self.var_fast),
             )
             if variavel.get()
         ]
+        for pilula in self.prefs_pills:
+            pilula.destroy()
+        self.prefs_pills = []
+        t = self.theme
+        for texto in textos:
+            pilula = TextPill(self.prefs_pills_frame, text=texto,
+                              font=self.font_mono_small if texto.startswith(".")
+                              else self.font_small, parent_bg=t.paper)
+            pilula.pack(side="left", padx=(0, 6), pady=(0, 6))
+            self.prefs_pills.append(pilula)
+        self._paint_prefs_pills()
         self.prefs_summary.configure(
-            text=(
-                f"Idioma: {self.language_var.get()}   |   "
-                f"Qualidade: {self.model_var.get()}\n"
-                f"Recursos ligados: {', '.join(ligados) if ligados else 'nenhum'}\n"
-                f"Pasta de saída: {self.folder_var.get()}\n"
-                f"Ficam guardadas em {PREFS_PATH}."
-            )
+            text=f"Pasta de saída: {self.folder_var.get()}\nSalvas em {PREFS_PATH}"
         )
+
+    def prefs_pill_texts(self) -> list[str]:
+        return [p._text for p in self.prefs_pills]
+
+    def _paint_prefs_pills(self) -> None:
+        t = self.theme
+        for pilula in getattr(self, "prefs_pills", ()):
+            pilula.apply_theme(fill=t.surface, outline=t.line, foreground=t.ink_soft,
+                               parent_bg=t.paper)
+        if hasattr(self, "prefs_summary"):
+            self.prefs_summary.configure(background=t.paper, foreground=t.ink_soft)
 
     def _divider(self, parent: tk.Misc, row: int) -> int:
         divisor = tk.Frame(parent, height=1, background=self.theme.line)
