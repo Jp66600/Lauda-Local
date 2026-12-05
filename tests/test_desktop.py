@@ -419,14 +419,14 @@ def test_o_interruptor_liga_e_desliga_no_clique(app):
     """O interruptor é desenhado no Canvas: o clique tem de continuar valendo."""
     from lauda.widgets import ToggleSwitch
 
-    switch = next(s for s in app._switches if s._variable is app.var_vtt)
+    switch = next(s for s in app._switches if s._variable is app.var_diarize)
     assert isinstance(switch, ToggleSwitch)
 
-    assert app.var_vtt.get() is False
+    assert app.var_diarize.get() is False
     _clique(switch)
-    assert app.var_vtt.get() is True, "clicar tem de ligar"
+    assert app.var_diarize.get() is True, "clicar tem de ligar"
     _clique(switch)
-    assert app.var_vtt.get() is False, "clicar de novo tem de desligar"
+    assert app.var_diarize.get() is False, "clicar de novo tem de desligar"
 
 
 def test_o_interruptor_acompanha_a_variavel(app, monkeypatch):
@@ -2545,3 +2545,97 @@ def test_botoes_de_acao_alinhados_com_os_circulos_das_etapas(app):
         centro_botao = botao.winfo_y() + botao.winfo_height() / 2
         centro_circulos = app.stepper.winfo_y() + app.stepper.track_y
         assert abs(centro_botao - centro_circulos) <= 1
+
+
+# --------------------------------------------- Recursos: chips + linhas (op. 4)
+def test_formatos_de_legenda_sao_chips(app):
+    from lauda.widgets import FormatChip
+
+    assert [(c._text, c._variable) for c in app._chips] == [
+        ("Legenda .srt", app.var_srt), ("Legenda .vtt", app.var_vtt),
+    ]
+    assert all(isinstance(c, FormatChip) for c in app._chips)
+    assert all(s._variable not in (app.var_srt, app.var_vtt) for s in app._switches)
+
+    vtt = app._chips[1]
+    _clique(vtt)
+    assert app.var_vtt.get() is True
+    _clique(vtt)
+    assert app.var_vtt.get() is False
+
+
+def test_linhas_de_processamento_na_ordem(app):
+    no_trabalho = [s for s in app._switches if str(s).startswith(str(app.tab_job))]
+    assert [s._text for s in no_trabalho] == [
+        "Diarização de falantes",
+        "Marcar o tempo das palavras",
+        "Extrair miniaturas (só vídeo)",
+        "Mover o original para a pasta do trabalho",
+        "Integrar com Ollama",
+    ]
+
+
+def test_titulos_dos_subgrupos(app):
+    def textos(widget):
+        for filho in widget.winfo_children():
+            opcoes = filho.keys()  # opções do widget Tk (lista), não um dict
+            if "text" in opcoes:
+                yield str(filho.cget("text"))
+            yield from textos(filho)
+
+    tela = list(textos(app.tab_job))
+    assert "Formatos de legenda" in tela and "Processamento e arquivo" in tela
+    assert tela.index("Formatos de legenda") < tela.index("Processamento e arquivo")
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_chip_seguem_o_tema(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t = app.theme
+    srt = next(c for c in app._chips if c._variable is app.var_srt)
+    app.var_srt.set(False)
+    assert (srt._fill, srt._outline, srt._fg) == (t.surface, t.line, t.ink_soft)
+    app.var_srt.set(True)
+    quanto = 0.14 if t.dark else 0.12
+    assert (srt._fill, srt._outline, srt._fg) == (mix(t.paper, t.accent, quanto), t.accent, t.accent)
+    assert srt._parent_bg == t.paper
+    srt._enter(None)
+    assert srt._outline == mix(t.line, t.accent, 0.5)
+    srt._leave(None)
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_da_linha_seguem_o_tema(app, tema):
+    app.set_theme(tema)
+    t = app.theme
+    linha = next(s for s in app._switches if s._variable is app.var_diarize)
+    app.var_diarize.set(False)
+    assert linha._row_colors() == (t.paper, None)
+    app.var_diarize.set(True)
+    assert linha._row_colors() == (t.surface, t.line)
+    linha._enter(None)
+    assert linha._row_colors()[0] == linha._row_hover != t.paper
+    linha._leave(None)
+
+
+def test_linha_e_desenhada_lisa_com_chave_compacta(app, monkeypatch):
+    linha = next(s for s in app._switches if s._variable is app.var_diarize)
+    _com_tamanho(linha, 320, 36, monkeypatch)
+    linha.redraw()
+    tipos = {linha.type(i) for i in linha.find_all()}
+    assert tipos == {"image", "text"}, "fundo e chave vêm do Pillow, sem ovais serrilhadas"
+    assert linha.TRACK == (36, 20) and linha.THUMB == 14
+
+
+@pytest.mark.parametrize("qual", ["chip", "linha"])
+def test_teclado_foca_e_alterna(app, qual):
+    widget = (app._chips[0] if qual == "chip" else app._switches[0])
+    variavel = widget._variable
+    assert str(widget.cget("takefocus")) == "1"
+    antes = variavel.get()
+    for tecla in ("<Key-space>", "<Key-Return>"):
+        assert tecla in widget.bind()
+    widget._toggle(None)
+    assert variavel.get() is (not antes)

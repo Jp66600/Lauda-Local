@@ -61,6 +61,8 @@ A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
   fechar.
 - Etapas do processamento com ícones de estado (feita, atual, por vir).
 - Botões "Processar" e "Pausar" em pílula, alinhados com as etapas.
+- Recursos em dois grupos: chips para os formatos de legenda e linhas
+  clicáveis com chave compacta para o resto.
 
 **0.19.0-beta**
 - Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,

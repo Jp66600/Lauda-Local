@@ -184,7 +184,7 @@ class RoundedSurface(tk.Canvas):
         base = Image.new("RGBA", (width, height), (*_hex_to_rgb(self._parent_bg), 255))
         base.alpha_composite(image)
 
-        self._photo = ImageTk.PhotoImage(base.convert("RGB"))
+        self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
         self.create_image(0, 0, image=self._photo, anchor="nw", tags="surface")
         self.tag_lower("surface")
 
@@ -425,7 +425,7 @@ class RoundedProgress(RoundedSurface):
             image = image.resize((largura, height), _LANCZOS)
             base = Image.new("RGBA", (largura, height), (*_hex_to_rgb(self._track), 255))
             base.alpha_composite(image)
-            self._bar_photo = ImageTk.PhotoImage(base.convert("RGB"))
+            self._bar_photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
             self.create_image(0, 0, image=self._bar_photo, anchor="nw", tags="bar")
         else:  # pragma: no cover - sem Pillow
             self.create_oval(0, 0, height, height, fill=self._bar, outline=self._bar, tags="bar")
@@ -1543,12 +1543,20 @@ class SideNav(tk.Frame):
 # Controles
 # --------------------------------------------------------------------------- #
 class ToggleSwitch(tk.Canvas):
-    """Interruptor deslizante com rótulo à esquerda.
+    """Linha inteira clicável com chave compacta à direita.
 
-    Ocupa a linha inteira: o texto fica encostado à esquerda e o interruptor no
-    canto direito, como num painel de preferências. Aceita `variable`, `text` e
-    `command`, como o `ttk.Checkbutton` que ele substitui.
+    O clique em qualquer ponto da linha (texto, vazio ou chave) alterna a
+    variável; `Tab` foca e `Espaço`/`Enter` alternam. Parada, a linha some no
+    painel; ligada, ganha fundo `surface` e borda `line`; com o mouse em cima,
+    um véu do acento. Fundo e chave saem do Pillow (supersampling 4×), sem
+    serrilhado. Aceita `variable`, `text` e `command`, como o `ttk.Checkbutton`.
     """
+
+    PAD = (12, 8)
+    RADIUS = 11
+    TRACK = (36, 20)
+    THUMB = 14
+    THUMB_MARGIN = 3
 
     def __init__(
         self,
@@ -1558,93 +1566,249 @@ class ToggleSwitch(tk.Canvas):
         variable: tk.BooleanVar,
         command: Callable[[], None] | None = None,
         font: Any = None,
-        height: int = 34,
-        track_width: int = 40,
+        height: int | None = None,
         background: str = "#FFFFFF",
         on_color: str = "#1F7A73",
         off_color: str = "#BFC7D4",
         knob: str = "#FFFFFF",
         foreground: str = "#12151C",
+        row_on: str = "#F7F9FC",
+        row_border: str = "#D9DEE7",
+        row_hover: str | None = None,
         **kwargs: Any,
     ) -> None:
         self._text = text
         self._variable = variable
         self._command = command
         self._font = font
-        self._track_width = track_width
         self._background = background
         self._on_color = on_color
         self._off_color = off_color
         self._knob = knob
         self._foreground = foreground
+        self._row_on = row_on
+        self._row_border = row_border
+        self._row_hover = row_hover or mix(background, on_color, 0.06)
         self._hovering = False
+        self._focused = False
+        self._photo: Any = None
+        if height is None:
+            linha = font.metrics("linespace") if font is not None else 16
+            height = max(self.TRACK[1], linha) + 2 * self.PAD[1]
         super().__init__(
             master, highlightthickness=0, borderwidth=0, background=background,
-            height=height, **kwargs,
+            height=height, takefocus=1, **kwargs,
         )
         self.bind("<Configure>", lambda _e: self.redraw(), add="+")
         self.bind("<Button-1>", self._toggle, add="+")
+        self.bind("<space>", self._toggle, add="+")
+        self.bind("<Return>", self._toggle, add="+")
         self.bind("<Enter>", self._enter, add="+")
         self.bind("<Leave>", self._leave, add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
         variable.trace_add("write", lambda *_a: self.redraw())
+
+    def _row_colors(self) -> tuple[str, str | None]:
+        """(fundo, borda) da linha no estado atual."""
+        ligado = bool(self._variable.get())
+        fundo = self._row_on if ligado else self._background
+        borda = self._row_border if ligado else None
+        if self._hovering:
+            fundo = self._row_hover
+        if self._focused:
+            borda = self._on_color
+        return fundo, borda
 
     def redraw(self) -> None:
         self.delete("all")
         largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
-        if largura <= 1:
+        if largura <= 1 or altura <= 1:
             return
         ligado = bool(self._variable.get())
+        fundo, borda = self._row_colors()
+        trilho = self._on_color if ligado else self._off_color
+        tw, th = self.TRACK
+        tx = largura - self.PAD[0] - tw
+        ty = (altura - th) / 2
+        px = tx + (tw - self.THUMB - self.THUMB_MARGIN if ligado else self.THUMB_MARGIN)
+        py = ty + self.THUMB_MARGIN
+
+        if _HAS_PIL:
+            k = _SUPERSAMPLE
+            camada = Image.new("RGBA", (largura * k, altura * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(camada)
+            d.rounded_rectangle(
+                (0, 0, largura * k - 1, altura * k - 1), radius=self.RADIUS * k,
+                fill=_hex_to_rgb(fundo),
+                outline=_hex_to_rgb(borda) if borda else None, width=k if borda else 0,
+            )
+            d.rounded_rectangle(
+                (tx * k, ty * k, (tx + tw) * k - 1, (ty + th) * k - 1),
+                radius=th * k // 2, fill=_hex_to_rgb(trilho),
+            )
+            d.ellipse(
+                (px * k, py * k, (px + self.THUMB) * k - 1, (py + self.THUMB) * k - 1),
+                fill=_hex_to_rgb(self._knob),
+            )
+            camada = camada.resize((largura, altura), _LANCZOS)
+            base = Image.new("RGBA", (largura, altura), (*_hex_to_rgb(self._background), 255))
+            base.alpha_composite(camada)
+            self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
+            self.create_image(0, 0, image=self._photo, anchor="nw")
+        else:  # pragma: no cover - sem Pillow
+            self.create_rectangle(0, 0, largura, altura, fill=fundo, outline=borda or fundo)
+            self.create_oval(tx, ty, tx + tw, ty + th, fill=trilho, outline=trilho)
+            self.create_oval(px, py, px + self.THUMB, py + self.THUMB,
+                             fill=self._knob, outline=self._knob)
 
         self.create_text(
-            0, altura / 2, text=self._text, font=self._font,
+            self.PAD[0], altura / 2, text=self._text, font=self._font,
             fill=self._foreground, anchor="w",
         )
 
-        alto = 20
-        topo = (altura - alto) / 2
-        direita = largura
-        esquerda = direita - self._track_width
-        raio = alto / 2
-        cor = self._on_color if ligado else self._off_color
-        if self._hovering:
-            cor = mix(cor, self._foreground, 0.12)
-        self.create_oval(esquerda, topo, esquerda + alto, topo + alto, fill=cor, outline=cor)
-        self.create_oval(direita - alto, topo, direita, topo + alto, fill=cor, outline=cor)
-        self.create_rectangle(
-            esquerda + raio, topo, direita - raio, topo + alto, fill=cor, outline=cor
-        )
-
-        centro = (direita - raio - 1) if ligado else (esquerda + raio + 1)
-        bolinha = raio - 3
-        self.create_oval(
-            centro - bolinha, altura / 2 - bolinha, centro + bolinha, altura / 2 + bolinha,
-            fill=self._knob, outline=self._knob,
-        )
-
-    def _toggle(self, _event: tk.Event) -> None:
+    def _toggle(self, _event: tk.Event | None) -> str:
         self._variable.set(not self._variable.get())
         if self._command is not None:
             self._command()
+        return "break"
 
-    def _enter(self, _event: tk.Event) -> None:
+    def _set_focus(self, focado: bool) -> None:
+        self._focused = focado
+        self.redraw()
+
+    def _enter(self, _event: tk.Event | None) -> None:
         self._hovering = True
         self.configure(cursor="hand2")
         self.redraw()
 
-    def _leave(self, _event: tk.Event) -> None:
+    def _leave(self, _event: tk.Event | None) -> None:
         self._hovering = False
         self.configure(cursor="")
         self.redraw()
 
     def apply_theme(
         self, *, background: str, on_color: str, off_color: str, knob: str,
-        foreground: str,
+        foreground: str, row_on: str | None = None, row_border: str | None = None,
+        row_hover: str | None = None,
     ) -> None:
         self._background = background
         self._on_color, self._off_color = on_color, off_color
         self._knob, self._foreground = knob, foreground
+        if row_on is not None:
+            self._row_on = row_on
+        if row_border is not None:
+            self._row_border = row_border
+        self._row_hover = row_hover or mix(background, on_color, 0.06)
         tk.Canvas.configure(self, background=background)
         self.redraw()
+
+
+class FormatChip(RoundedSurface):
+    """Pílula de formato (".srt", ".vtt") que liga e desliga uma variável.
+
+    Ligado: véu do acento, borda e texto no acento e o "v" à esquerda.
+    Desligado: fundo `surface`, borda `line`, texto `ink_soft` e o lugar do "v"
+    vazio (a largura não muda ao alternar). Mouse em cima: borda a meio caminho
+    do acento. `Tab` foca, `Espaço`/`Enter` alternam.
+    """
+
+    HEIGHT = 30
+    PAD_X = 12
+    ICON = 14
+    GAP = 6
+
+    def __init__(
+        self, master: tk.Misc, *, text: str, variable: tk.BooleanVar,
+        font: Any = None, command: Callable[[], None] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._text = text
+        self._variable = variable
+        self._font = font
+        self._command = command
+        self._hovering = False
+        self._focused = False
+        self._fg = "#4A5163"
+        self._colors = {
+            "fill_off": "#F7F9FC", "fill_on": "#E3F0EE", "border_off": "#D9DEE7",
+            "border_on": "#1F7A73", "border_hover": "#7BABAD",
+            "fg_off": "#4A5163", "fg_on": "#1F7A73",
+        }
+        texto = font.measure(text) if font is not None else 8 * len(text)
+        largura = 2 * self.PAD_X + self.ICON + self.GAP + texto
+        super().__init__(
+            master, radius=self.HEIGHT // 2, width=largura, height=self.HEIGHT,
+            takefocus=1, **kwargs,
+        )
+        for evento in ("<Button-1>", "<space>", "<Return>"):
+            self.bind(evento, self._toggle, add="+")
+        self.bind("<Enter>", self._enter, add="+")
+        self.bind("<Leave>", self._leave, add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        variable.trace_add("write", lambda *_a: self._restyle())
+        self._restyle()
+
+    def _restyle(self) -> None:
+        c = self._colors
+        ligado = bool(self._variable.get())
+        self._fill = c["fill_on"] if ligado else c["fill_off"]
+        self._fg = c["fg_on"] if ligado else c["fg_off"]
+        borda = c["border_on"] if ligado else c["border_off"]
+        if self._hovering or self._focused:
+            borda = c["border_hover"]
+        self._outline = borda
+        self.redraw()
+
+    def redraw(self) -> None:
+        super().redraw()
+        self.delete("conteudo")
+        altura = max(1, self.winfo_height())
+        if altura <= 1:
+            return
+        meio = altura / 2
+        if self._variable.get():
+            # O desenho do "v" ocupa 19 dos 24 px do SVG: compensa a margem.
+            draw_icon(self, "check", self.PAD_X + self.ICON / 2, meio, self.ICON * 19 / 24,
+                      self._fg, tags="conteudo")
+        self.create_text(
+            self.PAD_X + self.ICON + self.GAP, meio, text=self._text, font=self._font,
+            fill=self._fg, anchor="w", tags="conteudo",
+        )
+
+    def _toggle(self, _event: tk.Event | None) -> str:
+        self._variable.set(not self._variable.get())
+        if self._command is not None:
+            self._command()
+        return "break"
+
+    def _set_focus(self, focado: bool) -> None:
+        self._focused = focado
+        self._restyle()
+
+    def _enter(self, _event: tk.Event | None) -> None:
+        self._hovering = True
+        self.configure(cursor="hand2")
+        self._restyle()
+
+    def _leave(self, _event: tk.Event | None) -> None:
+        self._hovering = False
+        self.configure(cursor="")
+        self._restyle()
+
+    def apply_theme(
+        self, *, fill_off: str, fill_on: str, border_off: str, border_on: str,
+        border_hover: str, fg_off: str, fg_on: str, parent_bg: str,
+    ) -> None:
+        self._colors = {
+            "fill_off": fill_off, "fill_on": fill_on, "border_off": border_off,
+            "border_on": border_on, "border_hover": border_hover,
+            "fg_off": fg_off, "fg_on": fg_on,
+        }
+        self._parent_bg = parent_bg
+        tk.Canvas.configure(self, background=parent_bg)
+        self._restyle()
 
 
 class DropZone(RoundedSurface):

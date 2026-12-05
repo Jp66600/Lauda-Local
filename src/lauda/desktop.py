@@ -72,6 +72,7 @@ from .types import JobResult
 from .utils import human_size
 from .widgets import (
     DropZone,
+    FormatChip,
     RoundedButton,
     RoundedCard,
     RoundedField,
@@ -375,6 +376,7 @@ class LaudaApp:
         self._dividers: list[tk.Frame] = []
         self._fields: list[RoundedField] = []
         self._switches: list[ToggleSwitch] = []
+        self._chips: list[FormatChip] = []
         self._scrollbars: list[RoundedScrollbar] = []
         self._thumbnail: Any = None  # a referência precisa sobreviver ao coletor
         self.machine: MachineCheck | None = None
@@ -523,6 +525,19 @@ class LaudaApp:
                 off_color=theme.muted,
                 knob=theme.primary_text,
                 foreground=theme.ink,
+                row_on=theme.surface,
+                row_border=theme.line,
+            )
+        for chip in self._chips:
+            chip.apply_theme(
+                fill_off=theme.surface,
+                fill_on=mix(theme.paper, theme.accent, 0.14 if theme.dark else 0.12),
+                border_off=theme.line,
+                border_on=theme.accent,
+                border_hover=mix(theme.line, theme.accent, 0.5),
+                fg_off=theme.ink_soft,
+                fg_on=theme.accent,
+                parent_bg=theme.paper,
             )
 
         for shell in self._shells:
@@ -1049,11 +1064,6 @@ class LaudaApp:
         self._fields.append(campo_modelo)
         row += 1
 
-        ttk.Label(body, text="Recursos", style="Section.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(0, 4)
-        )
-        row += 1
-
         self.var_diarize = tk.BooleanVar(value=False)
         self.var_words = tk.BooleanVar(value=False)
         self.var_srt = tk.BooleanVar(value=True)
@@ -1067,22 +1077,30 @@ class LaudaApp:
         self.var_open_folder = tk.BooleanVar(value=True)
         self.var_subs_beside = tk.BooleanVar(value=True)
 
+        # Recursos em dois grupos: os formatos de legenda como chips lado a
+        # lado, e o resto como linhas inteiras clicáveis com chave compacta.
+        ttk.Label(body, text="Formatos de legenda", style="Section.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(0, 6)
+        )
+        row += 1
+        chips = tk.Frame(body, background=self.theme.paper)
+        chips.grid(row=row, column=0, sticky="w")
+        self._panels.append(chips)
         for texto, variavel in (
-            ("Diarização de falantes", self.var_diarize),
-            ("Marcar o tempo das palavras", self.var_words),
-            ("Gerar legenda .srt", self.var_srt),
-            ("Gerar legenda .vtt", self.var_vtt),
-            ("Extrair miniaturas (só vídeo)", self.var_visual),
-            ("Mover o original para a pasta do trabalho", self.var_move_original),
+            ("Legenda .srt", self.var_srt),
+            ("Legenda .vtt", self.var_vtt),
         ):
-            self._switch(body, row, texto, variavel)
-            row += 1
+            chip = FormatChip(chips, text=texto, variable=variavel, font=self.font_body,
+                              parent_bg=self.theme.paper)
+            chip.pack(side="left", padx=(0, 8))
+            self._chips.append(chip)
+        row += 1
 
         # O tamanho da legenda era acidente de como o modelo cortou os trechos:
         # em qualidade baixa saía uma legenda para o vídeo inteiro. Agora é
-        # escolha, e ela fica junto das legendas, não numa aba distante.
+        # escolha, e ela fica junto dos formatos de legenda.
         ttk.Label(body, text="Tamanho das legendas", style="Card.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(8, 0)
+            row=row, column=0, sticky="w", pady=(10, 0)
         )
         row += 1
         self.density_var = tk.StringVar(value=DENSITY_LABELS[1][0])
@@ -1106,6 +1124,19 @@ class LaudaApp:
             style="Hint.TLabel", wraplength=300, justify="left",
         ).grid(row=row, column=0, sticky="w", pady=(0, 4))
         row += 1
+
+        ttk.Label(body, text="Processamento e arquivo", style="Section.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(10, 4)
+        )
+        row += 1
+        for texto, variavel in (
+            ("Diarização de falantes", self.var_diarize),
+            ("Marcar o tempo das palavras", self.var_words),
+            ("Extrair miniaturas (só vídeo)", self.var_visual),
+            ("Mover o original para a pasta do trabalho", self.var_move_original),
+        ):
+            self._switch(body, row, texto, variavel)
+            row += 1
 
         row = self._divider(body, row)
         self._switch(body, row, "Integrar com Ollama", self.var_summarize)
@@ -1166,7 +1197,7 @@ class LaudaApp:
             on_color=self.theme.accent, off_color=self.theme.muted,
             knob=self.theme.primary_text, foreground=self.theme.ink,
         )
-        switch.grid(row=row, column=0, sticky="ew")
+        switch.grid(row=row, column=0, sticky="ew", pady=(0, 2))
         self._switches.append(switch)
         return switch
 
@@ -2772,6 +2803,7 @@ class LaudaApp:
                 variable=self.var_skip_warning, font=self.font_body,
                 background=theme.paper, on_color=theme.accent, off_color=theme.muted,
                 knob=theme.primary_text, foreground=theme.ink,
+                row_on=theme.surface, row_border=theme.line,
             )
             silenciar.grid(row=linha, column=0, sticky="ew", pady=(16, 0))
             linha += 1

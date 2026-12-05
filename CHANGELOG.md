@@ -23,6 +23,14 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   redondas, como em `btn-primary-pill.svg` / `btn-secondary-pill.svg`),
   alinhados pelo meio com os círculos das etapas. Os demais botões mantêm os
   cantos de raio 11.
+- **Recursos em dois grupos** (Novo trabalho): "Formatos de legenda" com chips
+  `Legenda .srt` / `Legenda .vtt` (pílula de 30 px, "v" quando ligado) e,
+  logo abaixo, o tamanho das legendas; depois "Processamento e arquivo" com
+  linhas inteiras clicáveis e chave compacta 36 × 20 (diarização, tempo das
+  palavras, miniaturas, mover o original e, abaixo do divisor, Ollama). Linha
+  ligada ganha fundo `surface` e borda `line`; tudo desenhado com
+  supersampling 4×, cores do tema, foco por `Tab` e alternância por
+  `Espaço`/`Enter`.
 
 ### Corrigido
 
