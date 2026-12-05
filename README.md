@@ -68,6 +68,14 @@ A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 - Zona de soltar ampla, com selo da nuvem e os formatos em pílulas.
 - Painel de opções com rolagem; idioma e qualidade em seletores próprios;
   pasta de saída numa barra única com "Alterar" embutido.
+- Todas as telas no mesmo visual:
+  - avisos em janela própria no tema;
+  - trabalhos em chips com busca;
+  - Arquivos como tabela com filtro e detalhes;
+  - tema num seletor Claro/Escuro;
+  - Desempenho em cartões e blocos com barra;
+  - Ajuda em cartões;
+  - Registro com nível em pílula e filtro.
 
 **0.19.0-beta**
 - Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,

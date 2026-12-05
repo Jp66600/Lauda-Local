@@ -58,6 +58,58 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - **Pasta de saída numa barra única** (`UnifiedPathField`): ícone, campo de
   texto sem borda nativa e botão "Alterar" embutido (raio 9); a borda da
   barra vai para o acento quando o campo ganha foco.
+- **Todas as telas e avisos no mesmo visual** (as 7 telas restantes):
+  - **Avisos** (`lauda/dialogs.py`): os 13 avisos deixam a caixa nativa do
+    sistema e ganham janela própria no tema. Ela traz:
+    - selo de ícone na cor do tipo (dúvida e informação no acento, aviso em
+      âmbar, erro em vermelho);
+    - título curto e explicação;
+    - caminho numa caixa mono;
+    - botões em pílula e em português;
+    - `Esc` cancela e `Enter` confirma; "Apagar o histórico" e "Fechar
+      mesmo assim" usam botão vermelho.
+  - **Relatório, Transcrição e Legendas**:
+    - trabalhos em chips com borda, mais um campo "Procurar trabalho...";
+    - cabeçalho com o nome em destaque, a pasta em mono e pílulas de duração
+      e modelo;
+    - 4 números no topo do Relatório (Duração, Qualidade, Velocidade,
+      Confiança), com as seções do laudo destacadas;
+    - transcrição em fonte de leitura, com parágrafos inteiros; "Copiar"
+      continua levando o arquivo como está;
+    - legendas com o número e o tempo destacados;
+    - rodapé com botões em pílula e ícone.
+  - **Arquivos** (`lauda/files_page.py`): uma tabela de verdade no lugar da
+    desenhada com caracteres. Tem:
+    - 3 números (Trabalhos, Velocidade média, Merecem um olhar);
+    - busca e filtro Todos/Com avisos;
+    - Qualidade e Situação em pílula (OK, N avisos, Laudo sumiu, Erro);
+    - clique para selecionar e duplo clique para abrir o laudo;
+    - painel com os detalhes técnicos do selecionado.
+  - **Configurações**:
+    - tema num seletor Claro/Escuro;
+    - Ollama num subcartão com o estado em pílula (Verificando, Pronto,
+      Falta o modelo, Sem Ollama, Baixando);
+    - opções salvas em pílulas.
+  - **Desempenho**:
+    - abas num seletor segmentado;
+    - os 4 jeitos de trabalhar em cartões de opção;
+    - "O que isso quer dizer agora" em 3 blocos com número e barra
+      (Processador, Memória deste trabalho, Placa de vídeo).
+
+    A janela "seu computador" segue o padrão dos avisos, com uma linha por
+    item e o nível em pílula (Boa, OK, Apertada, Ruim).
+  - **Ajuda** (`lauda/help_page.py`):
+    - 4 cartões de passo com número e ícone;
+    - "O que você recebe" com a extensão em pílula mono;
+    - "Bom saber" em cartões com ponto colorido.
+  - **Registro** (`lauda/log_page.py`):
+    - cada linha traz a hora discreta e o nível em pílula (Info, Aviso,
+      Erro);
+    - filtro Tudo/Avisos/Erros;
+    - estado vazio com selo;
+    - pílula com a etapa atual.
+  - Todo texto visível começa com maiúscula. Saíram o "..." e o "—", que a
+    fonte do Tk não desenha no Linux.
 
 ### Corrigido
 
