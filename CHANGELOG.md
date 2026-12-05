@@ -2,14 +2,6 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
-## [0.21.0-beta] — 2026-12-05
-
-### Mudado
-
-- Botões de ação **"Processar" e "Pausar" em pílula** (pontas totalmente
-  redondas, como em `btn-primary-pill.svg` / `btn-secondary-pill.svg`). Os
-  demais botões mantêm os cantos de raio 11.
-
 ## [0.20.0-beta] — 2026-12-04
 
 ### Mudado
@@ -27,10 +19,16 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - **Etapas** do processamento com os ícones `step-done` (anel com "v"),
   `step-active` (anel com ponto) e `step-pending` (anel apagado), também
   suavizados.
+- Botões de ação **"Processar" e "Pausar" em pílula** (pontas totalmente
+  redondas, como em `btn-primary-pill.svg` / `btn-secondary-pill.svg`),
+  alinhados pelo meio com os círculos das etapas. Os demais botões mantêm os
+  cantos de raio 11.
 
 ### Corrigido
 
 - `tinted_icon` criava a imagem na primeira janela Tk aberta, não na do widget.
+- Retângulo na cor dos painéis aparecendo atrás de "Processar" e "Pausar": os
+  cantos eram pintados sobre a cor errada (a barra usa a cor da janela).
 
 ## [0.19.0-beta] — 2026-12-04
 

@@ -1780,9 +1780,11 @@ class Stepper(tk.Canvas):
         ink: str = "#12151C",
         ink_soft: str = "#4A5163",
         on_check: str = "#FFFFFF",
+        track_y: float = 16.0,
         **kwargs: Any,
     ) -> None:
         self._steps = steps
+        self._track_y = track_y
         self._font = font
         self._background = background
         self._accent = accent
@@ -1801,6 +1803,11 @@ class Stepper(tk.Canvas):
     @property
     def current(self) -> int:
         return self._current
+
+    @property
+    def track_y(self) -> float:
+        """Altura (a partir do topo) da linha que passa pelo centro dos círculos."""
+        return self._track_y
 
     def set_current(self, index: int) -> None:
         """`index` é a etapa em andamento; as anteriores contam como cumpridas."""
@@ -1821,7 +1828,7 @@ class Stepper(tk.Canvas):
             return
 
         raio = 11.0
-        topo = 16.0
+        topo = self._track_y
         # A margem cabe o rótulo mais largo: sem isso o primeiro e o último saem
         # cortados nas pontas.
         meia_etiqueta = 40.0

@@ -2528,3 +2528,20 @@ def test_botoes_de_acao_sao_pilulas(app):
     for botao in (app.go_button, app.pause_button):
         assert botao._radius * 2 >= botao.winfo_reqheight()
     assert app.button_clear._radius < app.button_clear.winfo_reqheight() / 2
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_botoes_de_acao_pintam_os_cantos_na_cor_da_barra(app, tema):
+    # A barra de baixo tem a cor da janela (canvas), não a dos painéis: com o
+    # fundo errado aparecia um retângulo atrás da pílula.
+    app.set_theme(tema)
+    for botao in (app.go_button, app.pause_button):
+        assert botao._parent_bg == app.theme.canvas
+
+
+def test_botoes_de_acao_alinhados_com_os_circulos_das_etapas(app):
+    app.root.update()
+    for botao in (app.go_button, app.pause_button):
+        centro_botao = botao.winfo_y() + botao.winfo_height() / 2
+        centro_circulos = app.stepper.winfo_y() + app.stepper.track_y
+        assert abs(centro_botao - centro_circulos) <= 1

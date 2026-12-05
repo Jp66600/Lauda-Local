@@ -368,6 +368,7 @@ class LaudaApp:
         self._cards: list[RoundedCard] = []
         self._buttons: list[RoundedButton] = []
         self._primary_buttons: set[RoundedButton] = set()
+        self._canvas_buttons: set[RoundedButton] = set()
         self._panels: list[tk.Frame] = []        # fundo "paper"
         self._shells: list[tk.Frame] = []        # fundo "canvas"
         self._sidebar_panels: list[tk.Frame] = []
@@ -571,7 +572,7 @@ class LaudaApp:
                 hover=theme.primary_active if primario else theme.button_active,
                 foreground=theme.primary_text if primario else theme.button_text,
                 disabled_fg=theme.ink_soft,
-                parent_bg=theme.paper,
+                parent_bg=theme.canvas if button in self._canvas_buttons else theme.paper,
             )
 
         for abas in (getattr(self, "notebook", None), getattr(self, "perf_tabs", None)):
@@ -1186,7 +1187,7 @@ class LaudaApp:
             # destacam dos demais, que mantêm cantos de raio 11.
             radius=999, padding=(22, 12), icon="play",
         )
-        self.go_button.grid(row=0, column=0, sticky="w")
+        self.go_button.grid(row=0, column=0, sticky="nw")
         self._buttons.append(self.go_button)
         self._primary_buttons.add(self.go_button)
 
@@ -1195,11 +1196,18 @@ class LaudaApp:
             bar, text="Pausar", command=self.toggle_pause, font=self.font_body,
             radius=999, padding=(18, 12), state="disabled",
         )
-        self.pause_button.grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.pause_button.grid(row=0, column=1, sticky="nw", padx=(10, 0))
         self._buttons.append(self.pause_button)
+        # A barra tem a cor da janela, não a dos painéis: sem isso os cantos da
+        # pílula saem pintados num retângulo da cor errada.
+        self._canvas_buttons.update((self.go_button, self.pause_button))
 
+        # Botões no topo da linha e os círculos das etapas na altura do centro
+        # deles: os três ficam alinhados pelo meio.
+        meio = max(self.go_button.winfo_reqheight(), self.pause_button.winfo_reqheight()) / 2
         self.stepper = Stepper(
-            bar, steps=PIPELINE_STEPS, font=self.font_small, height=62,
+            bar, steps=PIPELINE_STEPS, font=self.font_small, height=round(meio + 46),
+            track_y=meio,
             background=self.theme.canvas, accent=self.theme.accent,
             muted=self.theme.muted, ink=self.theme.ink, ink_soft=self.theme.ink_soft,
             on_check=self.theme.primary_text,
