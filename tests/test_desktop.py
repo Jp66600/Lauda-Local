@@ -3455,6 +3455,17 @@ def test_ajuda_bom_saber_com_ponto_colorido(app):
     assert app.theme.accent in [d.color for d in ajuda.tip_dots], "repinta com o tema"
 
 
+def test_ajuda_selo_do_passo_quadrado_e_so_a_primeira_dica_com_borda_tingida(app):
+    from lauda.widgets import mix
+    ajuda, t = app.page_help, app.theme
+    assert all(c.badge._radius == 8 for c in ajuda.steps), "selo .num: cantos 8, não círculo"
+    assert all(int(c.icon_canvas.cget("width")) == 16 for c in ajuda.steps), "ícone de 15 px"
+    bordas = [caixa._outline for caixa, _p, _r, _k in ajuda._tips]
+    assert bordas[0] == mix(t.line, t.accent, 0.5)
+    assert bordas[1:] == [t.line] * (len(bordas) - 1)
+    assert all(p._fill == t.surface for p in ajuda.output_pills), "pílula na cor da linha"
+
+
 def test_textos_da_ajuda_maiusculos_e_sem_caracteres_ausentes(app):
     for texto in app.page_help.all_texts():
         assert texto[0].isupper() or texto[0].isdigit(), texto

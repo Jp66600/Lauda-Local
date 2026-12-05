@@ -40,10 +40,10 @@ TIPS = (
 
 
 class Dot(tk.Canvas):
-    """Ponto colorido de 10 px (marcador do "Bom saber")."""
+    """Ponto colorido de 8 px (marcador do "Bom saber")."""
 
     def __init__(self, master: tk.Misc, color: str, background: str) -> None:
-        super().__init__(master, width=10, height=10, highlightthickness=0, bd=0,
+        super().__init__(master, width=8, height=8, highlightthickness=0, bd=0,
                          background=background)
         self.color = color
         self.paint(color, background)
@@ -52,7 +52,7 @@ class Dot(tk.Canvas):
         self.color = color
         self.configure(background=background)
         self.delete("all")
-        self.create_oval(1, 1, 9, 9, fill=color, outline=color)
+        self.create_oval(0, 0, 7, 7, fill=color, outline=color)
 
 
 class StepCard(RoundedCard):
@@ -61,28 +61,37 @@ class StepCard(RoundedCard):
         super().__init__(master, padding=12, radius=12, fit=True)
         self.title, self.icon = titulo, icone
         topo = tk.Frame(self.body)
-        topo.pack(fill="x")
+        topo.pack(fill="x", padx=2)
         self.top = topo
+        # Selo quadrado de cantos 8 (o .num do protótipo), não redondo.
         self.badge = StepBadge(topo, number=numero, size=26, font=app.font_badge)
+        self.badge.set_surface(radius=8)
         self.badge.pack(side="left")
-        self.icon_canvas = tk.Canvas(topo, width=22, height=22, highlightthickness=0, bd=0)
-        self.icon_canvas.pack(side="left", padx=(10, 0))
-        self.title_label = tk.Label(self.body, text=titulo, font=app.font_step, anchor="w")
-        self.title_label.pack(fill="x", pady=(8, 0))
+        self.icon_canvas = tk.Canvas(topo, width=16, height=16, highlightthickness=0, bd=0)
+        self.icon_canvas.pack(side="left", padx=(8, 0))
+        self.title_label = tk.Label(self.body, text=titulo, font=app.font_step, anchor="w",
+                                    justify="left")
+        self.title_label.pack(fill="x", padx=2, pady=(8, 0))
         self.text_label = tk.Label(self.body, text=texto, font=app.font_body, anchor="w",
                                    justify="left", wraplength=150)
-        self.text_label.pack(fill="x", pady=(2, 0))
-        self.body.bind("<Configure>", lambda e: self.text_label.configure(
-            wraplength=max(80, e.width - 4)), add="+")
+        self.text_label.pack(fill="x", padx=2, pady=(8, 0))
+        self.body.bind("<Configure>", self._wrap, add="+")
+
+    def _wrap(self, e: tk.Event) -> None:
+        for rotulo in (self.title_label, self.text_label):
+            rotulo.configure(wraplength=max(80, e.width - 6))
 
     def paint(self, t: Any) -> None:
         self.apply_theme(fill=t.surface, outline=t.line, parent_bg=t.paper)
         self.top.configure(background=t.surface)
-        self.badge.apply_theme(fill=mix(t.surface, t.accent, 0.16), foreground=t.accent,
+        # --veil do protótipo: papel com 11% (claro) ou 14% (escuro) de destaque.
+        veu = 0.14 if t.dark else 0.11
+        self.badge.apply_theme(fill=mix(t.paper, t.accent, veu), foreground=t.accent,
                                parent_bg=t.surface)
         self.icon_canvas.configure(background=t.surface)
         self.icon_canvas.delete("all")
-        draw_icon(self.icon_canvas, self.icon, 11, 11, 20, t.accent, width=1.75)
+        # 15 px de ícone, como o .ico do protótipo.
+        draw_icon(self.icon_canvas, self.icon, 8, 8, 15 * 19 / 24, t.accent, width=1.75)
         self.title_label.configure(background=t.surface, foreground=t.ink)
         self.text_label.configure(background=t.surface, foreground=t.ink_soft)
 
@@ -100,7 +109,7 @@ class HelpPage:
 
     def build(self) -> None:
         app = self.app
-        card = RoundedCard(app.content, padding=14, radius=16)
+        card = RoundedCard(app.content, padding=16, radius=16)
         app._cards.append(card)
         self.card = card
         card.body.columnconfigure(0, weight=1)
@@ -129,34 +138,41 @@ class HelpPage:
         for coluna, (icone, titulo, texto) in enumerate(STEPS):
             passos.columnconfigure(coluna, weight=1, uniform="passo")
             cartao = StepCard(passos, app, coluna + 1, icone, titulo, texto)
-            cartao.grid(row=0, column=coluna, sticky="nsew", padx=(0 if coluna == 0 else 8, 0))
+            cartao.grid(row=0, column=coluna, sticky="nsew", padx=(0 if coluna == 0 else 12, 0))
             self.steps.append(cartao)
 
-        self._title(corpo, "O que você recebe", 2, top=18)
+        self._title(corpo, "O que você recebe", 2, top=16)
         linha = 3
         for extensao, texto in OUTPUTS:
-            caixa = RoundedCard(corpo, padding=8, radius=10, fit=True)
-            caixa.grid(row=linha, column=0, sticky="ew", pady=(0, 6))
+            # .row.on do protótipo: 8 px em cima/embaixo, 12 dos lados, cantos 11.
+            caixa = RoundedCard(corpo, padding=8, radius=11, fit=True)
+            caixa.grid(row=linha, column=0, sticky="ew", pady=(0, 8))
             linha += 1
             pilula = TextPill(caixa.body, text=extensao, font=app.font_mono_small)
-            pilula.pack(side="left")
+            # Pílula de 22 px de altura e 9 px de folga em cada lado.
+            pilula.configure(width=app.font_mono_small.measure(extensao) + 18, height=22)
+            pilula.pack(side="left", padx=(4, 0))
             rotulo = tk.Label(caixa.body, text=texto, font=app.font_body, anchor="w",
                               justify="left")
-            rotulo.pack(side="left", padx=(10, 0), fill="x")
+            rotulo.pack(side="left", padx=(8, 0), fill="x")
             self.output_pills.append(pilula)
             self._rows.append((caixa, [rotulo], []))
 
-        self._title(corpo, "Bom saber", linha, top=12)
+        self._title(corpo, "Bom saber", linha, top=8)
         linha += 1
         for campo, texto in TIPS:
-            caixa = RoundedCard(corpo, padding=10, radius=10, fit=True)
-            caixa.grid(row=linha, column=0, sticky="ew", pady=(0, 6))
+            # .sub do protótipo: 12 px em cima/embaixo, 14 dos lados, cantos 12.
+            caixa = RoundedCard(corpo, padding=12, radius=12, fit=True)
+            caixa.grid(row=linha, column=0, sticky="ew", pady=(0, 8))
             linha += 1
             ponto = Dot(caixa.body, getattr(app.theme, campo), app.theme.surface)
-            ponto.pack(side="left", padx=(2, 10))
+            # 1 px abaixo do meio da caixa: o centro fica na altura das minúsculas.
+            ponto.pack(side="left", padx=(2, 8), pady=(2, 0))
             rotulo = tk.Label(caixa.body, text=texto, font=app.font_body, anchor="w",
-                              justify="left", wraplength=640)
+                              justify="left", wraplength=640, bd=0, pady=0)
             rotulo.pack(side="left", fill="x")
+            caixa.body.bind("<Configure>", lambda e, r=rotulo: r.configure(
+                wraplength=max(120, e.width - 24)), add="+")
             self.tip_dots.append(ponto)
             self._tips.append((caixa, ponto, rotulo, campo))
 
@@ -182,6 +198,9 @@ class HelpPage:
 
     def apply_theme(self) -> None:
         t = self.app.theme
+        # A trilha fica no papel do cartão (o laço geral do app a pinta com o
+        # fundo das caixas de texto, que no escuro aparece como uma faixa).
+        self.scroll.apply_theme(thumb=mix(t.paper, t.ink_soft, 0.55), background=t.paper)
         for widget in (self.canvas, self.inner, *self._frames, *self._titles):
             widget.configure(background=t.paper)
         for rotulo in self._titles:
@@ -190,12 +209,14 @@ class HelpPage:
             cartao.paint(t)
         for (caixa, rotulos, _f), pilula in zip(self._rows, self.output_pills, strict=True):
             caixa.apply_theme(fill=t.surface, outline=t.line, parent_bg=t.paper)
-            pilula.apply_theme(fill=t.paper, outline=t.line, foreground=t.ink_soft,
+            pilula.apply_theme(fill=t.surface, outline=t.line, foreground=t.ink_soft,
                                parent_bg=t.surface)
             for rotulo in rotulos:
                 rotulo.configure(background=t.surface, foreground=t.ink)
-        for caixa, ponto, rotulo, campo in self._tips:
+        for indice, (caixa, ponto, rotulo, campo) in enumerate(self._tips):
             cor = getattr(t, campo)
-            caixa.apply_theme(fill=t.surface, outline=mix(t.line, cor, 0.5), parent_bg=t.paper)
+            # Só o primeiro (a privacidade) ganha a borda tingida, como no protótipo.
+            borda = mix(t.line, cor, 0.5) if indice == 0 else t.line
+            caixa.apply_theme(fill=t.surface, outline=borda, parent_bg=t.paper)
             ponto.paint(cor, t.surface)
             rotulo.configure(background=t.surface, foreground=t.ink)
