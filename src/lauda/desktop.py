@@ -727,8 +727,14 @@ class LaudaApp:
         self._ollama_kind = estado
         texto, _campo = self.OLLAMA_PILLS[estado]
         self.ollama_pill._text = texto
-        largura = self.font_small.measure(texto) + 20
-        self.ollama_pill.configure(width=largura)
+        self.ollama_pill.configure(
+            width=TextPill.width_for(texto, self.font_small, dot=True))
+        # Pronto/verificando: a pílula já diz tudo (como no protótipo). Nos
+        # outros estados o texto explica o que houve e o que fazer.
+        if estado in ("pronto", "verificando"):
+            self.ollama_status.grid_remove()
+        else:
+            self.ollama_status.grid()
         self._paint_ollama_pill()
 
     def _show_ollama_model(self, modelo: str | None) -> None:
@@ -739,7 +745,7 @@ class LaudaApp:
         pilula._text = modelo
         pilula.configure(width=self.font_mono_small.measure(modelo) + 20)
         if not pilula.winfo_manager():
-            pilula.pack(side="left", padx=(0, 10), before=self.button_ollama_check)
+            pilula.pack(side="left", padx=(0, 8), before=self.button_ollama_check)
         self._paint_ollama_pill()
 
     def _paint_ollama_pill(self) -> None:
@@ -755,7 +761,7 @@ class LaudaApp:
         self.ollama_settings_card.apply_theme(fill=t.surface, outline=t.line,
                                               parent_bg=t.paper)
         self.ollama_title.configure(background=t.surface, foreground=t.ink)
-        self.ollama_settings_model_pill.apply_theme(fill=t.paper, outline=t.line,
+        self.ollama_settings_model_pill.apply_theme(fill=t.surface, outline=t.line,
                                            foreground=t.ink_soft, parent_bg=t.surface)
         self.ollama_status.configure(background=t.surface, foreground=t.ink_soft)
 
@@ -1687,15 +1693,18 @@ class LaudaApp:
             row=0, column=0, sticky="w"
         )
         linha = tk.Frame(body, background=self.theme.paper)
-        linha.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        linha.grid(row=1, column=0, sticky="w", pady=(8, 0))
         self._panels.append(linha)
         self.theme_var = tk.StringVar(value="Escuro" if self.theme.dark else "Claro")
         self.theme_segments = SegmentedPill(
             linha, options=["Claro", "Escuro"], values=["Claro", "Escuro"],
-            variable=self.theme_var, font=self.font_bold, height=34,
+            variable=self.theme_var, font=self.font_bold, height=36,
             parent_bg=self.theme.paper,
         )
-        self.theme_segments.configure(width=200)
+        # Segmentos do tamanho do texto (padding 14 de cada lado), como no protótipo.
+        segmento = max(self.font_bold.measure(r) for r in ("Claro", "Escuro")) + 28
+        self.theme_segments.configure(
+            width=2 * segmento + SegmentedPill.GAP + 2 * SegmentedPill.PAD)
         self.theme_segments.pack(side="left")
         self._segmented.append(self.theme_segments)
         self.theme_var.trace_add("write", lambda *_a: self._on_theme_segment())
@@ -1705,19 +1714,23 @@ class LaudaApp:
             style="Hint.TLabel",
         ).pack(side="left", padx=(12, 0))
 
-        self._divider(body, 2)
+        self._divider(body, 2, pady=12)
 
         ttk.Label(body, text="Quando o trabalho termina", style="Section.TLabel").grid(
             row=3, column=0, sticky="w"
         )
         depois = tk.Frame(body, background=self.theme.paper)
-        depois.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        depois.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         depois.columnconfigure(0, weight=1)
         self._panels.append(depois)
-        self._switch(depois, 0, "Abrir a pasta de saída", self.var_open_folder)
-        self._switch(
-            depois, 1, "Deixar a legenda junto do vídeo", self.var_subs_beside
-        )
+        # Linhas de 38 px com 8 entre elas, como .row do protótipo.
+        for linha_sw in (
+            self._switch(depois, 0, "Abrir a pasta de saída", self.var_open_folder),
+            self._switch(depois, 1, "Deixar a legenda junto do vídeo",
+                         self.var_subs_beside),
+        ):
+            linha_sw.configure(height=38)
+            linha_sw.grid_configure(pady=(0, 8))
         ttk.Label(
             depois,
             text="Com a legenda ao lado do vídeo, o player acha sozinho. "
@@ -1725,9 +1738,9 @@ class LaudaApp:
             style="Hint.TLabel",
             justify="left",
             wraplength=620,
-        ).grid(row=2, column=0, sticky="w", pady=(2, 0))
+        ).grid(row=2, column=0, sticky="w", padx=12, pady=(0, 0))
 
-        self._divider(body, 5)
+        self._divider(body, 5, pady=12)
 
         # Ollama num subcartão, com o estado numa pílula.
         sub = RoundedCard(body, padding=12, radius=12, fit=True)
@@ -1743,7 +1756,7 @@ class LaudaApp:
                                      anchor="w")
         self.ollama_title.pack(side="left")
         self.ollama_pill = TextPill(topo, text="Verificando", font=self.font_small,
-                                    parent_bg=self.theme.surface)
+                                    parent_bg=self.theme.surface, dot=True)
         self.ollama_pill.pack(side="right")
         self._ollama_kind = "neutro"
         self.ollama_status = tk.Label(
@@ -1751,21 +1764,23 @@ class LaudaApp:
             anchor="w", wraplength=600,
         )
         self.ollama_status.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.ollama_status.grid_remove()  # só aparece quando explica algo
         botoes_ollama = tk.Frame(ollama, background=self.theme.surface)
-        botoes_ollama.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        botoes_ollama.grid(row=2, column=0, sticky="w", pady=(8, 0))
         self._surface_frames.append(botoes_ollama)
         # O modelo em uso, numa pílula mono (só quando há um).
         self.ollama_settings_model_pill = TextPill(botoes_ollama, text="", font=self.font_mono_small,
                                           parent_bg=self.theme.surface)
+        # Botões pequenos (.btn.peq do protótipo: 28 px de altura, sem ícone).
         self.button_ollama_check = RoundedButton(
             botoes_ollama, text="Verificar de novo", command=self.check_ollama,
-            font=self.font_bold, radius=999, icon="refresh",
+            font=self.font_bold, radius=999, padding=(11, 5),
         )
         self.button_ollama_check.pack(side="left")
         self.button_ollama_pull = RoundedButton(
             botoes_ollama, text=f"Baixar {DEFAULT_OLLAMA_MODEL}",
             command=self.download_ollama_model, font=self.font_bold, state="disabled",
-            radius=999,
+            radius=999, padding=(11, 5),
         )
         self.button_ollama_pull.pack(side="left", padx=(8, 0))
         self._buttons += [self.button_ollama_check, self.button_ollama_pull]
@@ -1774,19 +1789,19 @@ class LaudaApp:
         self.ollama_progress.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         self.ollama_progress.grid_remove()
 
-        self._divider(body, 8)
+        self._divider(body, 8, pady=12)
 
         ttk.Label(body, text="Opções salvas do \"Novo trabalho\"",
                   style="Section.TLabel").grid(row=9, column=0, sticky="w")
         self.prefs_pills_frame = tk.Frame(body, background=self.theme.paper)
-        self.prefs_pills_frame.grid(row=10, column=0, sticky="ew", pady=(6, 0))
+        self.prefs_pills_frame.grid(row=10, column=0, sticky="ew", pady=(8, 0))
         self._panels.append(self.prefs_pills_frame)
         self.prefs_pills: list[TextPill] = []
         self.prefs_summary = tk.Label(
             body, text="", font=self.font_mono_small, justify="left", anchor="w",
             wraplength=620,
         )
-        self.prefs_summary.grid(row=11, column=0, sticky="w", pady=(8, 0))
+        self.prefs_summary.grid(row=11, column=0, sticky="w", pady=(2, 0))
 
         acoes = tk.Frame(body, background=self.theme.paper)
         acoes.grid(row=12, column=0, sticky="w", pady=(12, 0))
@@ -1836,33 +1851,38 @@ class LaudaApp:
             f"Idioma: {idioma[:1].upper()}{idioma[1:]}",
             self.model_var.get().split(" — ")[0].split(" - ")[0],
         ]
+        # As duas legendas numa pílula só (".srt + .vtt"), como no protótipo.
+        legendas = " + ".join(
+            fmt for fmt, var in ((".srt", self.var_srt), (".vtt", self.var_vtt)) if var.get()
+        )
         textos += [
             rotulo
-            for rotulo, variavel in (
-                ("Falantes", self.var_diarize),
-                ("Tempo das palavras", self.var_words),
-                (".srt", self.var_srt),
-                (".vtt", self.var_vtt),
-                ("Miniaturas", self.var_visual),
-                ("Ollama", self.var_summarize),
-                ("Lotes", self.var_fast),
+            for rotulo, ligado in (
+                ("Falantes", self.var_diarize.get()),
+                ("Tempo das palavras", self.var_words.get()),
+                (legendas, bool(legendas)),
+                ("Miniaturas", self.var_visual.get()),
+                ("Ollama", self.var_summarize.get()),
+                ("Lotes", self.var_fast.get()),
             )
-            if variavel.get()
+            if ligado
         ]
         for pilula in self.prefs_pills:
             pilula.destroy()
         self.prefs_pills = []
         t = self.theme
         for texto in textos:
-            pilula = TextPill(self.prefs_pills_frame, text=texto,
-                              font=self.font_mono_small if texto.startswith(".")
-                              else self.font_small, parent_bg=t.paper)
-            pilula.pack(side="left", padx=(0, 6), pady=(0, 6))
+            pilula = TextPill(self.prefs_pills_frame, text=texto, font=self.font_small,
+                              parent_bg=t.paper)
+            pilula.pack(side="left", padx=(0, 8), pady=(0, 8))
             self.prefs_pills.append(pilula)
         self._paint_prefs_pills()
-        self.prefs_summary.configure(
-            text=f"Pasta de saída: {self.folder_var.get()}\nSalvas em {PREFS_PATH}"
-        )
+        # Como no protótipo: só onde ficam salvas, com ~ no lugar da pasta pessoal.
+        caminho = str(PREFS_PATH)
+        casa = str(Path.home())
+        if caminho.startswith(casa + os.sep):
+            caminho = "~" + caminho[len(casa):]
+        self.prefs_summary.configure(text=f"Salvas em {caminho}")
 
     def prefs_pill_texts(self) -> list[str]:
         return [p._text for p in self.prefs_pills]
@@ -1875,9 +1895,9 @@ class LaudaApp:
         if hasattr(self, "prefs_summary"):
             self.prefs_summary.configure(background=t.paper, foreground=t.ink_soft)
 
-    def _divider(self, parent: tk.Misc, row: int) -> int:
+    def _divider(self, parent: tk.Misc, row: int, pady: int = 10) -> int:
         divisor = tk.Frame(parent, height=1, background=self.theme.line)
-        divisor.grid(row=row, column=0, sticky="ew", pady=10)
+        divisor.grid(row=row, column=0, sticky="ew", pady=pady)
         self._dividers.append(divisor)
         return row + 1
 

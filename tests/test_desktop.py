@@ -860,7 +860,8 @@ def test_configuracoes_resume_o_que_esta_guardado(app):
     assert "Falantes" in pilulas
     assert ".srt" in pilulas
     assert all(p[0].isupper() or p.startswith(".") for p in pilulas), pilulas
-    assert "Pasta de saída" in app.prefs_summary.cget("text")
+    # 0.20: como no protótipo, embaixo das pílulas só onde as opções ficam salvas.
+    assert app.prefs_summary.cget("text").startswith("Salvas em ")
 
 
 def test_restaurar_padroes_volta_ao_padrao(app):
@@ -3364,6 +3365,31 @@ def test_ollama_fica_num_subcartao(app):
     assert isinstance(app.ollama_settings_card, RoundedCard)
     assert app.ollama_settings_card._fill == app.theme.surface
     assert app.button_ollama_check.cget("text") == "Verificar de novo"
+
+
+def test_status_do_ollama_tem_bolinha_na_pilula(app):
+    assert app.ollama_pill._dot is True
+
+
+def test_texto_do_ollama_some_quando_a_pilula_ja_diz_tudo(app):
+    """Pronto/verificando: a pílula basta. Sem Ollama, falta ou erro: o texto explica."""
+    from lauda.desktop import DEFAULT_OLLAMA_MODEL
+
+    app._on_ollama(([DEFAULT_OLLAMA_MODEL], "ok"))
+    assert app.ollama_status.winfo_manager() == ""
+    app._on_ollama((None, "Ollama não respondeu."))
+    assert app.ollama_status.winfo_manager() == "grid"
+    app.check_ollama()
+    assert app.ollama_status.winfo_manager() == ""
+
+
+def test_legendas_salvas_numa_pilula_so(app):
+    app.var_srt.set(True)
+    app.var_vtt.set(True)
+    app._save_prefs()
+    pilulas = app.prefs_pill_texts()
+    assert ".srt + .vtt" in pilulas
+    assert ".srt" not in pilulas and ".vtt" not in pilulas
 
 
 def test_textos_da_configuracao_sem_caracteres_que_a_fonte_nao_tem(app):

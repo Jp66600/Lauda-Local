@@ -2094,22 +2094,52 @@ def pill_cap(height: int, fill: str, background: str, left: bool, master: tk.Mis
 class TextPill(RoundedSurface):
     """Selo de texto em pílula, só para leitura (ex.: "Modelo: qwen3:14b")."""
 
+    #: bolinha de status (opcional): diâmetro e espaço até o texto
+    DOT = 8
+    DOT_GAP = 5
+
     def __init__(self, master: tk.Misc, *, text: str, font: Any = None,
-                 foreground: str = "#12151C", **kwargs: Any) -> None:
+                 foreground: str = "#12151C", dot: bool = False, **kwargs: Any) -> None:
         self._text = text
         self._font = font
         self._fg = foreground
-        largura = (font.measure(text) if font is not None else 7 * len(text)) + 20
+        self._dot = dot
+        self._dot_photo: Any = None
+        largura = self.width_for(text, font, dot)
         alto = (font.metrics("linespace") if font is not None else 14) + 8
         super().__init__(master, radius=999, width=largura, height=alto, **kwargs)
+
+    @classmethod
+    def width_for(cls, text: str, font: Any, dot: bool = False) -> int:
+        largura = (font.measure(text) if font is not None else 7 * len(text)) + 20
+        return largura + (cls.DOT + cls.DOT_GAP if dot else 0)
 
     def redraw(self) -> None:
         super().redraw()
         self.delete("texto")
         largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
-        if largura > 1:
+        if largura <= 1:
+            return
+        if not self._dot:
             self.create_text(largura / 2, altura / 2, text=self._text, font=self._font,
                              fill=self._fg, tags="texto")
+            return
+        # Bolinha + texto, o conjunto centrado (como .pill .dot do protótipo).
+        x = 10
+        if _HAS_PIL:
+            k, d = _SUPERSAMPLE, self.DOT
+            fundo = (*_hex_to_rgb(self._fill), 255)
+            img = Image.new("RGBA", (d * k, d * k), fundo)
+            ImageDraw.Draw(img).ellipse((0, 0, d * k - 1, d * k - 1),
+                                        fill=_hex_to_rgb(self._fg))
+            self._dot_photo = ImageTk.PhotoImage(
+                img.resize((d, d), _LANCZOS).convert("RGB"), master=self)
+            self.create_image(x, altura / 2, image=self._dot_photo, anchor="w", tags="texto")
+        else:  # pragma: no cover - sem Pillow
+            self.create_oval(x, altura / 2 - 4, x + 8, altura / 2 + 4, fill=self._fg,
+                             outline="", tags="texto")
+        self.create_text(x + self.DOT + self.DOT_GAP, altura / 2, text=self._text,
+                         font=self._font, fill=self._fg, anchor="w", tags="texto")
 
     def apply_theme(self, *, fill: str, outline: str, foreground: str, parent_bg: str) -> None:
         self._fg = foreground
