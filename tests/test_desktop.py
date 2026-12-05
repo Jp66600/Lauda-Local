@@ -2861,11 +2861,40 @@ def test_painel_de_opcoes_rola_ate_a_pasta_de_saida(app, monkeypatch):
 
 
 def test_roda_do_painel_nao_acumula_ligacoes(app):
-    for _ in range(4):
-        app._bind_options_wheel(True)
     linhas = [ln for ln in app.root.bind_all("<Button-5>").splitlines() if ln.strip()]
-    assert len(linhas) == 1, "entrar várias vezes no painel não pode multiplicar a rolagem"
-    app._bind_options_wheel(False)
+    assert len(linhas) == 1, "uma ligação só, feita na abertura, sem depender de <Enter>"
+
+
+def _roda(widget, num=5):
+    return type("E", (), {"num": num, "delta": 0, "widget": widget})()
+
+
+def test_roda_rola_o_painel_mesmo_em_cima_de_botoes(app, monkeypatch):
+    tela = app.options_canvas
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
+    monkeypatch.setattr(app.root, "after", lambda _ms, _fn: None)
+    monkeypatch.setattr(tela, "yview_scroll", lambda n, what: None)
+    alvos = [app.folder_field.button, app.folder_field.entry, app.language_select,
+             app.model_select, app.density_segments, app.ollama_header, app.options_body, tela]
+    alvos += list(_todos(app.options_body))[:40]
+    for alvo in alvos:
+        app._options_scroll_pending = 0
+        app._on_wheel(_roda(alvo))
+        assert app._options_scroll_pending > 0, f"a roda parou sobre {alvo}"
+
+
+def test_roda_fora_do_painel_ou_no_menu_aberto_nao_rola_o_painel(app, monkeypatch):
+    tela = app.options_canvas
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
+    monkeypatch.setattr(app.root, "after", lambda _ms, _fn: None)
+    app._options_scroll_pending = 0
+    app._on_wheel(_roda(app.go_button))
+    app._on_wheel(_roda(app.root))
+    assert app._options_scroll_pending == 0
+    app.language_select.open()
+    app._on_wheel(_roda(app.language_select._menu_canvas))
+    assert app._options_scroll_pending == 0, "rolar o painel com o menu aberto o deixaria solto"
+    app.language_select.close()
 
 
 def test_painel_rola_com_a_roda_em_qualquer_controle(app):

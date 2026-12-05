@@ -1113,9 +1113,11 @@ class LaudaApp:
             scrollregion=self.options_canvas.bbox("all")), add="+")
         self.options_canvas.bind("<Configure>", lambda e: self.options_canvas.itemconfigure(
             janela, width=e.width), add="+")
-        for alvo in (self.options_canvas, body):
-            alvo.bind("<Enter>", lambda _e: self._bind_options_wheel(True), add="+")
-            alvo.bind("<Leave>", lambda _e: self._bind_options_wheel(False), add="+")
+        # Roda ligada uma vez para o app todo; `_on_wheel` decide pelo widget sob
+        # o mouse. (Ligar no <Enter> e desligar no <Leave> parava a roda em cima
+        # de botões: entrar num filho dispara <Leave> no painel.)
+        for evento in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.root.bind_all(evento, self._on_wheel)
         body.columnconfigure(0, weight=1)
         row = 0
 
@@ -1308,15 +1310,24 @@ class LaudaApp:
         if self._options_scroll_pending:
             self.root.after(15, self._animate_options_scroll)
 
-    def _bind_options_wheel(self, ligar: bool) -> None:
-        """A roda vale em qualquer controle do painel, só enquanto o mouse está nele."""
-        for evento in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            if ligar:
-                self.root.bind_all(
-                    evento, lambda e: self._scroll_options(self._wheel_delta(e))
-                )  # substitui (não soma): entrar de novo não multiplica a rolagem
-            else:
-                self.root.unbind_all(evento)
+    def _on_wheel(self, event: Any) -> None:
+        """Rola o painel se o mouse está em qualquer coisa dentro dele.
+
+        Fica de fora o menu aberto de um seletor (outra janela): rolar o painel
+        por baixo deixaria o menu solto, longe do campo.
+        """
+        widget = getattr(event, "widget", None)
+        if not isinstance(widget, tk.Misc):
+            return
+        try:
+            if widget.winfo_toplevel() is not self.root:
+                return
+            caminho = str(widget)
+        except tk.TclError:
+            return
+        tela = str(self.options_canvas)
+        if caminho == tela or caminho.startswith(tela + "."):
+            self._scroll_options(self._wheel_delta(event))
 
     def _update_density_hint(self) -> None:
         self.density_hint.configure(text=DENSITY_HINTS[self.density_segments.index])
