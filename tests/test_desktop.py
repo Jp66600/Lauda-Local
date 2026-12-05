@@ -944,7 +944,7 @@ def test_o_fim_do_trabalho_volta_para_o_laudo(app, silent_video: Path, tmp_path:
 
     assert app.result is not None, "o trabalho precisa terminar para este teste valer"
     assert app.nav.select() == str(app.page_report.card), "ao terminar, o laudo na frente"
-    assert "RELATÓRIO DE MÍDIA" in app.page_report.text.get("1.0", "end")
+    assert "1. Identidade do arquivo" in app.page_report.text.get("1.0", "end")
     assert app._log_lines, "e o registro do que aconteceu continua guardado"
 
 
@@ -2012,7 +2012,8 @@ def test_com_abas_demais_a_barra_aparece_e_a_altura_para_no_teto(app, tmp_path: 
     from lauda.pages import MAX_ROWS as TAB_MAX_ROWS
     from lauda.pages import ROW_HEIGHT as TAB_ROW_HEIGHT
 
-    for indice in range(14):
+    # Os chips correm lado a lado: 24 nomes passam de 3 linhas em qualquer largura.
+    for indice in range(24):
         _trabalho(app, tmp_path, f"arquivo{indice}.mp4", "texto")
     app.root.update_idletasks()
 
@@ -3297,7 +3298,7 @@ def test_legenda_destaca_numero_e_tempo(app):
     assert [n.strip() for n in _faixas(texto, "numero_pilula")] == ["1", "2"]
     assert str(texto.tag_cget("tempo_pilula", "font")) == str(app.font_mono_small)
     assert "Olá a todos." in texto.get("1.0", "end")
-    assert len(texto.image_names()) == 8, "duas pílulas por fala, duas pontas cada"
+    assert len(texto.window_names()) == 4, "duas pílulas (com borda) por fala"
 
 
 def test_relatorio_mostra_quatro_numeros(app, tmp_path: Path):
@@ -3315,9 +3316,10 @@ def test_titulos_do_relatorio_ganham_destaque(app):
     pagina._render("LAUDA\n==========\n\n1. IDENTIDADE DO ARQUIVO\n----------\nNome : x\n", ".report.txt")
     faixas = pagina.text.tag_ranges("secao")
     trechos = [pagina.text.get(faixas[i], faixas[i + 1]) for i in range(0, len(faixas), 2)]
-    assert "1. IDENTIDADE DO ARQUIVO" in trechos
+    assert "1. Identidade do arquivo" in trechos, "título do cartão, sem caixa alta"
+    assert pagina.sections == ["1. IDENTIDADE DO ARQUIVO"], "o nome da seção é o do arquivo"
     assert "Nome : x" not in trechos
-    assert pagina.text.tag_ranges("regua")
+    assert "=====" not in pagina.text.get("1.0", "end"), "as réguas do .txt viram o cartão"
 
 
 def test_busca_mostra_dica_quando_vazia(app):
@@ -3792,7 +3794,7 @@ def test_transcricao_mostra_falante_e_horario(app, tmp_path: Path):
     horas = [h.strip() for h in _faixas(texto, "tempo_pilula")]
     assert horas[:2] == ["00:00:10", "00:00:24"]
     assert "Bom dia a todos. Vamos começar." in texto.get("1.0", "end")
-    assert len(texto.image_names()) >= 2
+    assert len(texto.window_names()) >= 2, "o horário é uma pílula com borda"
 
 
 def test_transcricao_sem_falante_mostra_so_o_horario(app, tmp_path: Path):
@@ -3834,14 +3836,45 @@ def test_secoes_do_laudo_abrem_e_fecham(app):
     texto = pagina.text
     assert pagina.sections == ["1. IDENTIDADE DO ARQUIVO", "2. METADADOS TÉCNICOS",
                                "3. QUALIDADE DO ÁUDIO"]
-    assert not _escondido(texto, "Nome : x.mp4"), "a primeira vem aberta"
-    assert _escondido(texto, "Container : mp4")
-    assert not _escondido(texto, "Arquivo : x.mp4"), "o topo do laudo fica sempre à vista"
+    assert not _escondido(texto, "Nome\tx.mp4"), "a primeira vem aberta"
+    assert _escondido(texto, "Container\tmp4")
+    assert "Arquivo" not in texto.get("1.0", "end"), \
+        "o topo do laudo repete o cabeçalho e a seção 1: fica só no arquivo"
     pagina.toggle_section(1)
-    assert not _escondido(texto, "Container : mp4")
+    assert not _escondido(texto, "Container\tmp4")
     pagina.toggle_section(0)
-    assert _escondido(texto, "Nome : x.mp4")
-    assert len(texto.image_names()) >= 3, "uma seta por seção"
+    assert _escondido(texto, "Nome\tx.mp4")
+    assert len(texto.image_names()) >= 6, "tampa de cima e de baixo em cada cartão"
+
+
+def test_secao_fechada_diz_abrir_a_direita(app):
+    pagina = app.page_report
+    pagina._render(LAUDO_TESTE, ".report.txt")
+    texto = pagina.text
+    assert not _escondido(texto, "1. Identidade do arquivo")
+    abrir = [texto.tag_cget(f"abrir_{k}", "elide") in (1, "1", True) for k in range(3)]
+    assert abrir == [True, False, False], "a aberta não diz Abrir; as fechadas dizem"
+    pagina.toggle_section(1)
+    assert texto.tag_cget("abrir_1", "elide") in (1, "1", True)
+
+
+def test_cabecalho_conta_os_falantes_e_destaca_o_modelo(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path)
+    pagina = app.page_transcript
+    textos = [p._text for p in pagina.header_pills]
+    trabalho = pagina.entries()[0].job
+    assert textos[1:] == ["2 falantes", trabalho.model]
+    assert pagina.header_pills[-1]._fg == app.theme.accent, "o modelo vai em acento"
+    assert pagina.header_pills[0]._fg == app.theme.ink_soft
+
+
+def test_o_texto_nao_empurra_o_rodape_para_fora(app, tmp_path: Path):
+    """O tk.Text pede 24 linhas por padrão: numa janela de 800 px o rodapé sumia."""
+    _transcricao_com_dados(app, tmp_path)
+    for pagina in app.file_pages:
+        pagina.rebuild()
+        app.root.update_idletasks()
+        assert pagina.card.body.winfo_reqheight() < 560, pagina.spec.title
 
 
 def test_clicar_no_titulo_abre_a_secao(app):
@@ -3850,7 +3883,7 @@ def test_clicar_no_titulo_abre_a_secao(app):
     ligacoes = pagina.text.tk.call(pagina.text._w, "tag", "bind", "secao_2")
     assert "<Button-1>" in str(ligacoes)
     pagina.toggle_section(2)
-    assert not _escondido(pagina.text, "Ruído : baixo")
+    assert not _escondido(pagina.text, "Ruído\tbaixo")
 
 
 def test_copiar_o_laudo_leva_tudo_mesmo_fechado(app, tmp_path: Path):
