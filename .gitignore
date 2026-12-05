@@ -1,6 +1,7 @@
 # Ambientes virtuais
 .venv/
 .venv-build/
+.venv-xft/
 
 # Empacotamento (o instalador é gerado, não versionado)
 build/
