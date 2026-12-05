@@ -3558,7 +3558,10 @@ def test_linha_do_registro_tem_hora_discreta_e_nivel_em_pilula(app):
     texto = app.text_log
     assert [s.strip() for s in _faixas(texto, "nivel_aviso")] == ["Aviso"]
     assert _faixas(texto, "hora")[-1].count(":") == 2
-    assert len(texto.image_names()) >= 2, "as pontas arredondadas da pílula"
+    # A pílula (com contorno) é uma imagem só por linha; o nome do nível fica
+    # numa tag escondida, para busca.
+    assert texto.image_names(), "a pílula arredondada do nível"
+    assert texto.tag_cget("nivel", "elide") in (True, 1, "1")
 
 
 def test_filtro_do_registro(app):
@@ -3605,19 +3608,61 @@ def test_botoes_do_registro_em_pilula_com_icone(app):
     assert app.button_log_folder._icon == "folder"
 
 
-def test_pontas_da_pilula_tem_a_altura_do_fundo(app):
-    """O fundo da tag cobre o espaçamento da linha; sem espaçamento, ele e as
-    pontas (imagens) têm a mesma altura e a pílula fecha certinha."""
+def test_pilula_do_nivel_e_uma_imagem_com_contorno(app):
+    """Protótipo 0.20: pílula de 20 px com contorno (meio caminho entre a linha
+    e a cor do nível). A tag não desenha borda; por isso a pílula inteira é uma
+    imagem só, reaproveitada em todas as linhas do mesmo nível."""
     import logging
 
+    from lauda.widgets import mix
+
+    app._log_lines.clear()
     logging.getLogger("lauda.teste").warning("x")
     _drenar(app)
     texto = app.text_log
-    assert int(texto.cget("spacing1")) == 0 and int(texto.cget("spacing3")) == 0
-    imagem = texto.image_cget(texto.image_names()[0], "image")
-    altura = int(app.root.tk.call("image", "height", imagem))
-    assert altura == app.font_mono.metrics("linespace")
-    assert "gap" in texto.tag_names(), "o respiro entre linhas vem de uma linha fina"
+    nomes = texto.image_names()
+    assert len(nomes) == 1, "uma imagem por linha (a pílula inteira)"
+    imagem = texto.image_cget(nomes[0], "image")
+    assert int(app.root.tk.call("image", "height", imagem)) == 20
+    t = app.theme
+    borda = mix(t.line, t.accent_warm, 0.5)
+    meio = app.log_view.PILL_X + app.log_view.PILL_W // 2
+    r, g, b = (int(v) for v in app.root.tk.splitlist(app.root.tk.call(imagem, "get", meio, 0)))
+    esperado = tuple(int(borda[i:i + 2], 16) for i in (1, 3, 5))
+    assert max(abs(a - e) for a, e in zip((r, g, b), esperado, strict=True)) <= 12
+
+
+def test_linhas_do_registro_tem_28_px_de_altura(app):
+    import logging
+
+    app._log_lines.clear()
+    app.log_view.render()
+    registro = logging.getLogger("lauda.teste")
+    registro.info("um")
+    registro.info("dois")
+    _drenar(app)
+    texto = app.text_log
+    linha = max(20, app.font_mono_small.metrics("linespace"))   # a pílula manda
+    passo = int(texto.cget("spacing1")) + linha + int(texto.cget("spacing3"))
+    assert passo == 30, "28 px de linha + 2 px entre elas, como no protótipo"
+    assert "gap" not in texto.get("1.0", "end"), "sem linha fina de respiro"
+
+
+def test_registro_vazio_esconde_filtro_e_caixa(app):
+    """Vazio de verdade: só selo, frase e botões. Com linhas, filtro e caixa voltam."""
+    app._log_lines.clear()
+    app.log_view.render()
+    assert app.log_view.filter.winfo_manager() == ""
+    app._append_log("10:00:00  Info  começou")
+    assert app.log_view.filter.winfo_manager() == "pack"
+    assert app.log_view.box._outline == app.theme.line
+
+
+def test_etapa_do_registro_tem_ponto(app):
+    from lauda.desktop import Progress
+
+    app._on_progress(Progress(stage="asr", fraction=0.42, message=""))
+    assert app.log_view.stage_pill._dot is True
 
 
 # ------------------------------------- Transcrição com falante e horário --

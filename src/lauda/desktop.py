@@ -687,8 +687,6 @@ class LaudaApp:
             self.page_files.apply_theme()
         if hasattr(self, "page_help"):
             self.page_help.apply_theme()
-        if hasattr(self, "log_view"):
-            self.log_view.apply_theme()
         self._paint_ollama_pill()
         self._paint_prefs_pills()
 
@@ -704,6 +702,9 @@ class LaudaApp:
                 selectbackground=theme.selection,
                 selectforeground=theme.selection_text,
             )
+        # Depois dos textos: o Registro pinta a própria caixa de papel por cima.
+        if hasattr(self, "log_view"):
+            self.log_view.apply_theme()
 
         if hasattr(self, "theme_var"):
             desejado = "Escuro" if theme.dark else "Claro"
