@@ -233,10 +233,10 @@ class _JobChip(TabButton):
 
     def redraw(self) -> None:
         super().redraw()
+        self.delete("icon")
         if not self._selected:
             return
         self.delete("label")
-        self.delete("icon")
         largura, altura = self.winfo_width(), self.winfo_height()
         self.create_text(largura / 2 + self.ICON_SPACE / 2, altura / 2, text=self._text,
                          font=self._font_on, fill=self._fg_on, tags="label")

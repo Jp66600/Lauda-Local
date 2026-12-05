@@ -3944,3 +3944,18 @@ def test_mostrar_de_novo_o_mesmo_arquivo_nao_redesenha(app, monkeypatch):
     assert desenhos == [], "mesmo arquivo, mesmo conteúdo, mesmo tema: nada a redesenhar"
     app.set_theme("escuro")
     assert desenhos, "trocou o tema: redesenha"
+
+
+def test_chip_que_deixa_de_ser_escolhido_perde_o_icone(app):
+    _saida(app, "aula", ".transcript.txt", "Primeira.\n")
+    _saida(app, "reuniao", ".transcript.txt", "Segunda.\n")
+    pagina = app.page_transcript
+    pagina.rebuild()
+    primeiro, segundo = list(pagina.buttons)
+    pagina.show(primeiro)
+    pagina.show(segundo)
+    app.root.update_idletasks()
+    antigo = pagina.buttons[primeiro]
+    antigo.redraw()
+    assert not antigo.find_withtag("icon"), "o ícone do chip antigo fica por baixo do nome"
+    assert pagina.buttons[segundo].find_withtag("icon")
