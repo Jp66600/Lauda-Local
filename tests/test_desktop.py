@@ -1737,9 +1737,9 @@ def test_clicar_na_aba_troca_o_texto(app, tmp_path: Path):
 def test_a_aba_diz_o_nome_do_arquivo_e_onde_ele_esta(app, tmp_path: Path):
     caminho = _trabalho(app, tmp_path, "entrevista_do_diretor.mp4", "texto")
 
-    legenda = app.page_transcript.label.cget("text")
-    assert "entrevista_do_diretor.mp4" in legenda
-    assert str(caminho) in legenda, "o caminho completo evita ter de caçar na pasta"
+    pagina = app.page_transcript
+    assert pagina.name_label.cget("text") == "entrevista_do_diretor.mp4"
+    assert pagina.path_label.cget("text") == str(caminho), "o caminho completo evita caçar na pasta"
 
 
 def test_nenhuma_transcricao_fica_escondida(app, tmp_path: Path):
@@ -2111,8 +2111,10 @@ def test_o_nome_do_trabalho_vem_do_historico(app, tmp_path: Path):
     app.page_report.rebuild()
 
     assert any("13-48-07.mp4" in b._text for b in app.page_report.buttons.values())
-    legenda = app.page_report.label.cget("text")
-    assert "1:00:00" in legenda and "large-v3" in legenda
+    pilulas = [p._text for p in app.page_report.header_pills]
+    assert pilulas == ["1:00:00", "large-v3"]
+    assert app.page_report.tile_values()[0] == ("Duração", "1:00:00")
+    assert app.page_report.tile_values()[1] == ("Qualidade", "Máxima")
 
 
 def test_o_registro_tem_pagina_e_botoes_proprios(app):
@@ -3125,3 +3127,108 @@ def test_cartao_do_aviso_cabe_o_texto_inteiro(app):
         assert int(d.card.cget("height")) == corpo.winfo_reqheight() + 2 * pad, "sem sobra embaixo"
     finally:
         d.destroy()
+
+
+# ----------------------------------- Relatório / Transcrição / Legendas 0.20 --
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_trabalhos_viram_chips_com_borda(app, tmp_path: Path, tema):
+    from lauda.widgets import mix
+
+    _trabalho(app, tmp_path, "primeiro.mp4", "um")
+    _trabalho(app, tmp_path, "segundo.mp4", "dois")
+    app.set_theme(tema)
+    t = app.theme
+    pagina = app.page_transcript
+    pagina.rebuild()
+    ligado = next(b for b in pagina.buttons.values() if b._selected)
+    desligado = next(b for b in pagina.buttons.values() if not b._selected)
+    assert (desligado._fill, desligado._outline) == (t.surface, t.line)
+    assert ligado._fill == mix(t.paper, t.accent, 0.14 if t.dark else 0.12)
+    assert ligado._outline == t.accent
+
+
+def test_busca_filtra_os_trabalhos(app, tmp_path: Path):
+    for nome in ("reuniao.mp4", "entrevista.mp4", "aula.mp4"):
+        _trabalho(app, tmp_path, nome, nome)
+    pagina = app.page_transcript
+    pagina.search_var.set("ENTRE")
+    assert [b._text for b in pagina.buttons.values()] == ["entrevista.mp4"]
+    assert pagina.current.endswith("entrevista.transcript.txt"), "mostra o que sobrou"
+    pagina.search_var.set("")
+    assert len(pagina.buttons) == 3
+
+
+def test_cabecalho_do_arquivo_tem_nome_pasta_e_pilulas(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "reuniao.mp4", "texto")
+    pagina = app.page_transcript
+    assert str(pagina.name_label.cget("font")) == str(app.font_file)
+    assert str(pagina.path_label.cget("font")) == str(app.font_mono_small)
+    textos = [p._text for p in pagina.header_pills]
+    trabalho = pagina.entries()[0].job
+    assert textos == [textos[0], trabalho.model], "duração e o nome técnico do modelo"
+    assert textos[0][0].isdigit()
+
+
+def test_rodape_com_botoes_em_pilula_e_icone(app):
+    for pagina, terceiro in ((app.page_transcript, "Abrir o laudo"),
+                             (app.page_report, "Abrir este laudo")):
+        assert pagina.button_folder.cget("text") == "Abrir a pasta"
+        assert pagina.button_copy.cget("text") == "Copiar o texto"
+        assert pagina.button_third.cget("text") == terceiro
+        assert [b._icon for b in (pagina.button_folder, pagina.button_copy, pagina.button_third)] \
+            == ["folder", "copy", "doc"]
+        assert pagina.button_folder._radius >= 999
+        assert pagina.button_refresh._icon == "refresh" and pagina.button_refresh._radius >= 999
+
+
+def test_transcricao_em_fonte_de_leitura(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "reuniao.mp4", "linha um\nlinha dois\n\noutro paragrafo\n")
+    texto = app.page_transcript.text
+    assert str(texto.cget("font")) == str(app.font_read)
+    assert texto.cget("wrap") == "word"
+    mostrado = texto.get("1.0", "end-1c")
+    assert "linha um linha dois" in mostrado, "as quebras do arquivo não picotam o parágrafo"
+    app.page_transcript.copy()
+    assert app.root.clipboard_get() == "linha um\nlinha dois\n\noutro paragrafo\n", \
+        "copiar leva o arquivo como está"
+
+
+def test_legenda_destaca_numero_e_tempo(app):
+    pagina = app.page_subtitles
+    srt = "1\n00:00:01,000 --> 00:00:02,500\nOlá a todos.\n\n2\n00:00:03,000 --> 00:00:04,000\nTudo bem?\n"
+    pagina._render(srt, ".srt")
+    texto = pagina.text
+    inicio, fim = texto.tag_ranges("tempo")[:2]
+    assert texto.get(inicio, fim).startswith("00:00:01,000")
+    assert texto.tag_ranges("numero")
+    assert str(texto.tag_cget("tempo", "font")) == str(app.font_mono_small)
+
+
+def test_relatorio_mostra_quatro_numeros(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "reuniao.mp4", "texto")
+    pagina = app.page_report
+    pagina.refresh()
+    rotulos = [r for r, _v in pagina.tile_values()]
+    assert rotulos == ["Duração", "Qualidade", "Velocidade", "Confiança"]
+    for _rotulo, valor in pagina.tile_values():
+        assert valor and (valor[0].isupper() or valor[0].isdigit() or valor == "-")
+
+
+def test_titulos_do_relatorio_ganham_destaque(app):
+    pagina = app.page_report
+    pagina._render("LAUDA\n==========\n\n1. IDENTIDADE DO ARQUIVO\n----------\nNome : x\n", ".report.txt")
+    faixas = pagina.text.tag_ranges("secao")
+    trechos = [pagina.text.get(faixas[i], faixas[i + 1]) for i in range(0, len(faixas), 2)]
+    assert "1. IDENTIDADE DO ARQUIVO" in trechos
+    assert "Nome : x" not in trechos
+    assert pagina.text.tag_ranges("regua")
+
+
+def test_busca_mostra_dica_quando_vazia(app):
+    pagina = app.page_transcript
+    assert pagina.search_hint.cget("text") == "Procurar trabalho..."
+    assert pagina.search_hint.winfo_manager(), "vazia: a dica aparece"
+    pagina.search_var.set("x")
+    assert not pagina.search_hint.winfo_manager(), "com texto: some"
+    pagina.search_var.set("")
+    assert pagina.search_hint.winfo_manager()

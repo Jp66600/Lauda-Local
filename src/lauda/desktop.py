@@ -316,7 +316,7 @@ PAGE_REPORT = PageSpec(
     icon="doc",
     suffixes=(".report.txt",),
     empty="O laudo aparece aqui depois de processar.\n\n"
-          "Cada arquivo processado vira uma aba acima, com o nome dele.",
+          "Cada arquivo processado aparece na lista acima, com o nome dele.",
     third_button="Abrir este laudo",
     third_opens="self",
 )
@@ -326,7 +326,7 @@ PAGE_TRANSCRIPT = PageSpec(
     icon="transcript",
     suffixes=(".transcript.txt",),
     empty="O texto corrido aparece aqui depois de processar.\n\n"
-          "Cada arquivo transcrito vira uma aba acima, com o nome dele.",
+          "Cada arquivo transcrito aparece na lista acima, com o nome dele.",
 )
 PAGE_SUBTITLES = PageSpec(
     key="subtitles",
@@ -336,7 +336,7 @@ PAGE_SUBTITLES = PageSpec(
     empty="Nenhuma legenda nesta pasta ainda.\n\n"
           "A legenda sai junto com o laudo em todo trabalho novo. Para os que "
           "já foram feitos, o botão \"Gerar as que faltam\" cria a legenda a "
-          "partir do .data.json do trabalho — os mesmos trechos que o laudo "
+          "partir do .data.json do trabalho: os mesmos trechos que o laudo "
           "imprime no [BLOCO B], sem transcrever nada de novo.",
     label_suffix=True,
     backfill=True,
@@ -486,6 +486,8 @@ class LaudaApp:
         mono_family = _resolve_family(instaladas, PREFERRED_MONO_FAMILIES, "Courier")
         self.font_mono = tkfont.Font(family=mono_family, size=10)
         self.font_mono_small = tkfont.Font(family=mono_family, size=9)
+        #: Texto corrido (Transcrição, Legendas): fonte de leitura, não de máquina.
+        self.font_read = tkfont.Font(family=family, size=11)
 
     # ----------------------------------------------------------------- tema --
     def _apply_theme(self) -> None:
@@ -659,6 +661,8 @@ class LaudaApp:
                 foreground=theme.primary_text if primario else theme.button_text,
                 disabled_fg=theme.ink_soft,
                 parent_bg=theme.canvas if button in self._canvas_buttons else theme.paper,
+                # Secundário com contorno fino, como o "Alterar" da pasta (0.20).
+                border=None if primario else theme.line,
             )
 
         for abas in (getattr(self, "notebook", None), getattr(self, "perf_tabs", None)):
@@ -689,6 +693,8 @@ class LaudaApp:
 
         for field in self._fields:
             field.apply_theme(fill=theme.field, outline=theme.line, parent_bg=theme.paper)
+        for pagina in getattr(self, "file_pages", ()):
+            pagina.apply_theme()
 
         for panel in self._panels:
             panel.configure(background=theme.paper)
@@ -1582,7 +1588,9 @@ class LaudaApp:
             heading="Nenhum laudo encontrado",
         )
 
-    def _text_area(self, parent: tk.Misc) -> tuple[tk.Frame, tk.Text]:
+    def _text_area(
+        self, parent: tk.Misc, *, font: Any = None, wrap: str = "none"
+    ) -> tuple[tk.Frame, tk.Text]:
         frame = tk.Frame(parent, background=self.theme.paper, highlightthickness=0)
         frame.pack(fill="both", expand=True)
         self._panels.append(frame)
@@ -1591,8 +1599,8 @@ class LaudaApp:
 
         text = tk.Text(
             frame,
-            wrap="none",
-            font=self.font_mono,
+            wrap=wrap,
+            font=font or self.font_mono,
             background=self.theme.preview_bg,
             foreground=self.theme.preview_fg,
             relief="flat",

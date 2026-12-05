@@ -542,6 +542,10 @@ class TabButton(RoundedSurface):
         self._fill_off = "#FFFFFF"
         self._fg_on = "#1F7A73"
         self._fg_off = "#4A5163"
+        # Borda opcional (chips de trabalho); None = pílula sem contorno.
+        self._border_on: str | None = None
+        self._border_off: str | None = None
+        self._border_hover: str | None = None
         super().__init__(master, radius=999, fill=self._fill_off, **kwargs)
         self._measure()
         self.bind("<Enter>", self._enter, add="+")
@@ -574,6 +578,12 @@ class TabButton(RoundedSurface):
             self._fill = mix(self._fill_off, self._fill_on, 0.45)
         else:
             self._fill = self._fill_off
+        if self._selected:
+            self._outline = self._border_on
+        elif self._hovering and self._border_hover:
+            self._outline = self._border_hover
+        else:
+            self._outline = self._border_off
         # Raio igual à metade da altura: pílula perfeita em qualquer tamanho.
         self._radius = max(1, self.winfo_height() // 2)
         super().redraw()
@@ -592,8 +602,11 @@ class TabButton(RoundedSurface):
         self.redraw()
 
     def apply_theme(
-        self, *, fill_on: str, fill_off: str, fg_on: str, fg_off: str, parent_bg: str
+        self, *, fill_on: str, fill_off: str, fg_on: str, fg_off: str, parent_bg: str,
+        border_on: str | None = None, border_off: str | None = None,
+        border_hover: str | None = None,
     ) -> None:
+        self._border_on, self._border_off, self._border_hover = border_on, border_off, border_hover
         self._fill_on, self._fill_off = fill_on, fill_off
         self._fg_on, self._fg_off = fg_on, fg_off
         self._parent_bg = parent_bg
