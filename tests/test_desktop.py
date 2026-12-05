@@ -1515,9 +1515,10 @@ def _maquina(app, *, cuda: bool, vram=4.0, ram=16.0, nucleos=16, placas=None):
 
 
 def test_desempenho_tem_tres_abas(app):
-    assert [botao._text for botao, _ in app.perf_tabs._tabs] == [
-        "Resumo", "Limites", "Diagnóstico"
-    ]
+    assert app.perf_segments.labels == ["Resumo", "Limites", "Diagnóstico"]
+    assert [p.winfo_manager() for p in app.perf_pages] == ["pack", "", ""]
+    app.perf_segments.select(2)
+    assert [p.winfo_manager() for p in app.perf_pages] == ["", "", "pack"]
 
 
 def test_o_preset_muda_os_quatro_controles(app):
@@ -1534,7 +1535,7 @@ def test_o_preset_muda_os_quatro_controles(app):
 def test_o_preset_em_vigor_fica_aceso(app):
     app.apply_preset("equilibrado")
 
-    acesos = [k for k, b in app.preset_buttons.items() if b in app._primary_buttons]
+    acesos = [k for k, c in app.preset_buttons.items() if c.selected]
     assert acesos == ["equilibrado"]
 
 
@@ -1542,7 +1543,7 @@ def test_mexer_no_slider_apaga_os_presets(app):
     app.apply_preset("equilibrado")
     app._on_slider("cpu_percent", "35")
 
-    assert not [k for k, b in app.preset_buttons.items() if b in app._primary_buttons]
+    assert not [k for k, c in app.preset_buttons.items() if c.selected]
     assert "Ajuste manual" in app.preset_blurb.cget("text")
 
 
@@ -1642,8 +1643,9 @@ def test_o_modo_escuro_repinta_os_presets(app):
     app.set_theme("escuro")
 
     aceso = app.preset_buttons["leve"]
-    assert aceso in app._primary_buttons
-    assert aceso._fill == app.theme.primary
+    assert aceso.selected
+    assert aceso._outline == app.theme.accent
+    assert app.preset_buttons["rapido"]._outline == app.theme.line
 
 
 # --------------------------------------------- tamanho das legendas (034) --
@@ -3382,3 +3384,45 @@ def test_subcartao_do_ollama_nao_sobra_espaco(app):
     cartao = app.ollama_settings_card
     cartao.fit_now()
     assert int(cartao.cget("height")) == cartao.body.winfo_reqheight() + 2 * cartao._padding
+
+
+# ------------------------------------------------------- Desempenho 0.20 --
+def test_jeitos_de_trabalhar_viram_cartoes_de_opcao(app):
+    cartoes = app.preset_buttons
+    assert [c.title for c in cartoes.values()] == ["Leve", "Equilibrado", "Rápido", "Máximo"]
+    for cartao in cartoes.values():
+        assert cartao.tagline[0].isupper() and not set(cartao.tagline) & set("–—…")
+    cartoes["rapido"].invoke()
+    assert cartoes["rapido"].selected
+
+
+def test_resumo_do_desempenho_em_tres_blocos_com_barra(app):
+    _maquina(app, cuda=True, nucleos=16)
+    app.apply_preset("rapido")
+    blocos = app.perf_tile_values()
+    assert [b[0] for b in blocos] == ["Processador", "Memória deste trabalho", "Placa de vídeo"]
+    assert blocos[0][1] == f"{app.limits.cpu_threads(16)} de 16"
+    assert blocos[2][1] == "RTX 3050"
+    assert all(0.0 <= b[2] <= 1.0 for b in blocos)
+    assert blocos[0][2] > 0
+
+
+def test_sem_placa_o_bloco_diz_isso(app):
+    _maquina(app, cuda=False)
+    assert app.perf_tile_values()[2][1] == "Sem placa"
+    assert app.perf_tile_values()[2][2] == 0.0
+
+
+def test_janela_da_maquina_no_padrao_dos_avisos(app):
+    from lauda.widgets import IconBadge
+
+    app.machine = _check("ruim")
+    janela = app.show_machine_dialog()
+    assert isinstance(janela.badge, IconBadge)
+    assert janela.badge_color == app.theme.danger
+    assert [p._text for p in janela.level_pills] == ["Apertada", "Ruim", "Boa"]
+    assert "3 itens conferidos agora." in janela.subtitle.cget("text")
+    botao = _botao_por_texto(janela, "Entendi")
+    assert botao._radius >= 999
+    janela.destroy()
+    app._machine_dialog = None

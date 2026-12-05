@@ -2008,6 +2008,73 @@ class OptionCard(RoundedSurface):
         self.body.configure(background=fill)
 
 
+class PresetCard(OptionCard):
+    """Cartão de opção clicável: título + uma linha. O escolhido ganha borda."""
+
+    def __init__(
+        self, master: tk.Misc, *, title: str, tagline: str, command: Callable[[], None],
+        title_font: Any = None, font: Any = None, **kwargs: Any,
+    ) -> None:
+        super().__init__(master, padding=(12, 10), **kwargs)
+        self.title, self.tagline = title, tagline
+        self._command = command
+        self._selected = False
+        self._hovering = False
+        self._colors: dict[str, str] = {}
+        self.title_label = tk.Label(self.body, text=title, font=title_font, anchor="w")
+        self.title_label.pack(fill="x")
+        self.tagline_label = tk.Label(self.body, text=tagline, font=font, anchor="w",
+                                      justify="left", wraplength=150)
+        self.tagline_label.pack(fill="x", pady=(2, 0))
+        for widget in (self, self.body, self.title_label, self.tagline_label):
+            widget.bind("<Button-1>", lambda _e: self.invoke(), add="+")
+            widget.bind("<Enter>", lambda _e: self._hover(True), add="+")
+            widget.bind("<Leave>", lambda _e: self._hover(False), add="+")
+        self.body.bind("<Configure>", self._wrap, add="+")
+
+    @property
+    def selected(self) -> bool:
+        return self._selected
+
+    def invoke(self) -> None:
+        self._command()
+
+    def set_selected(self, selected: bool) -> None:
+        self._selected = selected
+        self._paint()
+
+    def _wrap(self, event: tk.Event) -> None:
+        self.tagline_label.configure(wraplength=max(60, event.width - 4))
+
+    def _hover(self, valor: bool) -> None:
+        self._hovering = valor
+        self.configure(cursor="hand2" if valor else "")
+        self._paint()
+
+    def _paint(self) -> None:
+        c = self._colors
+        if not c:
+            return
+        fundo = c["fill_on"] if self._selected else c["fill_off"]
+        borda = (c["border_on"] if self._selected
+                 else c["border_hover"] if self._hovering else c["border_off"])
+        OptionCard.apply_theme(self, fill=fundo, outline=borda, parent_bg=c["parent_bg"])
+        self.title_label.configure(background=fundo,
+                                   foreground=c["title_on"] if self._selected else c["title"])
+        self.tagline_label.configure(background=fundo, foreground=c["tagline"])
+
+    def apply_theme(  # type: ignore[override]
+        self, *, fill_on: str, fill_off: str, border_on: str, border_off: str,
+        border_hover: str, title: str, title_on: str, tagline: str, parent_bg: str,
+    ) -> None:
+        self._colors = {
+            "fill_on": fill_on, "fill_off": fill_off, "border_on": border_on,
+            "border_off": border_off, "border_hover": border_hover, "title": title,
+            "title_on": title_on, "tagline": tagline, "parent_bg": parent_bg,
+        }
+        self._paint()
+
+
 class TextPill(RoundedSurface):
     """Selo de texto em pílula, só para leitura (ex.: "Modelo: qwen3:14b")."""
 
