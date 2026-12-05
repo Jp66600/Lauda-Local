@@ -3142,6 +3142,88 @@ def test_cartao_do_aviso_cabe_o_texto_inteiro(app):
         d.destroy()
 
 
+def test_erro_do_aviso_oferece_copiar_detalhes_e_fechar(app):
+    caminho = "/home/voce/Documentos/Lauda-Transcrições/reuniao"
+    d = _dialogo(app, kind="error", heading="Não consegui abrir a pasta",
+                 message="A pasta pode ter sido movida ou apagada.", detail=caminho)
+    try:
+        assert d.ok_button.cget("text") == "Fechar", "erro fecha com 'Fechar', como no protótipo"
+        assert d.copy_button is not None and d.copy_button.cget("text") == "Copiar detalhes"
+        assert d.copy_button._radius >= 999
+        d.copy_button._command()
+        copiado = app.root.clipboard_get()
+        assert "Não consegui abrir a pasta" in copiado and caminho in copiado
+        assert d.winfo_exists(), "copiar não fecha o aviso"
+        assert d.result is None
+    finally:
+        d.destroy()
+    d = _dialogo(app, kind="warning", heading="Falta escolher o arquivo", message="x")
+    try:
+        assert d.copy_button is None, "só erro tem o que copiar"
+    finally:
+        d.destroy()
+
+
+def test_cartao_do_aviso_tem_a_largura_do_prototipo(app):
+    from lauda import dialogs
+
+    d = _dialogo(app, message="O processamento ainda está rodando. " * 4)
+    try:
+        d.update_idletasks()
+        assert int(d.card.cget("width")) <= 440, "cartão de no máximo 440 px, como o protótipo"
+        assert d.message_label.cget("wraplength") == dialogs.WIDTH
+    finally:
+        d.destroy()
+    d = _dialogo(app, kind="warning", message="Curto.")
+    try:
+        d.update_idletasks()
+        assert int(d.card.cget("width")) == 440, "aviso curto tem a mesma largura (max-width)"
+    finally:
+        d.destroy()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_aviso_flutua_sobre_o_app_escurecido(app, tema):
+    from lauda import dialogs
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    d = _dialogo(app)
+    try:
+        palco = mix(app.theme.canvas, "#000000", 0.45 if app.theme.dark else 0.2)
+        assert d.stage.cget("background") == palco, "em volta do cartão: o app escurecido"
+        assert d.card._parent_bg == palco
+        assert d.stage.find_withtag("shadow"), "cartão com sombra"
+        assert dialogs.stage_color(app.theme) == palco
+    finally:
+        d.destroy()
+
+
+def test_aviso_escurece_o_app_e_desfaz_ao_fechar(app, monkeypatch):
+    from PIL import Image
+
+    from lauda import dialogs
+
+    monkeypatch.setattr(dialogs, "_grab_window", lambda w: Image.new("RGB", (60, 40), "#FFFFFF"))
+    d = _dialogo(app, ok="Sim", cancel="Não")
+    assert d._dim_app() is True
+    veu = d._veil
+    assert veu is not None and veu.winfo_exists()
+    d._press(False)
+    assert not veu.winfo_exists(), "ao fechar, o app volta ao normal"
+
+
+def test_sem_captura_da_tela_o_aviso_abre_sem_escurecer(app, monkeypatch):
+    from lauda import dialogs
+
+    monkeypatch.setattr(dialogs, "_grab_window", lambda w: None)
+    d = _dialogo(app)
+    try:
+        assert d._dim_app() is False
+        assert d._veil is None
+    finally:
+        d._press(True)
+
 # ----------------------------------- Relatório / Transcrição / Legendas 0.20 --
 @pytest.mark.parametrize("tema", ["claro", "escuro"])
 def test_trabalhos_viram_chips_com_borda(app, tmp_path: Path, tema):
