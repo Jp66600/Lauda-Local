@@ -270,11 +270,20 @@ def _bind_dynamic_wrap(
 #: Uma linha curta por jeito de trabalhar (o texto longo fica embaixo).
 PRESET_TAGLINES = {
     "leve": "Deixa o PC livre para outras coisas.",
-    "equilibrado": "Rápido sem travar o resto.",
+    "equilibrado": "Metade da máquina.",
     "rapido": "A máquina inteira. Fica pesado.",
     "maximo": "Sem folga nenhuma.",
 }
 PERF_TILE_LABELS = ("Processador", "Memória deste trabalho", "Placa de vídeo")
+
+
+def _gap_igual(coluna: int, total: int, gap: int = 12) -> tuple[int, int]:
+    """padx que deixa `gap` entre colunas `uniform` sem engordar a primeira.
+
+    No grid, o padx conta na largura da coluna: dando a cada uma a mesma soma
+    de folga, as colunas saem iguais e o vão entre elas fica `gap`.
+    """
+    return (round(gap * coluna / total), round(gap * (total - 1 - coluna) / total))
 #: Nível de cada item da janela "seu computador", com inicial maiúscula.
 MACHINE_LEVELS = {"boa": "Boa", "ok": "OK", "apertada": "Apertada", "ruim": "Ruim"}
 
@@ -1919,17 +1928,21 @@ class LaudaApp:
         com quatro opções de nome comum. Os sliders continuam existindo, na aba
         do lado, para quem quiser afinar.
         """
-        card = RoundedCard(self.content, padding=18, radius=16)
+        card = RoundedCard(self.content, padding=16, radius=16)
         self._cards.append(card)
         self.tab_limits = card
 
+        # Medidas do protótipo 0.20 (t5), em pixels: rótulo 12 px negrito,
+        # opções do tamanho do texto, texto de apoio 12,5 px, número 18 px.
+        familia = self.font_body.cget("family")
+        self.font_perf_seg = tkfont.Font(family=familia, size=-12, weight="bold")
+        self.font_perf_number = tkfont.Font(family=familia, size=-18, weight="bold")
         self.perf_var = tk.StringVar(value="Resumo")
         self.perf_segments = SegmentedPill(
             card.body, options=["Resumo", "Limites", "Diagnóstico"],
             values=["Resumo", "Limites", "Diagnóstico"], variable=self.perf_var,
-            font=self.font_bold, height=34, parent_bg=self.theme.paper,
+            font=self.font_perf_seg, height=36, parent_bg=self.theme.paper, item_padx=14,
         )
-        self.perf_segments.configure(width=340)
         self.perf_segments.pack(anchor="w", pady=(0, 16))
         self._segmented.append(self.perf_segments)
 
@@ -1963,17 +1976,11 @@ class LaudaApp:
         """A aba que responde "isso vai travar meu computador?"."""
         page.columnconfigure(0, weight=1)
         ttk.Label(
-            page, text="Como o Lauda Local vai usar este computador", style="Section.TLabel"
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            page,
-            text="Escolha um jeito de trabalhar. Cada controle continua ajustável na "
-            "aba Limites.",
-            style="Hint.TLabel", justify="left",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 12))
+            page, text="Como o Lauda vai usar este computador", style="Section.TLabel"
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
 
         fileira = tk.Frame(page, background=self.theme.paper)
-        fileira.grid(row=2, column=0, sticky="ew")
+        fileira.grid(row=1, column=0, sticky="ew")
         self._panels.append(fileira)
         self.preset_buttons: dict[str, PresetCard] = {}
         for coluna, preset in enumerate(PRESETS):
@@ -1981,42 +1988,47 @@ class LaudaApp:
             cartao = PresetCard(
                 fileira, title=preset.label, tagline=PRESET_TAGLINES.get(preset.key, ""),
                 command=self._preset_command(preset.key), title_font=self.font_step,
-                font=self.font_small,
+                font=self.font_small, tagline_gap=6,
             )
-            cartao.grid(row=0, column=coluna, sticky="nsew", padx=(0 if coluna == 0 else 8, 0))
+            cartao.grid(row=0, column=coluna, sticky="nsew", padx=_gap_igual(coluna, len(PRESETS)))
             self.preset_buttons[preset.key] = cartao
 
+        # Com um jeito aceso, o próprio cartão já explica; a frase só aparece
+        # no ajuste manual (nenhum cartão aceso), para dizer por quê.
         self.preset_blurb = ttk.Label(
             page, text="", style="Hint.TLabel", wraplength=560, justify="left"
         )
-        self.preset_blurb.grid(row=3, column=0, sticky="w", pady=(12, 0))
+        self.preset_blurb.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self.preset_blurb.grid_remove()
 
-        row = self._divider(page, 4)
+        row = 3
         ttk.Label(page, text="O que isso quer dizer agora", style="Section.TLabel").grid(
-            row=row, column=0, sticky="w"
+            row=row, column=0, sticky="w", pady=(16, 8)
         )
         row += 1
         blocos = tk.Frame(page, background=self.theme.paper)
-        blocos.grid(row=row, column=0, sticky="ew", pady=(6, 4))
+        blocos.grid(row=row, column=0, sticky="ew")
         self._panels.append(blocos)
-        self.perf_tiles: list[tuple[RoundedCard, tk.Label, tk.Label, RoundedProgress]] = []
+        self.perf_tiles: list[tuple[OptionCard, tk.Label, tk.Label, RoundedProgress]] = []
         for coluna, rotulo in enumerate(PERF_TILE_LABELS):
             blocos.columnconfigure(coluna, weight=1, uniform="perf")
-            bloco = RoundedCard(blocos, padding=10, radius=12)
-            bloco.configure(height=78)
-            bloco.grid(row=0, column=coluna, sticky="ew", padx=(0 if coluna == 0 else 8, 0))
-            titulo = tk.Label(bloco.body, text=rotulo, font=self.font_small, anchor="w")
+            bloco = OptionCard(blocos, padding=(12, 10), radius=12)
+            bloco.grid(row=0, column=coluna, sticky="ew",
+                       padx=_gap_igual(coluna, len(PERF_TILE_LABELS)))
+            titulo = tk.Label(bloco.body, text=rotulo, font=self.font_small, anchor="w",
+                              bd=0, padx=0, pady=0)
             titulo.pack(fill="x")
-            valor = tk.Label(bloco.body, text="-", font=self.font_title_small, anchor="w")
-            valor.pack(fill="x")
-            barra = RoundedProgress(bloco.body, height=6, maximum=100)
+            valor = tk.Label(bloco.body, text="-", font=self.font_perf_number, anchor="w",
+                             bd=0, padx=0, pady=0)
+            valor.pack(fill="x", pady=(2, 0))
+            barra = RoundedProgress(bloco.body, height=8, maximum=100)
             barra.pack(fill="x", pady=(6, 0))
             self.perf_tiles.append((bloco, titulo, valor, barra))
         row += 1
         self.perf_plan = ttk.Label(
             page, text="", style="Hint.TLabel", wraplength=560, justify="left"
         )
-        self.perf_plan.grid(row=row, column=0, sticky="w", pady=(4, 0))
+        self.perf_plan.grid(row=row, column=0, sticky="w", pady=(12, 0))
         row += 1
         self.perf_need = ttk.Label(
             page, text="", style="Hint.TLabel", wraplength=560, justify="left"
@@ -2252,6 +2264,10 @@ class LaudaApp:
             "Ajuste manual: os controles da aba Limites não batem com nenhuma das "
             "quatro opções acima."
         )
+        if preset is None:
+            self.preset_blurb.grid()
+        else:
+            self.preset_blurb.grid_remove()
 
         for (_b, _t, valor, barra), (_r, texto, fracao) in zip(
             self.perf_tiles, self.perf_tile_values(), strict=True
@@ -2274,7 +2290,7 @@ class LaudaApp:
         t = self.theme
         for chave, cartao in self.preset_buttons.items():
             cartao.apply_theme(
-                fill_on=mix(t.paper, t.accent, 0.14 if t.dark else 0.10), fill_off=t.surface,
+                fill_on=mix(t.paper, t.accent, 0.14 if t.dark else 0.11), fill_off=t.surface,
                 border_on=t.accent, border_off=t.line,
                 border_hover=mix(t.line, t.accent, 0.5), title=t.ink, title_on=t.accent,
                 tagline=t.ink_soft, parent_bg=t.paper,
@@ -2284,7 +2300,7 @@ class LaudaApp:
             bloco.apply_theme(fill=t.surface, outline=t.line, parent_bg=t.paper)
             titulo.configure(background=t.surface, foreground=t.ink_soft)
             valor.configure(background=t.surface, foreground=t.ink)
-            barra.apply_theme(track=t.field, bar=t.accent, parent_bg=t.surface)
+            barra.apply_theme(track=t.line, bar=t.accent, parent_bg=t.surface)
 
     def perf_tile_values(self) -> list[tuple[str, str, float]]:
         """(rótulo, valor, fração da barra) dos 3 blocos do Resumo."""
@@ -3130,61 +3146,76 @@ class LaudaApp:
             "apertada": theme.accent_warm, "ruim": theme.danger,
         }
         cor = cores.get(check.level, theme.ink_soft)
+        # Medidas do protótipo 0.20 (t5): título 14 px, texto 12,5 px, pílula 22 px
+        # com texto 11,5 px, botões de 32 px.
+        familia = self.font_body.cget("family")
+        fonte_pilula = tkfont.Font(family=familia, size=-11)
+        fonte_botao = tkfont.Font(family=familia, size=-13, weight="bold")
+        fonte_titulo = tkfont.Font(family=familia, size=-14, weight="bold")
+        janela.fonts = (fonte_pilula, fonte_botao, fonte_titulo)  # o Tk não guarda a referência
+        veu = 0.14 if theme.dark else {"apertada": 0.12, "ruim": 0.10}.get(check.level, 0.11)
         topo = tk.Frame(corpo, background=theme.paper)
         topo.grid(row=0, column=0, sticky="ew")
         janela.badge = IconBadge(topo, icon="chart", color=cor, paper=theme.paper,
-                                 line=theme.line, parent_bg=theme.paper)
+                                 line=theme.line, parent_bg=theme.paper, veil=veu)
         janela.badge_color = cor
-        janela.badge.pack(side="left", anchor="n", padx=(0, 14))
+        janela.badge.pack(side="left", anchor="n", padx=(0, 12))
         textos = tk.Frame(topo, background=theme.paper)
         textos.pack(side="left", fill="x", expand=True)
         tk.Label(
-            textos, text=check.headline, font=self.font_step, wraplength=420,
+            textos, text=check.headline, font=fonte_titulo, wraplength=420,
             background=theme.paper, foreground=theme.ink, anchor="w", justify="left",
+            bd=0, padx=0, pady=0,
         ).pack(fill="x")
         n = len(check.findings)
         janela.subtitle = tk.Label(
             textos, text=f"{n} {'item conferido' if n == 1 else 'itens conferidos'} agora.",
-            font=self.font_body, background=theme.paper, foreground=theme.ink_soft,
-            anchor="w",
+            font=self.font_small, background=theme.paper, foreground=theme.ink_soft,
+            anchor="w", bd=0, padx=0, pady=0,
         )
-        janela.subtitle.pack(fill="x", pady=(4, 0))
+        janela.subtitle.pack(fill="x", pady=(2, 0))
 
         # Cada item numa linha, com o nível em pílula.
         janela.level_pills = []
         linha = 1
         for achado in check.findings:
-            caixa = RoundedCard(corpo, padding=10, radius=10, fit=True, fill=theme.surface,
-                                outline=theme.line, parent_bg=theme.paper)
-            caixa.grid(row=linha, column=0, sticky="ew", pady=(8 if linha > 1 else 14, 0))
+            caixa = OptionCard(corpo, padding=(12, 9), radius=11, fill=theme.surface,
+                               outline=theme.line, parent_bg=theme.paper)
+            caixa.grid(row=linha, column=0, sticky="ew", pady=(8 if linha > 1 else 12, 0))
             linha += 1
             dentro = caixa.body
             dentro.configure(background=theme.surface)
             dentro.columnconfigure(0, weight=1)
             nome = tk.Frame(dentro, background=theme.surface)
             nome.grid(row=0, column=0, sticky="w")
-            tk.Label(nome, text=achado.item, font=self.font_body, background=theme.surface,
-                     foreground=theme.ink).pack(side="left")
+            tk.Label(nome, text=achado.item, font=self.font_small, background=theme.surface,
+                     foreground=theme.ink, bd=0, padx=0, pady=0).pack(side="left")
             tk.Label(nome, text=achado.value, font=self.font_mono_small,
-                     background=theme.surface, foreground=theme.ink_soft).pack(
-                side="left", padx=(8, 0))
+                     background=theme.surface, foreground=theme.ink_soft, bd=0, padx=0,
+                     pady=0).pack(side="left", padx=(4, 0))
             if achado.note:
                 tk.Label(dentro, text=achado.note, font=self.font_small, wraplength=380,
                          background=theme.surface, foreground=theme.ink_soft, anchor="w",
-                         justify="left").grid(row=1, column=0, sticky="w", pady=(2, 0))
+                         justify="left", bd=0, padx=0, pady=0).grid(
+                    row=1, column=0, sticky="w")
             cor_item = cores.get(achado.level, theme.ink_soft)
+            veu_item = 0.14 if theme.dark else {"apertada": 0.12, "ruim": 0.10}.get(
+                achado.level, 0.11)
             pilula = TextPill(dentro, text=MACHINE_LEVELS.get(achado.level, achado.level),
-                              font=self.font_small, parent_bg=theme.surface)
-            pilula.apply_theme(fill=mix(theme.surface, cor_item, 0.14),
+                              font=fonte_pilula, parent_bg=theme.surface)
+            pilula.configure(height=22)
+            pilula.apply_theme(fill=mix(theme.paper, cor_item, veu_item),
                                outline=mix(theme.line, cor_item, 0.5), foreground=cor_item,
                                parent_bg=theme.surface)
-            pilula.grid(row=0, column=1, rowspan=2, sticky="e", padx=(10, 0))
+            pilula.grid(row=0, column=1, rowspan=2 if achado.note else 1, sticky="e",
+                        padx=(10, 0))
             janela.level_pills.append(pilula)
-            caixa.fit_now()
+            caixa.update_idletasks()
+            caixa._fit_height()
 
         for conselho in check.advice:
             tk.Label(
-                corpo, text=conselho, font=self.font_body, wraplength=470,
+                corpo, text=conselho, font=self.font_small, wraplength=470,
                 background=theme.paper, foreground=theme.ink_soft, anchor="w",
                 justify="left",
             ).grid(row=linha, column=0, sticky="w", pady=(12, 0))
@@ -3194,7 +3225,7 @@ class LaudaApp:
         if allow_quit:
             silenciar = ToggleSwitch(
                 corpo, text="Não avisar de novo neste computador",
-                variable=self.var_skip_warning, font=self.font_body,
+                variable=self.var_skip_warning, font=self.font_small,
                 background=theme.paper, on_color=theme.accent, off_color=theme.muted,
                 knob=theme.primary_text, foreground=theme.ink,
                 row_on=theme.surface, row_border=theme.line,
@@ -3203,7 +3234,7 @@ class LaudaApp:
             linha += 1
 
         botoes = tk.Frame(corpo, background=theme.paper)
-        botoes.grid(row=linha, column=0, sticky="e", pady=(18, 0))
+        botoes.grid(row=linha, column=0, sticky="e", pady=(16, 0))
 
         def fechar_dialogo(sair: bool) -> None:
             if allow_quit:
@@ -3217,7 +3248,7 @@ class LaudaApp:
         if allow_quit:
             sair_btn = RoundedButton(
                 botoes, text="Fechar o aplicativo", command=lambda: fechar_dialogo(True),
-                font=self.font_bold, fill=theme.button, hover=theme.button_active,
+                font=fonte_botao, padding=(14, 7), fill=theme.button, hover=theme.button_active,
                 foreground=theme.button_text, parent_bg=theme.paper, radius=999,
                 border=theme.line,
             )
@@ -3226,7 +3257,7 @@ class LaudaApp:
         seguir = RoundedButton(
             botoes,
             text="Continuar mesmo assim" if allow_quit else "Entendi",
-            command=lambda: fechar_dialogo(False), font=self.font_bold,
+            command=lambda: fechar_dialogo(False), font=fonte_botao, padding=(14, 7),
             fill=theme.primary, hover=theme.primary_active,
             foreground=theme.primary_text, parent_bg=theme.paper, radius=999,
         )
@@ -3237,7 +3268,7 @@ class LaudaApp:
         # O cartão é um Canvas, e Canvas não herda o tamanho do que está dentro:
         # sem medir o conteúdo, a janela abriria minúscula e cortaria o texto.
         janela.update_idletasks()
-        margem_cartao, margem_janela = 18, 12
+        margem_cartao, margem_janela = 18, 12  # o cartão tem padding 18
         largura = max(470, corpo.winfo_reqwidth()) + 2 * margem_cartao
         altura = corpo.winfo_reqheight() + 2 * margem_cartao
         cartao.configure(width=largura, height=altura)

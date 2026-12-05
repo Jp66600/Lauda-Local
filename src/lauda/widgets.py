@@ -1831,9 +1831,12 @@ class SegmentedPill(tk.Canvas):
     def __init__(
         self, master: tk.Misc, *, options: list[str], values: list[str],
         variable: tk.StringVar, font: Any = None, height: int = 36,
-        parent_bg: str = "#FFFFFF", **kwargs: Any,
+        parent_bg: str = "#FFFFFF", item_padx: int | None = None, **kwargs: Any,
     ) -> None:
         self._labels = list(options)
+        #: Com `item_padx`, cada opção tem a largura do rótulo + essa folga dos
+        #: dois lados (e o seletor, a soma delas); sem ele, opções iguais.
+        self._item_padx = item_padx
         self._values = list(values)
         self._variable = variable
         self._font = font
@@ -1860,6 +1863,17 @@ class SegmentedPill(tk.Canvas):
         self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
         self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
         variable.trace_add("write", lambda *_a: self.redraw())
+        if item_padx is not None and "width" not in kwargs:
+            self.configure(width=round(self.natural_width()))
+
+    def _label_widths(self) -> list[float]:
+        medir = (self._font.measure if self._font is not None
+                 else lambda texto: 7 * len(texto))
+        return [medir(texto) + 2 * (self._item_padx or 0) for texto in self._labels]
+
+    def natural_width(self) -> float:
+        """Largura para caber os rótulos (só faz sentido com `item_padx`)."""
+        return sum(self._label_widths()) + 2 * self.PAD + (len(self._labels) - 1) * self.GAP
 
     @property
     def labels(self) -> list[str]:
@@ -1892,6 +1906,12 @@ class SegmentedPill(tk.Canvas):
 
     def _segments(self) -> list[tuple[float, float, float, float]]:
         largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
+        if self._item_padx is not None:
+            segmentos, x = [], float(self.PAD)
+            for w in self._label_widths():
+                segmentos.append((x, self.PAD, x + w, altura - self.PAD))
+                x += w + self.GAP
+            return segmentos
         n = len(self._labels)
         w = (largura - 2 * self.PAD - (n - 1) * self.GAP) / n
         return [
@@ -2013,7 +2033,7 @@ class PresetCard(OptionCard):
 
     def __init__(
         self, master: tk.Misc, *, title: str, tagline: str, command: Callable[[], None],
-        title_font: Any = None, font: Any = None, **kwargs: Any,
+        title_font: Any = None, font: Any = None, tagline_gap: int = 2, **kwargs: Any,
     ) -> None:
         super().__init__(master, padding=(12, 10), **kwargs)
         self.title, self.tagline = title, tagline
@@ -2021,11 +2041,12 @@ class PresetCard(OptionCard):
         self._selected = False
         self._hovering = False
         self._colors: dict[str, str] = {}
-        self.title_label = tk.Label(self.body, text=title, font=title_font, anchor="w")
+        self.title_label = tk.Label(self.body, text=title, font=title_font, anchor="w",
+                                    bd=0, padx=0, pady=0)
         self.title_label.pack(fill="x")
         self.tagline_label = tk.Label(self.body, text=tagline, font=font, anchor="w",
-                                      justify="left", wraplength=150)
-        self.tagline_label.pack(fill="x", pady=(2, 0))
+                                      justify="left", wraplength=150, bd=0, padx=0, pady=0)
+        self.tagline_label.pack(fill="x", pady=(tagline_gap, 0))
         for widget in (self, self.body, self.title_label, self.tagline_label):
             widget.bind("<Button-1>", lambda _e: self.invoke(), add="+")
             widget.bind("<Enter>", lambda _e: self._hover(True), add="+")
