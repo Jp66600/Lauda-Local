@@ -2520,3 +2520,11 @@ def test_botao_desligado_tem_contorno(tk_root):
         assert botao._outline is None
     finally:
         janela.destroy()
+
+
+def test_botoes_de_acao_sao_pilulas(app):
+    # Processar e Pausar com pontas totalmente redondas (btn-*-pill.svg);
+    # os demais botões mantêm os cantos de raio 11.
+    for botao in (app.go_button, app.pause_button):
+        assert botao._radius * 2 >= botao.winfo_reqheight()
+    assert app.button_clear._radius < app.button_clear.winfo_reqheight() / 2

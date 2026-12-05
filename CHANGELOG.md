@@ -2,6 +2,14 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.21.0-beta] — 2026-12-05
+
+### Mudado
+
+- Botões de ação **"Processar" e "Pausar" em pílula** (pontas totalmente
+  redondas, como em `btn-primary-pill.svg` / `btn-secondary-pill.svg`). Os
+  demais botões mantêm os cantos de raio 11.
+
 ## [0.20.0-beta] — 2026-12-04
 
 ### Mudado

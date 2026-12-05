@@ -1182,7 +1182,9 @@ class LaudaApp:
 
         self.go_button = RoundedButton(
             bar, text="Processar", command=self.start, font=self.font_bold,
-            radius=13, padding=(22, 12), icon="play",
+            # Pílula (raio maior que a altura): os dois botões de ação se
+            # destacam dos demais, que mantêm cantos de raio 11.
+            radius=999, padding=(22, 12), icon="play",
         )
         self.go_button.grid(row=0, column=0, sticky="w")
         self._buttons.append(self.go_button)
@@ -1191,7 +1193,7 @@ class LaudaApp:
         # So aparece com trabalho em andamento: botao morto na tela e ruido.
         self.pause_button = RoundedButton(
             bar, text="Pausar", command=self.toggle_pause, font=self.font_body,
-            radius=13, padding=(16, 12), state="disabled",
+            radius=999, padding=(18, 12), state="disabled",
         )
         self.pause_button.grid(row=0, column=1, sticky="w", padx=(10, 0))
         self._buttons.append(self.pause_button)

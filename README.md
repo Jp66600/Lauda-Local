@@ -54,6 +54,9 @@ Todos gerados por script a partir do código, então não envelhecem sozinhos:
 
 A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 
+**0.21.0-beta**
+- Botões "Processar" e "Pausar" em formato de pílula, destacados dos demais.
+
 **0.20.0-beta**
 - Ícones novos (17), desenhados em SVG e exibidos suavizados na cor do tema:
   folha com linhas na Transcrição, claquete nas Legendas, gráfico com eixos,
