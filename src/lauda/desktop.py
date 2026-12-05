@@ -1102,7 +1102,10 @@ class LaudaApp:
         )
         self.options_scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
         self._scrollbars.append(self.options_scrollbar)
-        self.options_canvas.configure(yscrollcommand=self.options_scrollbar.set)
+        # Unidade de rolagem = 1 px (o padrão é 1/10 da altura: pulava demais).
+        self.options_canvas.configure(yscrollcommand=self.options_scrollbar.set,
+                                      yscrollincrement=1)
+        self._options_scroll_pending = 0
         body = self.options_body = tk.Frame(self.options_canvas, background=self.theme.paper)
         self._panels.append(body)
         janela = self.options_canvas.create_window(0, 0, window=body, anchor="nw")
@@ -1281,18 +1284,37 @@ class LaudaApp:
         delta = getattr(event, "delta", 0)
         return -3 if delta > 0 else 3 if delta < 0 else 0
 
+    #: Pixels por "unidade" da roda (cada clique manda 3): ~48 px por clique.
+    OPTIONS_SCROLL_STEP = 16
+
     def _scroll_options(self, unidades: int) -> None:
+        """Soma o pedido da roda e desce aos poucos (animado), sem pular."""
         topo, fundo = self.options_canvas.yview()
-        if unidades and not (topo <= 0.0 and fundo >= 1.0):  # só rola se não couber
-            self.options_canvas.yview_scroll(unidades, "units")
+        if not unidades or (topo <= 0.0 and fundo >= 1.0):  # só rola se não couber
+            return
+        parado = self._options_scroll_pending == 0
+        self._options_scroll_pending += unidades * self.OPTIONS_SCROLL_STEP
+        if parado:
+            self._animate_options_scroll()
+
+    def _animate_options_scroll(self) -> None:
+        """Um quadro da rolagem: anda ~30% do que falta (desacelera no fim)."""
+        falta = self._options_scroll_pending
+        if not falta:
+            return
+        passo = falta if abs(falta) <= 2 else int(falta * 0.3) or (1 if falta > 0 else -1)
+        self.options_canvas.yview_scroll(passo, "units")
+        self._options_scroll_pending -= passo
+        if self._options_scroll_pending:
+            self.root.after(15, self._animate_options_scroll)
 
     def _bind_options_wheel(self, ligar: bool) -> None:
         """A roda vale em qualquer controle do painel, só enquanto o mouse está nele."""
         for evento in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             if ligar:
                 self.root.bind_all(
-                    evento, lambda e: self._scroll_options(self._wheel_delta(e)), add="+"
-                )
+                    evento, lambda e: self._scroll_options(self._wheel_delta(e))
+                )  # substitui (não soma): entrar de novo não multiplica a rolagem
             else:
                 self.root.unbind_all(evento)
 

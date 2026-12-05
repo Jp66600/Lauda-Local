@@ -2844,12 +2844,28 @@ def test_painel_de_opcoes_rola_ate_a_pasta_de_saida(app, monkeypatch):
 
     pedidos = []
     monkeypatch.setattr(tela, "yview_scroll", lambda n, what: pedidos.append((n, what)))
-    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
-    app._scroll_options(3)
-    assert pedidos == [(3, "units")], "a roda do mouse desce o painel"
+    monkeypatch.setattr(app.root, "after", lambda _ms, _fn: None)  # passos chamados à mão
     monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 1.0))
     app._scroll_options(3)
-    assert pedidos == [(3, "units")], "se tudo cabe, não rola"
+    assert pedidos == [] and app._options_scroll_pending == 0, "se tudo cabe, não rola"
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
+    app._scroll_options(3)
+    while app._options_scroll_pending:
+        app._animate_options_scroll()
+    assert all(what == "units" for _n, what in pedidos)
+    assert int(float(tela.cget("yscrollincrement"))) == 1, "unidade = 1 px, não 1/10 da tela"
+    passos = [n for n, _w in pedidos]
+    assert sum(passos) == 3 * app.OPTIONS_SCROLL_STEP, "um clique da roda desce um pouco"
+    assert app.OPTIONS_SCROLL_STEP * 3 <= 72
+    assert len(passos) > 3 and max(passos) < sum(passos), "desce em vários quadros (suave)"
+
+
+def test_roda_do_painel_nao_acumula_ligacoes(app):
+    for _ in range(4):
+        app._bind_options_wheel(True)
+    linhas = [ln for ln in app.root.bind_all("<Button-5>").splitlines() if ln.strip()]
+    assert len(linhas) == 1, "entrar várias vezes no painel não pode multiplicar a rolagem"
+    app._bind_options_wheel(False)
 
 
 def test_painel_rola_com_a_roda_em_qualquer_controle(app):

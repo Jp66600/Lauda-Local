@@ -47,7 +47,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   piscar ao passar entre os elementos.
 - **Painel de opções com rolagem** (roda do mouse em qualquer controle, barra
   própria que some quando tudo cabe): na janela inicial de 1200 × 800 a pasta
-  de saída ficava escondida.
+  de saída ficava escondida. A roda desce suave (48 px por clique,
+  animado em ~12 quadros), sem pular para o fim.
 - **Idioma e Qualidade em seletores próprios** (`CustomSelect`): campo de raio
   11 com borda 1,5 (acento ao abrir), chevron fino, menu sem moldura 6 px
   abaixo, item escolhido com véu do acento e "v", setas/`Enter`/`Escape`,
