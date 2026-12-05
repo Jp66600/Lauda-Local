@@ -142,9 +142,8 @@ def test_processa_e_mostra_a_previa_na_janela(app, silent_video: Path, tmp_path:
     assert "1. IDENTIDADE DO ARQUIVO" in previa
     assert silent_video.name in previa
 
-    arquivos = app.text_files.get("1.0", "end-1c")
-    assert "ARQUIVOS GERADOS" in arquivos
-    assert "report.txt" in arquivos
+    # 0.20: os arquivos gerados ficam no laudo; a página Arquivos mostra o trabalho na tabela.
+    assert len(app.files_rows) == 1 and app.files_selected is app.files_rows[0].entry
 
     # Os arquivos existem mesmo, na pasta do trabalho dentro da escolhida.
     raiz = tmp_path / JOB_ROOT_DIRNAME
@@ -1058,9 +1057,8 @@ def test_as_copias_aparecem_na_lista_de_arquivos(app, tmp_path: Path):
     app._after_job(resultado)
     app._on_done(resultado)
 
-    lista = app.text_files.get("1.0", "end")
-    assert "cópia" in lista
-    assert str(origem / "video.srt") in lista
+    # A cópia fica registrada (e no Registro); a página Arquivos mostra só o histórico (0.20).
+    assert str(origem / "video.srt") in app._extra_outputs
 
 
 # --------------------------------------------------------------------------- #
@@ -1076,8 +1074,7 @@ def test_a_cobertura_aparece_no_resumo(app, tmp_path: Path):
     app.var_open_folder.set(False)
     app._on_done(resultado)
 
-    assert "Cobertura" in app.text_files.get("1.0", "end")
-    assert "100.0%" in app.text_files.get("1.0", "end")
+    assert "Cobertura 100%" in [p._text for p in app.files_detail_pills]
 
 
 def test_cobertura_baixa_vira_aviso_na_tela(app, tmp_path: Path):
@@ -1332,7 +1329,7 @@ def test_a_fila_desiste_se_a_anterior_nunca_encerra(app):
 
 
 def test_a_pagina_arquivos_comeca_com_o_convite(app):
-    conteudo = app.text_files.get("1.0", "end-1c")
+    conteudo = app.page_files.message.cget("text")
 
     assert "Nenhum trabalho ainda" in conteudo
 
@@ -1347,8 +1344,7 @@ def test_o_trabalho_terminado_entra_no_historico(app, tmp_path: Path):
     entradas = history.load()
     assert len(entradas) == 1
     assert entradas[0].file_name == "entrada.wav"
-    conteudo = app.text_files.get("1.0", "end-1c")
-    assert "RESUMO DO PROCESSAMENTO" in conteudo, "o trabalho recém-feito nos detalhes"
+    assert app.files_detail_name.cget("text") == "entrada.wav", "o recém-feito nos detalhes"
     assert [r.entry.file_name for r in app.files_rows] == ["entrada.wav"]
 
 
@@ -1390,9 +1386,8 @@ def test_limpar_o_historico_esvazia_a_pagina(app, monkeypatch):
     app.clear_history()
 
     assert history.load() == []
-    conteudo = app.text_files.get("1.0", "end-1c")
-    assert "Nenhum trabalho ainda" in conteudo
-    assert "RESUMO DO PROCESSAMENTO" not in conteudo
+    assert "Nenhum trabalho ainda" in app.page_files.message.cget("text")
+    assert app.files_detail_pills == []
 
 
 def test_limpar_o_historico_respeita_o_cancelar(app, monkeypatch):
@@ -3323,7 +3318,8 @@ def test_abrir_o_laudo_abre_o_selecionado(app, tmp_path: Path, monkeypatch):
 def test_historico_vazio_mostra_convite_sem_tabela(app):
     app._refresh_files_page()
     assert app.files_rows == []
-    assert "Nenhum trabalho ainda" in app.text_files.get("1.0", "end-1c")
+    assert "Nenhum trabalho ainda" in app.page_files.message.cget("text")
+    assert app.page_files.message.winfo_manager(), "o convite aparece no painel"
 
 
 def test_linha_selecionada_ganha_veu_e_novo_trabalho_vira_o_selecionado(app, tmp_path: Path):
@@ -3336,12 +3332,32 @@ def test_linha_selecionada_ganha_veu_e_novo_trabalho_vira_o_selecionado(app, tmp
     app._refresh_files_page()
     t = app.theme
     veu = mix(t.paper, t.accent, 0.14 if t.dark else 0.10)
-    assert [r.cget("background") for r in app.files_rows].count(veu) == 1
-    assert app.files_rows[2].cget("background") == veu, "a escolha resiste a um refresh"
+    assert [r.fill for r in app.files_rows].count(veu) == 1
+    assert app.files_rows[2].fill == veu, "a escolha resiste a um refresh"
     history.record(history.HistoryEntry(finished_at="2026-12-09T10:00:00", file_name="novo.mp4"))
     app._refresh_files_page()
     assert app.files_selected.file_name == "novo.mp4", "trabalho novo vem selecionado"
-    assert app.files_rows[0].cget("background") == veu
+    assert app.files_rows[0].fill == veu
+
+
+def test_arquivos_segue_o_prototipo(app, tmp_path: Path):
+    """0.20: painel só com pílulas (sem caixa de texto), linha de 45 px com divisória,
+    nome em negrito só no selecionado e filtro com opções do tamanho do texto."""
+    from lauda.files_page import ROW_HEIGHT
+
+    _historico(tmp_path)
+    app._refresh_files_page()
+    pagina = app.page_files
+    assert not hasattr(pagina, "text"), "o painel de detalhes não tem caixa de texto"
+    assert not pagina.message.winfo_manager(), "com selecionado, sem convite"
+    assert ROW_HEIGHT == 45
+    nomes = [r.name_label.cget("font") for r in app.files_rows]
+    assert nomes[0] == str(pagina.font_name_bold) and nomes[1] == str(pagina.font_td)
+    assert app.files_rows[0].status_pill.icon == "check", "OK leva o visto"
+    assert app.files_rows[1].status_pill.icon is None
+    pagina.filter.update_idletasks()
+    (a1, _, a2, _), (b1, _, b2, _) = pagina.filter._segments()
+    assert (a2 - a1) < (b2 - b1), "Todos é mais estreito que Com avisos"
 
 
 # ----------------------------------------------------- Configurações 0.20 --
