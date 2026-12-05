@@ -11,7 +11,8 @@ from PIL import Image
 from lauda.widgets import ICON_DIR, draw_icon
 
 NOMES = ("plus", "doc", "transcript", "folder", "chart", "gear", "globe",
-         "sliders", "play", "check", "close", "film", "help", "cloud")
+         "sliders", "play", "check", "close", "film", "help", "cloud",
+         "step-active", "step-done", "step-pending")
 
 
 @pytest.fixture
@@ -89,3 +90,15 @@ def test_fechar_a_janela_libera_as_imagens_na_hora():
     assert cache
     root.destroy()
     assert not cache
+
+
+def test_etapas_usam_os_icones_de_estado(tela):
+    from lauda.widgets import Stepper
+
+    trilha = Stepper(tela.master, steps=["A", "B", "C"], accent="#1F7A73", muted="#BFC7D4")
+    trilha.winfo_width = lambda: 400  # type: ignore[method-assign]
+    trilha.set_current(1)
+    assert all(trilha.type(i) != "oval" for i in trilha.find_all()), "círculos viram ícone"
+    usados = {(nome, cor) for nome, _px, cor in tela.master.__dict__["_lauda_icon_cache"]}
+    assert {("step-done", "#1F7A73"), ("step-active", "#1F7A73"),
+            ("step-pending", "#BFC7D4")} <= usados

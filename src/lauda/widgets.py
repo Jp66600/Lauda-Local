@@ -1762,8 +1762,9 @@ class DropZone(RoundedSurface):
 class Stepper(tk.Canvas):
     """Trilha de etapas: círculos ligados por linhas, da esquerda para a direita.
 
-    Etapa cumprida ganha um "v" e a linha cheia; a atual, um anel destacado; as
-    seguintes ficam apagadas com a linha tracejada.
+    Etapa cumprida ganha anel com "v" e a linha cheia; a atual, anel com ponto
+    no centro; as seguintes ficam apagadas com a linha tracejada. Os três estados
+    são os ícones `step-done`, `step-active` e `step-pending`.
     """
 
     def __init__(
@@ -1844,21 +1845,12 @@ class Stepper(tk.Canvas):
             cumprida = indice < self._current
             atual = indice == self._current
             if cumprida:
-                self.create_oval(
-                    x - raio, topo - raio, x + raio, topo + raio,
-                    fill=self._accent, outline=self._accent,
-                )
-                draw_icon(self, "check", x, topo, 11, self._on_check, width=2.0)
+                nome, cor = "step-done", self._accent
+            elif atual:
+                nome, cor = "step-active", self._accent
             else:
-                cor = self._accent if atual else self._muted
-                self.create_oval(
-                    x - raio, topo - raio, x + raio, topo + raio,
-                    outline=cor, width=2, fill=self._background,
-                )
-                if atual:
-                    self.create_oval(
-                        x - 4, topo - 4, x + 4, topo + 4, fill=cor, outline=cor
-                    )
+                nome, cor = "step-pending", self._muted
+            draw_icon(self, nome, x, topo, 2 * raio, cor)
             self.create_text(
                 x, topo + raio + 15, text=rotulo, font=self._font,
                 fill=self._ink if (cumprida or atual) else self._ink_soft,

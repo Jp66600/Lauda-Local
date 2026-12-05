@@ -16,6 +16,9 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   eixos e barras crescentes, engrenagem, globo com meridianos, controles com
   botões vazados, pasta, "?" desenhado na Ajuda, nuvem com seta na zona de
   soltar (substitui `upload-cloud.png`), play, check e fechar.
+- **Etapas** do processamento com os ícones `step-done` (anel com "v"),
+  `step-active` (anel com ponto) e `step-pending` (anel apagado), também
+  suavizados.
 
 ### Corrigido
 
