@@ -14,9 +14,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageTk
-
-from .widgets import IconBadge, RoundedButton, SegmentedPill, TextPill, _hex_to_rgb, mix
+from .widgets import IconBadge, RoundedButton, SegmentedPill, TextPill, mix, pill_cap
 
 LINE = re.compile(r"^(\d{2}:\d{2}:\d{2})  (Info|Aviso|Erro)  (.*)$", re.S)
 #: nível -> (tag, campo do tema com a cor)
@@ -24,18 +22,6 @@ LEVELS = {"Info": ("nivel_info", "ink_soft"), "Aviso": ("nivel_aviso", "accent_w
           "Erro": ("nivel_erro", "danger")}
 FILTERS = ("Tudo", "Avisos", "Erros")
 FILTER_LEVELS = {"Tudo": None, "Avisos": "Aviso", "Erros": "Erro"}
-
-
-def _cap(height: int, fill: str, background: str, left: bool, master: tk.Misc) -> Any:
-    """Meia-lua de uma ponta da pílula, na altura exata da linha."""
-    escala = 4
-    largura = max(1, height // 2)
-    base = Image.new("RGB", (largura * escala, height * escala), _hex_to_rgb(background))
-    desenho = ImageDraw.Draw(base)
-    x0 = 0 if left else -largura * escala
-    desenho.ellipse((x0, 0, x0 + height * escala - 1, height * escala - 1),
-                    fill=_hex_to_rgb(fill))
-    return ImageTk.PhotoImage(base.resize((largura, height), Image.LANCZOS), master=master)
 
 
 class LogView:
@@ -180,8 +166,8 @@ class LogView:
             self.text.tag_configure(tag, background=veu, foreground=cor,
                                     font=app.font_mono_small)
             altura = self._height()
-            self._images[nivel] = (_cap(altura, veu, fundo, True, self.text),
-                                   _cap(altura, veu, fundo, False, self.text))
+            self._images[nivel] = (pill_cap(altura, veu, fundo, True, self.text),
+                                   pill_cap(altura, veu, fundo, False, self.text))
         self.text.tag_configure("hora", foreground=mix(t.preview_fg, fundo, 0.45),
                                 font=app.font_mono_small)
         for widget in (self.top, self.row):

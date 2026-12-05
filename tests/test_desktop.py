@@ -2080,11 +2080,15 @@ def test_legenda_mostra_srt_e_vtt_do_mesmo_trabalho(app, tmp_path: Path):
     _saida(app, "aula", ".srt", "1\n00:00:01,000 --> 00:00:02,000\nolá\n")
     _saida(app, "aula", ".vtt", "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nolá\n")
 
-    app.page_subtitles.rebuild()
+    pagina = app.page_subtitles
+    pagina.rebuild()
 
-    rotulos = sorted(b._text for b in app.page_subtitles.buttons.values())
-    assert len(rotulos) == 2
-    assert any(".srt" in r for r in rotulos) and any(".vtt" in r for r in rotulos)
+    assert [b._text for b in pagina.buttons.values()] == ["aula"], "um chip por trabalho"
+    assert pagina.format_var.get() == ".srt"
+    assert pagina.current.endswith("aula.srt")
+    pagina.format_var.set(".vtt")
+    assert pagina.current.endswith("aula.vtt"), "o seletor troca o arquivo mostrado"
+    assert "00:00:01.000 --> 00:00:02.000" in pagina.text.get("1.0", "end")
 
 
 def test_legenda_sozinha_nao_carrega_o_formato_no_rotulo(app, tmp_path: Path):
@@ -2105,7 +2109,11 @@ def test_a_legenda_mantem_os_tempos_como_no_arquivo(app, tmp_path: Path):
 
     app.page_subtitles.rebuild()
 
-    assert app.page_subtitles.text.get("1.0", "end-1c").strip() == conteudo.strip()
+    mostrado = app.page_subtitles.text.get("1.0", "end-1c")
+    assert "00:00:03,120 --> 00:00:05,900" in mostrado
+    assert "Falante 1 Boa noite." in mostrado, "na tela o SPEAKER_00 vira Falante 1"
+    app.page_subtitles.copy()
+    assert app.root.clipboard_get() == conteudo, "copiar leva o arquivo como está"
 
 
 def test_o_nome_do_trabalho_vem_do_historico(app, tmp_path: Path):
@@ -2250,7 +2258,7 @@ def test_gerar_as_que_faltam_faz_o_vtt_quando_ele_esta_ligado(app):
     pasta = Path(app.folder_var.get())
     assert (pasta / "podcast.srt").exists()
     assert (pasta / "podcast.vtt").read_text(encoding="utf-8").startswith("WEBVTT")
-    assert len(app.page_subtitles.buttons) == 2
+    assert len(app.page_subtitles.buttons) == 1, "um chip; o seletor escolhe o formato"
 
 
 def test_gerar_as_que_faltam_usa_o_tamanho_escolhido(app):
@@ -3207,10 +3215,11 @@ def test_legenda_destaca_numero_e_tempo(app):
     srt = "1\n00:00:01,000 --> 00:00:02,500\nOlá a todos.\n\n2\n00:00:03,000 --> 00:00:04,000\nTudo bem?\n"
     pagina._render(srt, ".srt")
     texto = pagina.text
-    inicio, fim = texto.tag_ranges("tempo")[:2]
-    assert texto.get(inicio, fim).startswith("00:00:01,000")
-    assert texto.tag_ranges("numero")
-    assert str(texto.tag_cget("tempo", "font")) == str(app.font_mono_small)
+    assert _faixas(texto, "tempo_pilula")[0].strip() == "00:00:01,000 --> 00:00:02,500"
+    assert [n.strip() for n in _faixas(texto, "numero_pilula")] == ["1", "2"]
+    assert str(texto.tag_cget("tempo_pilula", "font")) == str(app.font_mono_small)
+    assert "Olá a todos." in texto.get("1.0", "end")
+    assert len(texto.image_names()) == 8, "duas pílulas por fala, duas pontas cada"
 
 
 def test_relatorio_mostra_quatro_numeros(app, tmp_path: Path):
@@ -3528,3 +3537,137 @@ def test_pontas_da_pilula_tem_a_altura_do_fundo(app):
     altura = int(app.root.tk.call("image", "height", imagem))
     assert altura == app.font_mono.metrics("linespace")
     assert "gap" in texto.tag_names(), "o respiro entre linhas vem de uma linha fina"
+
+
+# ------------------------------------- Transcrição com falante e horário --
+def _transcricao_com_dados(app, tmp_path, falantes=True):
+    from tests_helpers import make_result
+
+    from lauda.serialize import write_json
+    from lauda.types import SegmentInfo
+
+    caminho = _trabalho(app, tmp_path, "reuniao.mp4", "texto corrido do arquivo")
+    resultado = make_result("x")
+    quem = ["SPEAKER_00", "SPEAKER_00", "SPEAKER_01", None] if falantes else [None] * 4
+    resultado.segments = [
+        SegmentInfo(id=0, start=10.0, end=12.0, text="Bom dia a todos.", speaker=quem[0]),
+        SegmentInfo(id=1, start=12.5, end=14.0, text="Vamos começar.", speaker=quem[1]),
+        SegmentInfo(id=2, start=24.0, end=26.0, text="Perfeito.", speaker=quem[2]),
+        SegmentInfo(id=3, start=80.0, end=82.0, text="Fim.", speaker=quem[3]),
+    ]
+    write_json(caminho.with_name("reuniao.data.json"), resultado)
+    app.page_transcript.rebuild()
+    return caminho
+
+
+def test_transcricao_mostra_falante_e_horario(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path)
+    texto = app.page_transcript.text
+    assert _faixas(texto, "falante_0") == ["Falante 1"]
+    assert _faixas(texto, "falante_1") == ["Falante 2"]
+    horas = [h.strip() for h in _faixas(texto, "tempo_pilula")]
+    assert horas[:2] == ["00:00:10", "00:00:24"]
+    assert "Bom dia a todos. Vamos começar." in texto.get("1.0", "end")
+    assert len(texto.image_names()) >= 2
+
+
+def test_transcricao_sem_falante_mostra_so_o_horario(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path, falantes=False)
+    texto = app.page_transcript.text
+    assert not _faixas(texto, "falante_0")
+    assert _faixas(texto, "tempo_pilula")[0].strip() == "00:00:10"
+    assert "01:20" in texto.get("1.0", "end"), "pausa longa abre um bloco novo"
+
+
+def test_transcricao_sem_dados_continua_em_paragrafos(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "solto.mp4", "linha um\nlinha dois\n")
+    assert "linha um linha dois" in app.page_transcript.text.get("1.0", "end")
+
+
+def test_copiar_transcricao_com_dados_leva_o_arquivo(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path)
+    app.page_transcript.copy()
+    assert app.root.clipboard_get() == "texto corrido do arquivo"
+
+
+# ------------------------------------------- Relatório com seções que fecham --
+LAUDO_TESTE = (
+    "LAUDA LOCAL  RELATÓRIO DE MÍDIA\n==========\n\nArquivo : x.mp4\n\n"
+    "1. IDENTIDADE DO ARQUIVO\n----------\nNome : x.mp4\n\n"
+    "2. METADADOS TÉCNICOS\n----------\nContainer : mp4\n\n"
+    "3. QUALIDADE DO ÁUDIO\n----------\nRuído : baixo\n"
+)
+
+
+def _escondido(texto, trecho):
+    indice = texto.search(trecho, "1.0", elide=True)  # o search pula texto escondido
+    return any(texto.tag_cget(t, "elide") in (1, "1", True) for t in texto.tag_names(indice))
+
+
+def test_secoes_do_laudo_abrem_e_fecham(app):
+    pagina = app.page_report
+    pagina._render(LAUDO_TESTE, ".report.txt")
+    texto = pagina.text
+    assert pagina.sections == ["1. IDENTIDADE DO ARQUIVO", "2. METADADOS TÉCNICOS",
+                               "3. QUALIDADE DO ÁUDIO"]
+    assert not _escondido(texto, "Nome : x.mp4"), "a primeira vem aberta"
+    assert _escondido(texto, "Container : mp4")
+    assert not _escondido(texto, "Arquivo : x.mp4"), "o topo do laudo fica sempre à vista"
+    pagina.toggle_section(1)
+    assert not _escondido(texto, "Container : mp4")
+    pagina.toggle_section(0)
+    assert _escondido(texto, "Nome : x.mp4")
+    assert len(texto.image_names()) >= 3, "uma seta por seção"
+
+
+def test_clicar_no_titulo_abre_a_secao(app):
+    pagina = app.page_report
+    pagina._render(LAUDO_TESTE, ".report.txt")
+    ligacoes = pagina.text.tk.call(pagina.text._w, "tag", "bind", "secao_2")
+    assert "<Button-1>" in str(ligacoes)
+    pagina.toggle_section(2)
+    assert not _escondido(pagina.text, "Ruído : baixo")
+
+
+def test_copiar_o_laudo_leva_tudo_mesmo_fechado(app, tmp_path: Path):
+    caminho = _trabalho(app, tmp_path, "reuniao.mp4", "t")
+    laudo = caminho.with_name("reuniao.report.txt")
+    laudo.write_text(LAUDO_TESTE, encoding="utf-8")
+    app.page_report.refresh()
+    app.page_report.copy()
+    assert "Ruído : baixo" in app.root.clipboard_get()
+
+
+def test_trabalho_so_com_vtt_mostra_o_vtt(app, tmp_path: Path):
+    _saida(app, "palestra", ".vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\noi\n")
+    pagina = app.page_subtitles
+    pagina.rebuild()
+    assert pagina.current.endswith("palestra.vtt")
+    assert pagina.format_var.get() == ".vtt"
+    pagina.format_var.set(".srt")
+    assert pagina.current.endswith("palestra.vtt"), "sem .srt, continua no que existe"
+    assert pagina.format_var.get() == ".vtt"
+
+
+def test_legenda_troca_speaker_por_falante_colorido(app):
+    pagina = app.page_subtitles
+    srt = ("1\n00:00:01,000 --> 00:00:02,000\n[SPEAKER_03] Oi.\n\n"
+           "2\n00:00:03,000 --> 00:00:04,000\n[SPEAKER_01] Tudo?\n\n"
+           "3\n00:00:05,000 --> 00:00:06,000\n[SPEAKER_03] Sim.\n")
+    pagina._render(srt, ".srt")
+    texto = pagina.text
+    assert "SPEAKER" not in texto.get("1.0", "end")
+    assert [f.strip() for f in _faixas(texto, "falante_0")] == ["Falante 1", "Falante 1"]
+    assert [f.strip() for f in _faixas(texto, "falante_1")] == ["Falante 2"]
+
+
+def test_ollama_mostra_o_modelo_em_pilula_mono(app):
+    from lauda.desktop import DEFAULT_OLLAMA_MODEL
+
+    app._on_ollama(([DEFAULT_OLLAMA_MODEL], "ok"))
+    pilula = app.ollama_settings_model_pill
+    assert pilula._text == DEFAULT_OLLAMA_MODEL
+    assert str(pilula._font) == str(app.font_mono_small)
+    assert pilula.winfo_manager() == "pack"
+    app._on_ollama((None, "fora do ar"))
+    assert pilula.winfo_manager() == ""

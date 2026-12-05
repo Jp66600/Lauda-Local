@@ -306,7 +306,6 @@ PAGE_SUBTITLES = PageSpec(
           "já foram feitos, o botão \"Gerar as que faltam\" cria a legenda a "
           "partir do .data.json do trabalho: os mesmos trechos que o laudo "
           "imprime no [BLOCO B], sem transcrever nada de novo.",
-    label_suffix=True,
     backfill=True,
 )
 
@@ -732,6 +731,17 @@ class LaudaApp:
         self.ollama_pill.configure(width=largura)
         self._paint_ollama_pill()
 
+    def _show_ollama_model(self, modelo: str | None) -> None:
+        pilula = self.ollama_settings_model_pill
+        if not modelo:
+            pilula.pack_forget()
+            return
+        pilula._text = modelo
+        pilula.configure(width=self.font_mono_small.measure(modelo) + 20)
+        if not pilula.winfo_manager():
+            pilula.pack(side="left", padx=(0, 10), before=self.button_ollama_check)
+        self._paint_ollama_pill()
+
     def _paint_ollama_pill(self) -> None:
         if not hasattr(self, "ollama_pill"):
             return
@@ -745,6 +755,8 @@ class LaudaApp:
         self.ollama_settings_card.apply_theme(fill=t.surface, outline=t.line,
                                               parent_bg=t.paper)
         self.ollama_title.configure(background=t.surface, foreground=t.ink)
+        self.ollama_settings_model_pill.apply_theme(fill=t.paper, outline=t.line,
+                                           foreground=t.ink_soft, parent_bg=t.surface)
         self.ollama_status.configure(background=t.surface, foreground=t.ink_soft)
 
     def toggle_theme(self) -> None:
@@ -946,6 +958,7 @@ class LaudaApp:
                 "acrescenta resumo ao relatório."
             )
             self._set_ollama_state("sem")
+            self._show_ollama_model(None)
             self.button_ollama_pull.configure(state="disabled")
             return
 
@@ -962,6 +975,7 @@ class LaudaApp:
             )
         self.ollama_status.configure(text=texto)
         self._set_ollama_state("pronto" if escolhido else "falta")
+        self._show_ollama_model(escolhido or None)
         self.button_ollama_pull.configure(
             state="disabled" if escolhido == DEFAULT_OLLAMA_MODEL else "normal"
         )
@@ -1740,6 +1754,9 @@ class LaudaApp:
         botoes_ollama = tk.Frame(ollama, background=self.theme.surface)
         botoes_ollama.grid(row=2, column=0, sticky="w", pady=(10, 0))
         self._surface_frames.append(botoes_ollama)
+        # O modelo em uso, numa pílula mono (só quando há um).
+        self.ollama_settings_model_pill = TextPill(botoes_ollama, text="", font=self.font_mono_small,
+                                          parent_bg=self.theme.surface)
         self.button_ollama_check = RoundedButton(
             botoes_ollama, text="Verificar de novo", command=self.check_ollama,
             font=self.font_bold, radius=999, icon="refresh",

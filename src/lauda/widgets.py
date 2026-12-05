@@ -2075,6 +2075,22 @@ class PresetCard(OptionCard):
         self._paint()
 
 
+def pill_cap(height: int, fill: str, background: str, left: bool, master: tk.Misc) -> Any:
+    """Meia-lua de uma ponta de pílula, na altura exata da linha de um `tk.Text`.
+
+    O miolo da pílula é uma tag com fundo; as pontas são estas imagens (assim
+    um texto longo não vira um widget por linha).
+    """
+    escala = 4
+    largura = max(1, height // 2)
+    base = Image.new("RGB", (largura * escala, height * escala), _hex_to_rgb(background))
+    desenho = ImageDraw.Draw(base)
+    x0 = 0 if left else -largura * escala
+    desenho.ellipse((x0, 0, x0 + height * escala - 1, height * escala - 1),
+                    fill=_hex_to_rgb(fill))
+    return ImageTk.PhotoImage(base.resize((largura, height), _LANCZOS), master=master)
+
+
 class TextPill(RoundedSurface):
     """Selo de texto em pílula, só para leitura (ex.: "Modelo: qwen3:14b")."""
 

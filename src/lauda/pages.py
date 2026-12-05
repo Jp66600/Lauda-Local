@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import tkinter as tk
+import tkinter.font as tkfont
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,9 +33,11 @@ from .widgets import (
     RoundedCard,
     RoundedField,
     RoundedScrollbar,
+    SegmentedPill,
     TabButton,
     TextPill,
     mix,
+    pill_cap,
 )
 
 log = logging.getLogger("lauda.pages")
@@ -51,6 +54,102 @@ LABEL_WIDTH = 26
 
 #: Os 4 números do topo do Relatório.
 TILE_LABELS = ("Duração", "Qualidade", "Velocidade", "Confiança")
+
+#: Cor de cada falante, pela ordem em que aparecem (campos do tema).
+SPEAKER_COLORS = ("accent_warm", "accent", "danger", "ink_soft")
+#: Sem falante, uma pausa maior que isto abre um bloco novo (segundos).
+PAUSE_SPLIT = 4.0
+#: Bloco sem troca de falante não passa disto (caracteres).
+BLOCK_MAX = 700
+
+
+_SPEAKER = re.compile(r"^\[(SPEAKER_[^\]]+)\]\s*")
+
+
+def _cues(conteudo: str) -> list[tuple[str, str, str]]:
+    """(número, tempo, texto) de cada fala de um .srt/.vtt; [] se não reconhecer."""
+    falas = []
+    for bloco in re.split(r"\n\s*\n", conteudo.replace("\r\n", "\n")):
+        linhas = [x.strip() for x in bloco.strip().split("\n") if x.strip()]
+        if linhas and linhas[0].startswith("WEBVTT"):
+            linhas = linhas[1:]
+        indice = next((i for i, x in enumerate(linhas) if _TEMPO.search(x)), None)
+        if indice is None:
+            continue
+        numero = linhas[indice - 1] if indice and linhas[indice - 1].isdigit() else ""
+        tempo = linhas[indice].split(" line:")[0].split(" align:")[0]
+        falas.append((numero, tempo, " ".join(linhas[indice + 1:])))
+    return falas
+
+
+def _hms(segundos: float) -> str:
+    total = int(segundos)
+    return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
+
+
+def _speech_blocks(transcricao: Path) -> list[tuple[int | None, float, str]]:
+    """(índice do falante, início, texto) por bloco, a partir do .data.json.
+
+    O .transcript.txt é texto corrido sem tempo; quem tem falante e horário é o
+    .data.json do mesmo trabalho, ao lado dele. Sem ele, devolve [].
+    """
+    from .serialize import read_json  # aqui: só a Transcrição precisa
+
+    nome = transcricao.name
+    if not nome.endswith(".transcript.txt"):
+        return []
+    dados = transcricao.with_name(nome[: -len(".transcript.txt")] + ".data.json")
+    try:
+        resultado = read_json(dados)
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+    com_falante = any(s.speaker for s in resultado.segments)
+    ordem: dict[str, int] = {}
+    blocos: list[tuple[int | None, float, str]] = []
+    atual: list[str] = []
+    quem: int | None = None
+    inicio = fim = 0.0
+    for seg in resultado.segments:
+        fala = " ".join(seg.text.split())
+        if not fala:
+            continue
+        indice = None
+        if seg.speaker:
+            indice = ordem.setdefault(seg.speaker, len(ordem))
+        novo = (not atual or indice != quem
+                or (not com_falante and seg.start - fim > PAUSE_SPLIT)
+                or sum(len(t) + 1 for t in atual) > BLOCK_MAX)
+        if novo and atual:
+            blocos.append((quem, inicio, " ".join(atual)))
+            atual = []
+        if not atual:
+            quem, inicio = indice, seg.start
+        atual.append(fala)
+        fim = seg.end
+    if atual:
+        blocos.append((quem, inicio, " ".join(atual)))
+    return blocos
+
+
+_NUMERADA = re.compile(r"^\s*\d+\.\s+\S")
+
+
+def _chevron_image(size: int, color: str, background: str, aberto: bool,
+                   master: tk.Misc) -> Any:
+    """Seta da barra de seção: para baixo (aberta) ou para a direita (fechada)."""
+    from PIL import Image, ImageDraw, ImageTk
+
+    from .widgets import _hex_to_rgb
+
+    escala, lado = 4, size
+    base = Image.new("RGB", (lado * escala, lado * escala), _hex_to_rgb(background))
+    d = ImageDraw.Draw(base)
+    c, r = lado * escala / 2, lado * escala * 0.18
+    pontos = ([(c - r, c - r / 2), (c, c + r / 2), (c + r, c - r / 2)] if aberto
+              else [(c - r / 2, c - r), (c + r / 2, c), (c - r / 2, c + r)])
+    d.line(pontos, fill=_hex_to_rgb(color), width=int(1.75 * escala), joint="curve")
+    return ImageTk.PhotoImage(base.resize((lado, lado), Image.LANCZOS), master=master)
+
 
 _SECAO = re.compile(r"^\s*(\d+\.\s+\S.*|\[BLOCO [A-Z]\].*|[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9 /()-]{3,})$")
 _REGUA = re.compile(r"^\s*([=\-_])\1{5,}\s*$")
@@ -139,6 +238,20 @@ class FileTabsPage:
         self._place_hint()
         self.search_var.trace_add("write", lambda *_a: (self._place_hint(), self.rebuild()))
 
+        # Legendas: um chip por trabalho; o seletor escolhe o arquivo (.srt/.vtt).
+        self._syncing = False
+        self.format_var = tk.StringVar(value=spec.suffixes[0])
+        if spec.key == "subtitles":
+            self.format_select = SegmentedPill(
+                topo, options=list(spec.suffixes), values=list(spec.suffixes),
+                variable=self.format_var, font=app.font_mono, height=34,
+                parent_bg=app.theme.paper,
+            )
+            self.format_select.configure(width=150)
+            self.format_select.pack(side="left", padx=(10, 0))
+            app._segmented.append(self.format_select)
+            self.format_var.trace_add("write", lambda *_a: self._on_format())
+
         self.button_backfill: RoundedButton | None = None
         if spec.backfill:
             self.button_backfill = RoundedButton(
@@ -222,6 +335,13 @@ class FileTabsPage:
             wrap="word" if leitura else "none",
         )
         self._raw = ""
+        self._caps: tuple[Any, Any] = (None, None)
+        self._cue_caps: tuple[Any, Any] = (None, None)
+        self._chevrons: tuple[Any, Any] = (None, None)
+        self.sections: list[str] = []
+        self._open: list[bool] = []
+        self._arrows: dict[int, str] = {}
+        self._gap_font = tkfont.Font(size=-10)
 
         # --- rodapé --------------------------------------------------------------
         fileira = tk.Frame(corpo, background=app.theme.paper)
@@ -269,6 +389,7 @@ class FileTabsPage:
 
         por_base = self._history_index()
         entradas: list[FileEntry] = []
+        vistos: dict[str, int] = {}
         for _quando, arquivo, sufixo in achados:
             base = str(arquivo)[: -len(sufixo)]
             conhecido = por_base.get(base)
@@ -288,6 +409,15 @@ class FileTabsPage:
                 if conhecido.model:
                     detalhes.append(conhecido.model)
             laudo = base + ".report.txt"
+            if self.spec.key == "subtitles":
+                if base in vistos:
+                    # Já há chip deste trabalho; troca o arquivo se este é o formato
+                    # escolhido no seletor.
+                    if sufixo == self.format_var.get():
+                        anterior = entradas[vistos[base]]
+                        anterior.path, anterior.suffix = arquivo, sufixo
+                    continue
+                vistos[base] = len(entradas)
             entradas.append(FileEntry(
                 path=arquivo,
                 suffix=sufixo,
@@ -369,6 +499,15 @@ class FileTabsPage:
 
         self.show(atual)
 
+    def _on_format(self) -> None:
+        """Trocou .srt/.vtt: mostra o outro arquivo do mesmo trabalho, se houver."""
+        if self._syncing or not self.current:
+            return
+        atual = Path(self.current)
+        sufixo = next((x for x in self.spec.suffixes if atual.name.endswith(x)), "")
+        outro = Path(str(atual)[: -len(sufixo)] + self.format_var.get()) if sufixo else atual
+        self.rebuild(select=str(outro) if outro.exists() else str(atual))
+
     def _command(self, caminho: str) -> Any:
         return lambda: self.show(caminho)
 
@@ -392,6 +531,10 @@ class FileTabsPage:
             return
 
         self.current = caminho
+        if self.spec.key == "subtitles" and self.format_var.get() != entrada.suffix:
+            self._syncing = True
+            self.format_var.set(entrada.suffix)
+            self._syncing = False
         for alvo, botao in self.buttons.items():
             botao.set_selected(alvo == caminho)
 
@@ -400,7 +543,7 @@ class FileTabsPage:
         except OSError as exc:
             conteudo = f"Não consegui ler o arquivo:\n{caminho}\n\n{exc}"
         self._raw = conteudo
-        self._render(conteudo or "(Arquivo vazio)", entrada.suffix)
+        self._render(conteudo or "(Arquivo vazio)", entrada.suffix, entrada.path)
         self.name_label.configure(text=entrada.details[0] if entrada.details else entrada.label)
         self.path_label.configure(text=caminho)
         self._set_pills(entrada.details[1:])
@@ -408,15 +551,25 @@ class FileTabsPage:
         self._set_buttons("normal")
 
     # ------------------------------------------------------ texto formatado --
-    def _render(self, conteudo: str, sufixo: str) -> None:
+    def _render(self, conteudo: str, sufixo: str, caminho: Path | None = None) -> None:
         """Põe o arquivo na tela com destaque; o arquivo em disco não muda."""
         texto = self.text
+        if self.spec.key == "transcript" and caminho is not None:
+            blocos = _speech_blocks(caminho)
+            if blocos:
+                self._render_speech(blocos)
+                return
         if self.spec.key == "transcript":
             # As quebras do .txt são de largura fixa (80 colunas); em fonte de
             # leitura elas picotam o parágrafo. Junta as linhas de cada um.
             paragrafos = [" ".join(p.split()) for p in re.split(r"\n\s*\n", conteudo)]
             self.app._set_text(texto, "\n\n".join(p for p in paragrafos if p))
             return
+        if sufixo in (".srt", ".vtt"):
+            falas = _cues(conteudo)
+            if falas:
+                self._render_cues(falas)
+                return
         self.app._set_text(texto, conteudo)
         texto.configure(state="normal")
         for numero, linha in enumerate(conteudo.split("\n"), start=1):
@@ -432,11 +585,154 @@ class FileTabsPage:
                 elif _SECAO.match(linha):
                     texto.tag_add("secao", f"{numero}.0 + {len(linha) - len(linha.lstrip())}c",
                                   f"{numero}.0 + {len(linha.rstrip())}c")
-        texto.configure(state="disabled")
         self._style_tags()
+        if sufixo not in (".srt", ".vtt"):
+            self._make_sections(conteudo.split("\n"))
+        texto.configure(state="disabled")
+
+    # ------------------------------------------- seções que abrem e fecham --
+    def _make_sections(self, linhas: list[str]) -> None:
+        """Cada "N. TÍTULO" vira uma barra com seta; o corpo some com `elide`.
+
+        O topo do laudo (antes da seção 1) fica sempre à vista; a seção 1 vem
+        aberta e as outras fechadas. O arquivo em disco não muda.
+        """
+        texto = self.text
+        for nome in texto.tag_names():
+            if nome.startswith(("corpo_", "secao_")) and nome != "secao_linha":
+                texto.tag_delete(nome)
+        titulos = [n for n, linha in enumerate(linhas, start=1) if _NUMERADA.match(linha)]
+        self.sections = [linhas[n - 1].strip() for n in titulos]
+        self._open = [k == 0 for k in range(len(titulos))]
+        total = len(linhas)
+        for k, linha in enumerate(titulos):
+            proxima = titulos[k + 1] if k + 1 < len(titulos) else total + 1
+            inicio = linha + 1
+            if inicio <= total and _REGUA.match(linhas[inicio - 1]):
+                texto.tag_add("regua_secao", f"{inicio}.0", f"{inicio + 1}.0")
+                inicio += 1
+            fim = proxima
+            while fim - 1 >= inicio and not linhas[fim - 2].strip():
+                fim -= 1   # linhas em branco do fim: respiro fino entre as barras
+            if fim < proxima:
+                texto.tag_add("gap_secao", f"{fim}.0", f"{proxima}.0")
+            if inicio < fim:
+                texto.tag_add(f"corpo_{k}", f"{inicio}.0", f"{fim}.0")
+            texto.tag_add("secao_linha", f"{linha}.0", f"{linha + 1}.0")
+            texto.tag_add(f"secao_{k}", f"{linha}.0", f"{linha + 1}.0")
+            texto.tag_bind(f"secao_{k}", "<Button-1>",
+                           lambda _e, k=k: self.toggle_section(k))
+            texto.tag_bind(f"secao_{k}", "<Enter>",
+                           lambda _e: texto.configure(cursor="hand2"))
+            texto.tag_bind(f"secao_{k}", "<Leave>", lambda _e: texto.configure(cursor=""))
+        # Setas de baixo para cima: inserir na linha não muda o número das outras.
+        for k in reversed(range(len(titulos))):
+            linha = titulos[k]
+            nome = texto.image_create(f"{linha}.0", image=self._chevrons[self._open[k]],
+                                      align="center", padx=4)
+            texto.tag_add(f"secao_{k}", nome)
+            texto.tag_add("secao_linha", nome)
+            texto.insert(f"{linha}.1", " ", ("secao_linha", f"secao_{k}"))
+            self._arrows[k] = nome
+        for k in range(len(titulos)):
+            texto.tag_configure(f"corpo_{k}", elide=not self._open[k])
+        texto.tag_raise("secao_linha")
+        texto.tag_raise("secao")
+
+    def toggle_section(self, k: int) -> None:
+        if not 0 <= k < len(self._open):
+            return
+        self._open[k] = not self._open[k]
+        self.text.tag_configure(f"corpo_{k}", elide=not self._open[k])
+        if k in self._arrows:
+            self.text.image_configure(self._arrows[k], image=self._chevrons[self._open[k]])
+
+    def _render_cues(self, falas: list[tuple[str, str, str]]) -> None:
+        """Uma fala por linha: número e tempo em pílula, depois o texto."""
+        texto = self.text
+        self._style_tags()
+        esquerda, direita = self._cue_caps
+        ordem: dict[str, int] = {}
+        texto.configure(state="normal")
+        texto.delete("1.0", "end")
+        for indice, (numero, tempo, fala) in enumerate(falas):
+            if indice:
+                texto.insert("end", "\n", "gap_fala")
+            if numero:
+                texto.image_create("end", image=esquerda, align="center")
+                texto.insert("end", f" {numero} ", ("numero_pilula", "cue"))
+                texto.image_create("end", image=direita, align="center")
+            texto.insert("end", "\t", "cue")
+            texto.image_create("end", image=esquerda, align="center")
+            texto.insert("end", f" {tempo} ", ("tempo_pilula", "cue"))
+            texto.image_create("end", image=direita, align="center")
+            texto.insert("end", "\t", "cue")
+            achado = _SPEAKER.match(fala)
+            if achado:
+                k = ordem.setdefault(achado.group(1), len(ordem))
+                texto.insert("end", f"Falante {k + 1} ",
+                             (f"falante_{k % len(SPEAKER_COLORS)}", "cue", "falante_cue"))
+                fala = fala[achado.end():]
+            texto.insert("end", fala + "\n", "cue")
+        texto.configure(state="disabled")
+
+    def _render_speech(self, blocos: list[tuple[int | None, float, str]]) -> None:
+        """Um bloco por fala: "Falante N" + horário em pílula, depois o texto."""
+        texto = self.text
+        self._style_tags()
+        esquerda, direita = self._caps
+        texto.configure(state="normal")
+        texto.delete("1.0", "end")
+        for indice, (falante, inicio, fala) in enumerate(blocos):
+            if indice:
+                texto.insert("end", "\n", "gap_fala")
+            if falante is not None:
+                texto.insert("end", f"Falante {falante + 1}",
+                             (f"falante_{falante % len(SPEAKER_COLORS)}", "cabeca"))
+                texto.insert("end", "  ", "cabeca")
+            texto.image_create("end", image=esquerda, align="center")
+            texto.insert("end", f" {_hms(inicio)} ", ("tempo_pilula", "cabeca"))
+            texto.image_create("end", image=direita, align="center")
+            texto.insert("end", "\n", "cabeca")
+            texto.insert("end", fala + "\n", "fala")
+        texto.configure(state="disabled")
 
     def _style_tags(self) -> None:
         tema, app = self.app.theme, self.app
+        # Pílula do horário: miolo é tag com fundo; as pontas, imagens.
+        fundo = tema.preview_bg
+        veu = mix(fundo, tema.accent, 0.14)
+        altura = max(int(app.font_bold.metrics("linespace")),
+                     int(app.font_mono_small.metrics("linespace")))
+        self._caps = (pill_cap(altura, veu, fundo, True, self.text),
+                      pill_cap(altura, veu, fundo, False, self.text))
+        self.text.tag_configure("cabeca", font=app.font_bold, spacing1=0, spacing3=0)
+        self.text.tag_configure("tempo_pilula", font=app.font_mono_small, background=veu,
+                                foreground=tema.accent)
+        for i, campo in enumerate(SPEAKER_COLORS):
+            self.text.tag_configure(f"falante_{i}", foreground=getattr(tema, campo))
+        self.text.tag_configure("fala", spacing1=4, spacing3=0, foreground=tema.preview_fg)
+        self.text.tag_configure("gap_fala", font=self._gap_font)
+        # Legendas: tabulações fixas para o tempo e o texto (o texto que quebra
+        # linha continua alinhado embaixo dele).
+        linha_cue = int(app.font_read.metrics("linespace"))
+        self._cue_caps = (pill_cap(linha_cue, veu, fundo, True, self.text),
+                          pill_cap(linha_cue, veu, fundo, False, self.text))
+        numero_x = app.font_mono_small.measure(" 0000 ") + linha_cue + 10
+        texto_x = numero_x + app.font_mono_small.measure(" 00:00:00,000 --> 00:00:00,000 ") \
+            + linha_cue + 14
+        self.text.tag_configure("cue", tabs=(numero_x, texto_x), lmargin2=texto_x,
+                                spacing1=0, spacing3=0)
+        self.text.tag_configure("falante_cue", font=app.font_bold)
+        self.text.tag_configure("numero_pilula", font=app.font_mono_small, background=veu,
+                                foreground=tema.ink_soft)
+        barra = mix(fundo, tema.accent, 0.08)
+        self.text.tag_configure("secao_linha", background=barra, spacing1=5, spacing3=5)
+        self.text.tag_configure("regua_secao", elide=True)
+        self.text.tag_configure("gap_secao", font=self._gap_font)
+        alto_seta = int(app.font_mono.metrics("linespace"))
+        self._chevrons = (_chevron_image(alto_seta, tema.accent, barra, False, self.text),
+                          _chevron_image(alto_seta, tema.accent, barra, True, self.text))
         self.text.tag_configure("tempo", font=app.font_mono_small, foreground=tema.accent)
         self.text.tag_configure("numero", font=app.font_mono_small, foreground=tema.ink_soft,
                                 spacing1=10)
