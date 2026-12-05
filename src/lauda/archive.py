@@ -41,6 +41,29 @@ def write_archive(paths: OutputPaths) -> Path:
     return destino
 
 
+#: .data.json -> ((mtime_ns, tamanho), zip). O arquivo traz a transcrição
+#: inteira; as telas perguntam o zip dele várias vezes ao abrir o app.
+_ZIPS: dict[str, tuple[tuple[int, int], Path | None]] = {}
+
+
+def _zip_do_trabalho(data_json: Path) -> Path | None:
+    try:
+        info = data_json.stat()
+    except OSError:
+        return None
+    marca = (info.st_mtime_ns, info.st_size)
+    guardado = _ZIPS.get(str(data_json))
+    if guardado is not None and guardado[0] == marca:
+        return guardado[1]
+    try:
+        dados = json.loads(data_json.read_text(encoding="utf-8"))
+        zip_path: Path | None = Path(str((dados.get("outputs") or {})["zip"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        zip_path = None
+    _ZIPS[str(data_json)] = (marca, zip_path)
+    return zip_path
+
+
 def locate_job(work_dir: Path, stem: str) -> OutputPaths:
     """Os caminhos de um trabalho já feito, com a pasta dele se houver.
 
@@ -48,10 +71,8 @@ def locate_job(work_dir: Path, stem: str) -> OutputPaths:
     formato antigo, com o zip ao lado da pasta de trabalho.
     """
     legado = OutputPaths(base_dir=work_dir, stem=stem)
-    try:
-        dados = json.loads(legado.data_json.read_text(encoding="utf-8"))
-        zip_path = Path(str((dados.get("outputs") or {})["zip"]))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    zip_path = _zip_do_trabalho(legado.data_json)
+    if zip_path is None:
         return legado
     if zip_path.parent == work_dir.parent:
         return legado

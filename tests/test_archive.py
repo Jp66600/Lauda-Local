@@ -220,3 +220,25 @@ def test_sem_json_o_trabalho_e_o_do_formato_antigo(tmp_path: Path):
     base = tmp_path / WORK_DIRNAME
     base.mkdir()
     assert locate_job(base, "aula").archive == tmp_path / "aula.zip"
+
+
+def test_locate_job_nao_le_o_data_json_de_novo_se_ele_nao_mudou(tmp_path: Path, monkeypatch):
+    from lauda import archive
+
+    base = tmp_path / WORK_DIRNAME
+    base.mkdir()
+    pacote = tmp_path / "Lauda" / "aula_2026-12-05" / "aula_2026-12-05.zip"
+    dados = base / "aula.data.json"
+    dados.write_text(json.dumps({"outputs": {"zip": str(pacote)}}), encoding="utf-8")
+    leituras = []
+    original = archive.json.loads
+    monkeypatch.setattr(archive.json, "loads", lambda t: leituras.append(1) or original(t))
+
+    primeiro = locate_job(base, "aula")
+    segundo = locate_job(base, "aula")
+    assert primeiro == segundo and primeiro.job_dir == pacote.parent
+    assert len(leituras) == 1, "o mesmo arquivo, sem mudança, não é lido de novo"
+
+    dados.write_text(json.dumps({"outputs": {"zip": str(tmp_path / "aula.zip")}}) + " ",
+                     encoding="utf-8")
+    assert locate_job(base, "aula").job_dir is None, "mudou o arquivo: lê de novo"

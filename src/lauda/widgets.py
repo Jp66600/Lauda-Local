@@ -19,6 +19,7 @@ os usa — nem dos testes.
 from __future__ import annotations
 
 import contextlib
+import functools
 import itertools
 import math
 import tkinter as tk
@@ -112,6 +113,59 @@ def _draw_polygon_surface(
     )
 
 
+def _render_full(w: int, h: int, radius: int, fill: str, outline: str | None,
+                 outline_width: float, parent_bg: str) -> Any:
+    """Superfície inteira em 4x, reduzida no fim (o jeito caro, para peças pequenas)."""
+    k = _SUPERSAMPLE
+    image = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    ImageDraw.Draw(image).rounded_rectangle(
+        (0, 0, w * k - 1, h * k - 1),
+        radius=radius * k,
+        fill=_hex_to_rgb(fill),
+        outline=_hex_to_rgb(outline) if outline else None,
+        width=round(k * outline_width) if outline else 0,
+    )
+    image = image.resize((w, h), _LANCZOS)
+    # O Canvas não tem transparência: compomos sobre a cor do pai.
+    base = Image.new("RGBA", (w, h), (*_hex_to_rgb(parent_bg), 255))
+    base.alpha_composite(image)
+    return base.convert("RGB")
+
+
+@functools.lru_cache(maxsize=256)
+def _rounded_image(w: int, h: int, radius: int, fill: str, outline: str | None,
+                   outline_width: float, parent_bg: str) -> Any:
+    """Imagem (RGB) de uma superfície arredondada, pronta para o Canvas.
+
+    Só os cantos precisam do supersampling: desenhamos uma peça pequena com os
+    quatro cantos e esticamos as bordas retas (que são iguais em todo o
+    comprimento). O resultado bate com o desenho inteiro em 4x, e um cartão de
+    1100x700 sai em milissegundos em vez de ~100 ms. O cache evita refazer o
+    mesmo desenho (mesmo tamanho e cores) a cada <Configure>.
+    """
+    canto = min(radius, w // 2, h // 2) + 2
+    if 2 * canto + 1 >= w or 2 * canto + 1 >= h:
+        return _render_full(w, h, radius, fill, outline, outline_width, parent_bg)
+    lado = 2 * canto + 1
+    peca = _render_full(lado, lado, radius, fill, outline, outline_width, parent_bg)
+    saida = Image.new("RGB", (w, h), _hex_to_rgb(fill))
+    meio_w, meio_h = w - 2 * canto, h - 2 * canto
+    near = Image.Resampling.NEAREST if hasattr(Image, "Resampling") else Image.NEAREST
+    # cantos
+    saida.paste(peca.crop((0, 0, canto, canto)), (0, 0))
+    saida.paste(peca.crop((canto + 1, 0, lado, canto)), (w - canto, 0))
+    saida.paste(peca.crop((0, canto + 1, canto, lado)), (0, h - canto))
+    saida.paste(peca.crop((canto + 1, canto + 1, lado, lado)), (w - canto, h - canto))
+    # bordas retas, esticadas
+    saida.paste(peca.crop((canto, 0, canto + 1, canto)).resize((meio_w, canto), near), (canto, 0))
+    saida.paste(peca.crop((canto, canto + 1, canto + 1, lado)).resize((meio_w, canto), near),
+                (canto, h - canto))
+    saida.paste(peca.crop((0, canto, canto, canto + 1)).resize((canto, meio_h), near), (0, canto))
+    saida.paste(peca.crop((canto + 1, canto, lado, canto + 1)).resize((canto, meio_h), near),
+                (w - canto, canto))
+    return saida
+
+
 class RoundedSurface(tk.Canvas):
     """Base dos widgets: uma superfície arredondada que se redesenha sozinha."""
 
@@ -171,23 +225,9 @@ class RoundedSurface(tk.Canvas):
             self.tag_lower("surface")
             return
 
-        scale = _SUPERSAMPLE
-        image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
-        drawer = ImageDraw.Draw(image)
-        drawer.rounded_rectangle(
-            (0, 0, width * scale - 1, height * scale - 1),
-            radius=self._radius * scale,
-            fill=_hex_to_rgb(self._fill),
-            outline=_hex_to_rgb(self._outline) if self._outline else None,
-            width=round(scale * self._outline_width) if self._outline else 0,
-        )
-        image = image.resize((width, height), _LANCZOS)
-
-        # O Canvas não tem transparência: compomos sobre a cor do pai.
-        base = Image.new("RGBA", (width, height), (*_hex_to_rgb(self._parent_bg), 255))
-        base.alpha_composite(image)
-
-        self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
+        image = _rounded_image(width, height, self._radius, self._fill, self._outline,
+                               self._outline_width, self._parent_bg)
+        self._photo = ImageTk.PhotoImage(image, master=self)
         self.create_image(0, 0, image=self._photo, anchor="nw", tags="surface")
         self.tag_lower("surface")
 

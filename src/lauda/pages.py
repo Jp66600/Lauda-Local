@@ -89,6 +89,15 @@ def _cues(conteudo: str) -> list[tuple[str, str, str]]:
     return falas
 
 
+def _data_mark(arquivo: Path, sufixo: str) -> tuple[int, int] | None:
+    """Data e tamanho do .data.json ao lado (falantes e horários vêm dele)."""
+    try:
+        info = Path(str(arquivo)[: -len(sufixo)] + ".data.json").stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
 def _hms(segundos: float) -> str:
     total = int(segundos)
     return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
@@ -455,6 +464,7 @@ class FileTabsPage:
         self.text.configure(yscrollcommand=self.text_scroll.set)
         self.text.bind("<Configure>", self._on_text_resized, add="+")
         self._raw = ""
+        self._drawn: tuple[Any, ...] | None = None
         self._windows: list[tk.Canvas] = []
         self._pill_cache: dict[tuple[int, int], Any] = {}
         self._images: dict[str, Any] = {}
@@ -688,7 +698,12 @@ class FileTabsPage:
         except OSError as exc:
             conteudo = f"Não consegui ler o arquivo:\n{caminho}\n\n{exc}"
         self._raw = conteudo
-        self._render(conteudo or "(Arquivo vazio)", entrada.suffix, entrada.path)
+        # Desenhar o laudo custa caro (milhares de imagens no Text); se nada
+        # mudou desde o último desenho, o que está na tela já está certo.
+        chave = (caminho, conteudo, self.app.theme, _data_mark(entrada.path, entrada.suffix))
+        if chave != self._drawn:
+            self._render(conteudo or "(Arquivo vazio)", entrada.suffix, entrada.path)
+            self._drawn = chave
         self.name_label.configure(text=entrada.details[0] if entrada.details else entrada.label)
         self.path_label.configure(text=caminho)
         pilulas = list(entrada.details[1:])
@@ -703,6 +718,7 @@ class FileTabsPage:
     # ------------------------------------------------------ texto formatado --
     def _clear(self) -> None:
         """Esvazia o texto e solta as pílulas e imagens da renderização anterior."""
+        self._drawn = None
         for janela in self._windows:
             janela.destroy()
         self._windows = []

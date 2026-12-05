@@ -138,8 +138,8 @@ def test_processa_e_mostra_a_previa_na_janela(app, silent_video: Path, tmp_path:
     assert app.result is not None, "o resultado não chegou à interface"
 
     previa = app.page_report.text.get("1.0", "end-1c")
-    assert "LAUDA LOCAL" in previa, "o relatório não foi carregado na prévia"
-    assert "1. IDENTIDADE DO ARQUIVO" in previa
+    # Na tela o laudo começa direto nas seções (o topo repete o cabeçalho).
+    assert "1. Identidade do arquivo" in previa, "o relatório não foi carregado na prévia"
     assert silent_video.name in previa
 
     # 0.20: os arquivos gerados ficam no laudo; a página Arquivos mostra o trabalho na tabela.
@@ -206,12 +206,14 @@ def test_o_modo_escuro_repinta_a_previa(app):
     app.set_theme("escuro")
     escuro = app.page_report.text.cget("background")
 
-    assert claro.lower() == LIGHT.preview_bg.lower()
-    assert escuro.lower() == DARK.preview_bg.lower()
-    assert app.page_report.text.cget("foreground").lower() == DARK.preview_fg.lower()
+    # As páginas de resultado leem no papel, como no protótipo da 0.20.
+    assert claro.lower() == LIGHT.paper.lower()
+    assert escuro.lower() == DARK.paper.lower()
+    assert app.page_report.text.cget("foreground").lower() == DARK.ink.lower()
     # Todas as abas, não só a que estava visível.
+    escuros = {DARK.paper.lower(), DARK.preview_bg.lower()}
     for widget in app._texts:
-        assert widget.cget("background").lower() == DARK.preview_bg.lower()
+        assert widget.cget("background").lower() in escuros
 
 
 def test_a_escolha_de_tema_fica_guardada(app, tmp_path: Path):
@@ -3928,3 +3930,17 @@ def test_ollama_mostra_o_modelo_em_pilula_mono(app):
     assert pilula.winfo_manager() == "pack"
     app._on_ollama((None, "fora do ar"))
     assert pilula.winfo_manager() == ""
+
+
+def test_mostrar_de_novo_o_mesmo_arquivo_nao_redesenha(app, monkeypatch):
+    _saida(app, "aula", ".report.txt", LAUDO_TESTE)
+    pagina = app.page_report
+    pagina.rebuild()
+    desenhos = []
+    original = pagina._render
+    monkeypatch.setattr(pagina, "_render", lambda *a, **k: desenhos.append(1) or original(*a, **k))
+
+    pagina.rebuild()
+    assert desenhos == [], "mesmo arquivo, mesmo conteúdo, mesmo tema: nada a redesenhar"
+    app.set_theme("escuro")
+    assert desenhos, "trocou o tema: redesenha"
