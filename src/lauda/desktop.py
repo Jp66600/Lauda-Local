@@ -392,7 +392,6 @@ class LaudaApp:
         self._last_stage: str | None = None
         self._job_started: float | None = None
         self._eta_seconds: float | None = None
-        self._last_job_block = ""
         self._transcript_current: str | None = None
         self._last_output_dir = ""
 
@@ -1564,7 +1563,6 @@ class LaudaApp:
         velocidade, cobertura, avisos e confiança.
         """
         self.page_files = FilesPage(self)
-        self.text_files = self.page_files.text
         self.button_history_open = self.page_files.button_open
         self.button_history_clear = self.page_files.button_clear
         card = self.page_files.card
@@ -1613,7 +1611,6 @@ class LaudaApp:
         ):
             return
         history.clear()
-        self._last_job_block = ""
         self._refresh_files_page()
         log.info("Histórico apagado a pedido do usuário.")
 
@@ -3272,12 +3269,8 @@ class LaudaApp:
         self.go_button.configure(state="normal", text="Processar")
         self._clear_pause()
 
-        # Antes do bloco da página "Arquivos": é aqui que a cópia da legenda
-        # ao lado do vídeo acontece, e ela precisa aparecer na lista deste
-        # trabalho — não na do próximo.
         self._after_job(result)
 
-        self._last_job_block = self._job_block(result)
         history.record(history.entry_from_result(result, self.folder_var.get()))
         self._refresh_files_page()
 
@@ -3316,42 +3309,6 @@ class LaudaApp:
             log.warning("Cobertura de %.1f%% — %d trecho(s) sem texto.",
                         (result.coverage.ratio or 0) * 100, len(result.coverage.gaps))
         self._advance_queue()
-
-    def _job_block(self, result: JobResult) -> str:
-        """O resumo do trabalho recém-terminado, no topo da página "Arquivos"."""
-        lines = ["ARQUIVOS GERADOS", ""]
-        for kind in sorted(result.outputs):
-            lines.append(f"  {kind:<16} {result.outputs[kind]}")
-        for extra in self._extra_outputs:
-            lines.append(f"  {'cópia':<16} {extra}")
-        lines += ["", "RESUMO DO PROCESSAMENTO", ""]
-        lines += [
-            f"  Duração do arquivo   {_num(result.probe.duration or 0)} s",
-            f"  Tempo de trabalho    {_num(result.processing.elapsed_seconds)} s "
-            f"({_num(result.processing.realtime_factor or 0, 2)}x tempo real)",
-            f"  Modelo               {result.processing.model} em {result.processing.device}",
-            f"  Idioma               {result.language.code or '-'}",
-            f"  Palavras             {result.stats.words}",
-            f"  Trechos              {len(result.segments)}",
-        ]
-        if result.diarization.available:
-            lines.append(f"  Falantes             {result.diarization.speaker_count}")
-        if result.coverage.analyzed and result.coverage.ratio is not None:
-            buracos = len(result.coverage.gaps)
-            detalhe = (
-                "nenhum trecho fora do silêncio" if not buracos
-                else f"{buracos} trecho(s) sem texto, {result.coverage.gap_seconds:.0f} s"
-            )
-            lines.append(
-                f"  Cobertura            {result.coverage.ratio * 100:.1f}%  ({detalhe})"
-            )
-        if result.partial_failures:
-            lines += ["", "AVISOS", ""]
-            lines += [f"  - {failure}" for failure in result.partial_failures]
-        if self.recovery_messages:
-            lines += ["", "RECUPERACAO", ""]
-            lines += [f"  - {message}" for message in self.recovery_messages]
-        return "\n".join(lines)
 
     def _copy_subtitles_beside_source(self, result: JobResult) -> list[str]:
         """Copia .srt/.vtt para a pasta do arquivo de origem.

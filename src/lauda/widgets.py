@@ -1831,8 +1831,11 @@ class SegmentedPill(tk.Canvas):
     def __init__(
         self, master: tk.Misc, *, options: list[str], values: list[str],
         variable: tk.StringVar, font: Any = None, height: int = 36,
-        parent_bg: str = "#FFFFFF", **kwargs: Any,
+        parent_bg: str = "#FFFFFF", natural_pad: int | None = None, **kwargs: Any,
     ) -> None:
+        #: Com `natural_pad`, cada opção tem a largura do texto + 2×natural_pad
+        #: (como no protótipo); sem ele, todas as opções têm a mesma largura.
+        self._natural_pad = natural_pad
         self._labels = list(options)
         self._values = list(values)
         self._variable = variable
@@ -1890,9 +1893,22 @@ class SegmentedPill(tk.Canvas):
         self._click_index(self.index + delta)
         return "break"
 
+    def natural_width(self) -> int:
+        """Largura que cabe as opções no tamanho natural (só com `natural_pad`)."""
+        pad = self._natural_pad or 0
+        textos = sum(self._font.measure(t) + 2 * pad for t in self._labels)
+        return textos + 2 * self.PAD + (len(self._labels) - 1) * self.GAP
+
     def _segments(self) -> list[tuple[float, float, float, float]]:
         largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
         n = len(self._labels)
+        if self._natural_pad is not None and self._font is not None:
+            saida, x = [], float(self.PAD)
+            for texto in self._labels:
+                w = self._font.measure(texto) + 2 * self._natural_pad
+                saida.append((x, float(self.PAD), x + w, altura - self.PAD))
+                x += w + self.GAP
+            return saida
         w = (largura - 2 * self.PAD - (n - 1) * self.GAP) / n
         return [
             (self.PAD + i * (w + self.GAP), self.PAD,
