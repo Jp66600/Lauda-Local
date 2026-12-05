@@ -6,6 +6,21 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ### Mudado
 
+- **As 7 telas iguais ao protótipo** (`telas-0.20.html`), claro e escuro:
+  Avisos (largura fixa, "Copiar detalhes" no erro, fundo escurecido onde o
+  sistema deixa), Relatório em cartões que abrem e fecham, Transcrição com
+  falante e horário em pílula, Legendas com seletor .srt/.vtt e uma fala por
+  linha, Arquivos em tabela, Configurações, Desempenho e a janela "seu
+  computador", Ajuda e Registro (pílulas de nível com contorno). Na tela, o
+  relatório começa direto nas seções; o arquivo .txt não muda.
+- **Abertura 4x mais rápida** (cerca de 10,8 s para 2,7 s): as superfícies
+  arredondadas só fazem supersampling nos cantos e guardam a imagem pronta; as
+  páginas de resultado não redesenham o que não mudou; o caminho do zip de cada
+  trabalho fica em cache.
+- **Linux: fonte suavizada.** O Python do `uv` vem com Tk sem Xft (só a fonte
+  bitmap `fixed`); o ambiente `.venv-xft` usa um Tk 8.6 compilado com Xft, que
+  enxerga Noto Sans e a fonte mono do sistema.
+
 - **Ícones novos.** Os 14 ícones da interface agora vêm de SVGs
   (`src/lauda/resources/icons/svg/`, traço 1,75 em grade 24 × 24). O Tk não lê
   SVG nem suaviza linhas, então `scripts/make_icons.py` gera PNGs 256 × 256 com
