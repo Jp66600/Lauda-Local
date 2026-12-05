@@ -1109,8 +1109,9 @@ def test_o_interruptor_do_ollama_explica_o_que_faz(app):
     assert "Integrar com Ollama" in rotulos
 
     tela = " ".join(textos(app.tab_job))
-    assert "NÃO usa Ollama" in tela, "precisa dizer que a transcrição não depende dele"
-    assert "qwen3:14b" in tela, "e qual modelo ele vai querer"
+    assert "Não interfere na legenda" in tela, "a transcrição não depende dele"
+    assert "sem IA de texto" in tela, "e o que acontece desligado"
+    assert app.ollama_model_pill._text == "Modelo: qwen3:14b", "e qual modelo ele quer"
 
 
 # --------------------------------------------------------------------------- #
@@ -2639,3 +2640,110 @@ def test_teclado_foca_e_alterna(app, qual):
         assert tecla in widget.bind()
     widget._toggle(None)
     assert variavel.get() is (not antes)
+
+
+# ------------------------------ tamanho das legendas (segmentado) + Ollama
+DICAS_TAMANHO = [
+    "Curta (1-2 s) - ideal com tempo das palavras ligado.",
+    "Equilibrada (5-8 s) - padrão para .srt e .vtt.",
+    "Longa (até 1 min) - menos quebras de linha na tela.",
+]
+
+
+def test_tamanho_das_legendas_e_um_segmentado(app):
+    from lauda.cues import DENSITY_LABELS
+    from lauda.widgets import SegmentedPill
+
+    seg = app.density_segments
+    assert isinstance(seg, SegmentedPill)
+    assert seg.labels == ["Curta", "Equilibrada", "Longa"]
+    assert seg.index == 1 and app.density_var.get() == DENSITY_LABELS[1][0]
+    assert app.density_hint.cget("text") == DICAS_TAMANHO[1]
+
+
+def test_clicar_no_segmento_troca_tamanho_e_dica(app):
+    from lauda.cues import DENSITY_LABELS
+
+    for i in (0, 2, 1):
+        app.density_segments.select(i)
+        assert app.density_var.get() == DENSITY_LABELS[i][0]
+        assert app.density_hint.cget("text") == DICAS_TAMANHO[i]
+
+
+def test_preferencia_salva_move_o_segmento(app):
+    from lauda.cues import DENSITY_LABELS
+
+    app.density_var.set(DENSITY_LABELS[2][0])
+    assert app.density_segments.index == 2
+    assert app.density_hint.cget("text") == DICAS_TAMANHO[2]
+
+
+def test_dicas_sem_caracteres_que_a_fonte_bitmap_nao_tem():
+    for dica in [*DICAS_TAMANHO, "Desligado - gera transcrição e legenda sem IA de texto."]:
+        assert "—" not in dica and "–" not in dica and "…" not in dica
+
+
+def test_teclado_move_o_segmento(app):
+    seg = app.density_segments
+    assert str(seg.cget("takefocus")) == "1"
+    assert "<Key-Left>" in seg.bind() and "<Key-Right>" in seg.bind()
+    seg._step(-1)
+    assert seg.index == 0
+    seg._step(-1)
+    assert seg.index == 0, "não dá a volta"
+    seg._step(1)
+    assert seg.index == 1
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_segmentado(app, tema):
+    app.set_theme(tema)
+    t, seg = app.theme, app.density_segments
+    assert seg._colors["track"] == t.surface and seg._colors["border"] == t.line
+    assert seg._colors["active"] == t.accent
+    assert seg._colors["active_fg"] == (t.canvas if t.dark else t.primary_text)
+    assert seg._colors["fg"] == t.ink_soft and seg._parent_bg == t.paper
+
+
+def test_segmentado_desliga_sem_formato_de_legenda(app):
+    seg = app.density_segments
+    app.var_srt.set(False)
+    app.var_vtt.set(False)
+    assert seg.enabled is False
+    seg._click_index(0)
+    assert seg.index == 1, "desligado não troca"
+    app.var_vtt.set(True)
+    assert seg.enabled is True
+
+
+def test_cartao_do_ollama_recolhe_e_expande(app):
+    from lauda.widgets import ToggleSwitch
+
+    cab = app.ollama_header
+    assert isinstance(cab, ToggleSwitch) and cab._text == "Integrar com Ollama"
+    app.var_summarize.set(False)
+    assert app.ollama_off_hint.winfo_manager() and not app.ollama_body.winfo_manager()
+    assert app.ollama_off_hint.cget("text") == (
+        "Desligado - gera transcrição e legenda sem IA de texto."
+    )
+    _clique(cab)
+    assert app.var_summarize.get() is True
+    assert app.ollama_body.winfo_manager() and not app.ollama_off_hint.winfo_manager()
+    assert app.ollama_hint.cget("text") == (
+        "Acrescenta resumo, tópicos e itens de ação ao laudo. Não interfere na legenda."
+    )
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_cartao_do_ollama(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t, card = app.theme, app.ollama_card
+    app.var_summarize.set(False)
+    assert (card._fill, card._outline, card._parent_bg) == (t.surface, t.line, t.paper)
+    app.var_summarize.set(True)
+    assert card._outline == mix(t.line, t.accent, 0.45)
+    assert app.ollama_header._background == t.surface
+    pill = app.ollama_model_pill
+    assert (pill._fill, pill._outline, pill._parent_bg) == (t.nav_active, t.line, t.surface)

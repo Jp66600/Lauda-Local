@@ -31,6 +31,13 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   ligada ganha fundo `surface` e borda `line`; tudo desenhado com
   supersampling 4×, cores do tema, foco por `Tab` e alternância por
   `Espaço`/`Enter`.
+- **Tamanho das legendas** vira seletor segmentado em pílula (Curta /
+  Equilibrada / Longa) com uma linha de dica que muda na hora; fica apagado
+  quando nenhum formato de legenda está ligado. As preferências salvas
+  continuam valendo (a variável guarda os mesmos rótulos de antes).
+- **Integrar com Ollama** num subcartão que recolhe: desligado mostra uma
+  linha ("gera transcrição e legenda sem IA de texto"); ligado mostra o que
+  ele acrescenta e o selo do modelo (`Modelo: qwen3:14b`).
 
 ### Corrigido
 

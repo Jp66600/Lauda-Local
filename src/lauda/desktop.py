@@ -73,6 +73,7 @@ from .utils import human_size
 from .widgets import (
     DropZone,
     FormatChip,
+    OptionCard,
     RoundedButton,
     RoundedCard,
     RoundedField,
@@ -80,8 +81,10 @@ from .widgets import (
     RoundedScrollbar,
     RoundedSlider,
     RoundedTabs,
+    SegmentedPill,
     SideNav,
     Stepper,
+    TextPill,
     ToggleSwitch,
     draw_icon,
     mix,
@@ -155,6 +158,14 @@ MODEL_LABELS: list[tuple[str, str]] = [
 #: medido em GPU de 4 GB; acima disso o ganho some e a VRAM aperta.
 #: So para a copy do interruptor. O valor de verdade vem de JobOptions;
 #: aqui e apenas o que a tela mostra quando ninguem mexeu em nada.
+#: Dica de cada tamanho de legenda, na ordem de DENSITY_LABELS. Hífen simples:
+#: a fonte bitmap do Tk no Linux não tem "–" nem "—".
+DENSITY_HINTS = (
+    "Curta (1-2 s) - ideal com tempo das palavras ligado.",
+    "Equilibrada (5-8 s) - padrão para .srt e .vtt.",
+    "Longa (até 1 min) - menos quebras de linha na tela.",
+)
+
 DEFAULT_OLLAMA_MODEL = JobOptions(
     input_path=Path("-"), output_dir=Path("-")
 ).ollama_model
@@ -377,6 +388,7 @@ class LaudaApp:
         self._fields: list[RoundedField] = []
         self._switches: list[ToggleSwitch] = []
         self._chips: list[FormatChip] = []
+        self._surface_frames: list[tk.Frame] = []
         self._scrollbars: list[RoundedScrollbar] = []
         self._thumbnail: Any = None  # a referência precisa sobreviver ao coletor
         self.machine: MachineCheck | None = None
@@ -484,6 +496,8 @@ class LaudaApp:
                         font=self.font_step)
         style.configure("Hint.TLabel", background=theme.paper, foreground=theme.ink_soft,
                         font=self.font_small)
+        style.configure("SurfaceHint.TLabel", background=theme.surface,
+                        foreground=theme.ink_soft, font=self.font_small)
         style.configure("Title.TLabel", background=theme.canvas, foreground=theme.ink,
                         font=self.font_title)
         style.configure("Subtitle.TLabel", background=theme.canvas,
@@ -519,14 +533,16 @@ class LaudaApp:
 
         # ------------------------------------------- superfícies arredondadas --
         for switch in self._switches:
+            dentro = switch is getattr(self, "ollama_header", None)
             switch.apply_theme(
-                background=theme.paper,
+                background=theme.surface if dentro else theme.paper,
                 on_color=theme.accent,
                 off_color=theme.muted,
                 knob=theme.primary_text,
                 foreground=theme.ink,
                 row_on=theme.surface,
-                row_border=theme.line,
+                row_border=theme.surface if dentro else theme.line,
+                row_hover=theme.surface if dentro else None,
             )
         for chip in self._chips:
             chip.apply_theme(
@@ -539,6 +555,22 @@ class LaudaApp:
                 fg_on=theme.accent,
                 parent_bg=theme.paper,
             )
+        for quadro in self._surface_frames:
+            quadro.configure(background=theme.surface)
+        if hasattr(self, "density_segments"):
+            self.density_segments.apply_theme(
+                track=theme.surface, border=theme.line, active=theme.accent,
+                active_fg=theme.canvas if theme.dark else theme.primary_text,
+                fg=theme.ink_soft, fg_hover=theme.ink,
+                hover=mix(theme.surface, theme.nav_active, 0.6), muted=theme.muted,
+                parent_bg=theme.paper,
+            )
+        if hasattr(self, "ollama_model_pill"):
+            self.ollama_model_pill.apply_theme(
+                fill=theme.nav_active, outline=theme.line, foreground=theme.ink,
+                parent_bg=theme.surface,
+            )
+        self._paint_ollama_card()
 
         for shell in self._shells:
             shell.configure(background=theme.canvas)
@@ -1099,31 +1131,28 @@ class LaudaApp:
         # O tamanho da legenda era acidente de como o modelo cortou os trechos:
         # em qualidade baixa saía uma legenda para o vídeo inteiro. Agora é
         # escolha, e ela fica junto dos formatos de legenda.
-        ttk.Label(body, text="Tamanho das legendas", style="Card.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(10, 0)
+        ttk.Label(body, text="Tamanho das legendas", style="Section.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(12, 6)
         )
         row += 1
         self.density_var = tk.StringVar(value=DENSITY_LABELS[1][0])
-        campo_densidade = RoundedField(
-            body, height=38, parent_bg=self.theme.paper, icon="transcript",
-            icon_color=self.theme.ink_soft,
+        self.density_segments = SegmentedPill(
+            body, options=["Curta", "Equilibrada", "Longa"],
+            values=[label for label, _ in DENSITY_LABELS], variable=self.density_var,
+            font=self.font_bold, parent_bg=self.theme.paper,
         )
-        campo_densidade.grid(row=row, column=0, sticky="ew", pady=(4, 2))
-        campo_densidade.attach(
-            ttk.Combobox(
-                campo_densidade, textvariable=self.density_var, state="readonly",
-                values=[label for label, _ in DENSITY_LABELS], font=self.font_body,
-            )
-        )
-        self._fields.append(campo_densidade)
+        self.density_segments.grid(row=row, column=0, sticky="ew")
         row += 1
-        ttk.Label(
-            body,
-            text="Vale para .srt e .vtt. As curtas ficam bem sincronizadas com "
-            "\"marcar o tempo das palavras\" ligado.",
-            style="Hint.TLabel", wraplength=300, justify="left",
-        ).grid(row=row, column=0, sticky="w", pady=(0, 4))
+        self.density_hint = ttk.Label(body, style="Hint.TLabel", justify="left")
+        self.density_hint.grid(row=row, column=0, sticky="w", pady=(6, 4))
         row += 1
+        self.density_var.trace_add("write", lambda *_a: self._update_density_hint())
+        self._update_density_hint()
+        # Sem formato de legenda ligado, o tamanho não vale para nada.
+        for variavel in (self.var_srt, self.var_vtt):
+            variavel.trace_add("write", lambda *_a: self.density_segments.set_enabled(
+                bool(self.var_srt.get() or self.var_vtt.get())
+            ))
 
         ttk.Label(body, text="Processamento e arquivo", style="Section.TLabel").grid(
             row=row, column=0, sticky="w", pady=(10, 4)
@@ -1139,26 +1168,48 @@ class LaudaApp:
             row += 1
 
         row = self._divider(body, row)
-        self._switch(body, row, "Integrar com Ollama", self.var_summarize)
+        # Ollama num subcartão: desligado, uma linha só; ligado, o que ele faz e
+        # o modelo que vai usar.
+        self.ollama_card = OptionCard(body, parent_bg=self.theme.paper,
+                                      fill=self.theme.surface, outline=self.theme.line)
+        self.ollama_card.grid(row=row, column=0, sticky="ew")
         row += 1
-        # A pergunta que ninguém conseguia responder olhando o interruptor:
-        # "quando eu desligo isso?". A resposta é curta e cabe aqui embaixo.
-        # Sem quebras fixas: a linha acompanha a largura do painel, senão o
-        # texto passa da borda quando a fonte é mais larga que a do Windows.
-        self.ollama_hint = ttk.Label(
-            body,
-            text=(
-                "Ollama é a IA de texto: acrescenta resumo, tópicos e itens de ação. "
-                "A transcrição da fala NÃO usa Ollama — desligar não atrapalha a "
-                f"legenda. Modelo padrão: {DEFAULT_OLLAMA_MODEL}."
-            ),
-            style="Hint.TLabel",
-            justify="left",
-            wraplength=320,
+        corpo = self.ollama_card.body
+        corpo.columnconfigure(0, weight=1)
+        self.ollama_header = ToggleSwitch(
+            corpo, text="Integrar com Ollama", variable=self.var_summarize,
+            font=self.font_bold, background=self.theme.surface, pad=(0, 2),
         )
-        self.ollama_hint.grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 0))
-        _bind_dynamic_wrap(self.ollama_hint, body)
-        row += 1
+        self.ollama_header.grid(row=0, column=0, sticky="ew")
+        self._switches.append(self.ollama_header)
+        self.ollama_off_hint = ttk.Label(
+            corpo, text="Desligado - gera transcrição e legenda sem IA de texto.",
+            style="SurfaceHint.TLabel", justify="left",
+        )
+        self.ollama_off_hint.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        _bind_dynamic_wrap(self.ollama_off_hint, corpo, padding=0)
+        self.ollama_body = tk.Frame(corpo, background=self.theme.surface)
+        self.ollama_body.grid(row=2, column=0, sticky="ew")
+        self.ollama_body.columnconfigure(0, weight=1)
+        self._surface_frames.append(self.ollama_body)
+        divisor = tk.Frame(self.ollama_body, height=1, background=self.theme.line)
+        divisor.grid(row=0, column=0, sticky="ew", pady=10)
+        self._dividers.append(divisor)
+        self.ollama_hint = ttk.Label(
+            self.ollama_body,
+            text="Acrescenta resumo, tópicos e itens de ação ao laudo. "
+            "Não interfere na legenda.",
+            style="SurfaceHint.TLabel", justify="left", wraplength=300,
+        )
+        self.ollama_hint.grid(row=1, column=0, sticky="w")
+        _bind_dynamic_wrap(self.ollama_hint, self.ollama_body, padding=0)
+        self.ollama_model_pill = TextPill(
+            self.ollama_body, text=f"Modelo: {DEFAULT_OLLAMA_MODEL}", font=self.font_mono,
+            parent_bg=self.theme.surface, fill=self.theme.nav_active, outline=self.theme.line,
+        )
+        self.ollama_model_pill.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.var_summarize.trace_add("write", lambda *_a: self._paint_ollama_card())
+        self._paint_ollama_card()
         row = self._divider(body, row)
 
         ttk.Label(body, text="Pasta de saída", style="Card.TLabel").grid(
@@ -1185,6 +1236,27 @@ class LaudaApp:
         )
         botao_pasta.grid(row=0, column=1, padx=(8, 0))
         self._buttons.append(botao_pasta)
+
+    def _update_density_hint(self) -> None:
+        self.density_hint.configure(text=DENSITY_HINTS[self.density_segments.index])
+
+    def _paint_ollama_card(self) -> None:
+        """Expande ou recolhe o subcartão do Ollama e acerta a borda."""
+        if not hasattr(self, "ollama_card"):
+            return
+        ligado = bool(self.var_summarize.get())
+        t = self.theme
+        self.ollama_card.apply_theme(
+            fill=t.surface, outline=mix(t.line, t.accent, 0.45) if ligado else t.line,
+            parent_bg=t.paper,
+        )
+        if ligado:
+            self.ollama_off_hint.grid_remove()
+            self.ollama_body.grid()
+        else:
+            self.ollama_body.grid_remove()
+            self.ollama_off_hint.grid()
+        self.ollama_card._fit_height()
 
     def _switch(
         self, parent: tk.Misc, row: int, text: str, variable: tk.BooleanVar,

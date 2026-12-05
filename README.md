@@ -63,6 +63,8 @@ A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
 - Botões "Processar" e "Pausar" em pílula, alinhados com as etapas.
 - Recursos em dois grupos: chips para os formatos de legenda e linhas
   clicáveis com chave compacta para o resto.
+- Tamanho das legendas em seletor segmentado; Ollama num subcartão que
+  recolhe quando desligado.
 
 **0.19.0-beta**
 - Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,

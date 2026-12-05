@@ -1575,8 +1575,11 @@ class ToggleSwitch(tk.Canvas):
         row_on: str = "#F7F9FC",
         row_border: str = "#D9DEE7",
         row_hover: str | None = None,
+        pad: tuple[int, int] | None = None,
         **kwargs: Any,
     ) -> None:
+        if pad is not None:
+            self.PAD = pad
         self._text = text
         self._variable = variable
         self._command = command
@@ -1809,6 +1812,223 @@ class FormatChip(RoundedSurface):
         self._parent_bg = parent_bg
         tk.Canvas.configure(self, background=parent_bg)
         self._restyle()
+
+
+class SegmentedPill(tk.Canvas):
+    """Seletor segmentado em pílula: N opções iguais, uma ativa.
+
+    `variable` guarda `values[i]` da opção ativa (assim preferências salvas com
+    os rótulos antigos continuam valendo). Clique escolhe; `Tab` foca e as
+    setas andam. Desligado (`set_enabled(False)`), as cores puxam para `muted`
+    e o clique não troca nada. Desenhado com Pillow (supersampling 4×).
+    """
+
+    PAD = 4
+    GAP = 4
+
+    def __init__(
+        self, master: tk.Misc, *, options: list[str], values: list[str],
+        variable: tk.StringVar, font: Any = None, height: int = 36,
+        parent_bg: str = "#FFFFFF", **kwargs: Any,
+    ) -> None:
+        self._labels = list(options)
+        self._values = list(values)
+        self._variable = variable
+        self._font = font
+        self._parent_bg = parent_bg
+        self._hover: int | None = None
+        self._enabled = True
+        self._focused = False
+        self._photo: Any = None
+        self._colors = {
+            "track": "#F7F9FC", "border": "#D9DEE7", "active": "#1F7A73",
+            "active_fg": "#FFFFFF", "fg": "#4A5163", "fg_hover": "#12151C",
+            "hover": "#FBFCFE", "muted": "#BFC7D4",
+        }
+        super().__init__(
+            master, highlightthickness=0, borderwidth=0, background=parent_bg,
+            height=height, takefocus=1, **kwargs,
+        )
+        self.bind("<Configure>", lambda _e: self.redraw(), add="+")
+        self.bind("<Button-1>", lambda e: self._click_index(self._index_at(e.x)), add="+")
+        self.bind("<Motion>", self._motion, add="+")
+        self.bind("<Leave>", self._leave, add="+")
+        self.bind("<Key-Left>", lambda _e: self._step(-1), add="+")
+        self.bind("<Key-Right>", lambda _e: self._step(1), add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        variable.trace_add("write", lambda *_a: self.redraw())
+
+    @property
+    def labels(self) -> list[str]:
+        return list(self._labels)
+
+    @property
+    def index(self) -> int:
+        valor = self._variable.get()
+        return self._values.index(valor) if valor in self._values else 0
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def select(self, index: int) -> None:
+        self._variable.set(self._values[max(0, min(len(self._values) - 1, index))])
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = enabled
+        self.configure(takefocus=1 if enabled else 0, cursor="hand2" if enabled else "")
+        self.redraw()
+
+    def _click_index(self, index: int | None) -> None:
+        if self._enabled and index is not None:
+            self.select(index)
+
+    def _step(self, delta: int) -> str:
+        self._click_index(self.index + delta)
+        return "break"
+
+    def _segments(self) -> list[tuple[float, float, float, float]]:
+        largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
+        n = len(self._labels)
+        w = (largura - 2 * self.PAD - (n - 1) * self.GAP) / n
+        return [
+            (self.PAD + i * (w + self.GAP), self.PAD,
+             self.PAD + i * (w + self.GAP) + w, altura - self.PAD)
+            for i in range(n)
+        ]
+
+    def _index_at(self, x: float) -> int | None:
+        for i, (x1, _y1, x2, _y2) in enumerate(self._segments()):
+            if x1 - self.GAP / 2 <= x <= x2 + self.GAP / 2:
+                return i
+        return None
+
+    def _motion(self, event: tk.Event) -> None:
+        novo = self._index_at(event.x) if self._enabled else None
+        if novo != self._hover:
+            self._hover = novo
+            self.redraw()
+
+    def _leave(self, _event: tk.Event | None) -> None:
+        self._hover = None
+        self.redraw()
+
+    def _set_focus(self, focado: bool) -> None:
+        self._focused = focado
+        self.redraw()
+
+    def redraw(self) -> None:
+        self.delete("all")
+        largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
+        if largura <= 1 or altura <= 1:
+            return
+        c = dict(self._colors)
+        if not self._enabled:
+            for chave in ("active", "fg", "border"):
+                c[chave] = mix(c[chave], c["muted"], 0.6)
+            c["active_fg"] = mix(c["active_fg"], c["muted"], 0.4)
+        borda = c["active"] if self._focused and self._enabled else c["border"]
+        atual = self.index
+        segmentos = self._segments()
+        if _HAS_PIL:
+            k = _SUPERSAMPLE
+            camada = Image.new("RGBA", (largura * k, altura * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(camada)
+            d.rounded_rectangle(
+                (0, 0, largura * k - 1, altura * k - 1), radius=altura * k // 2,
+                fill=_hex_to_rgb(c["track"]), outline=_hex_to_rgb(borda), width=k,
+            )
+            for i, (x1, y1, x2, y2) in enumerate(segmentos):
+                cor = c["active"] if i == atual else c["hover"] if i == self._hover else None
+                if cor:
+                    d.rounded_rectangle(
+                        (x1 * k, y1 * k, x2 * k - 1, y2 * k - 1),
+                        radius=int((y2 - y1) * k // 2), fill=_hex_to_rgb(cor),
+                    )
+            camada = camada.resize((largura, altura), _LANCZOS)
+            base = Image.new("RGBA", (largura, altura), (*_hex_to_rgb(self._parent_bg), 255))
+            base.alpha_composite(camada)
+            self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
+            self.create_image(0, 0, image=self._photo, anchor="nw")
+        else:  # pragma: no cover - sem Pillow
+            self.create_rectangle(0, 0, largura, altura, fill=c["track"], outline=borda)
+            x1, y1, x2, y2 = segmentos[atual]
+            self.create_rectangle(x1, y1, x2, y2, fill=c["active"], outline=c["active"])
+        for i, (x1, y1, x2, y2) in enumerate(segmentos):
+            cor = (c["active_fg"] if i == atual
+                   else c["fg_hover"] if i == self._hover else c["fg"])
+            self.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=self._labels[i],
+                             font=self._font, fill=cor)
+
+    def apply_theme(
+        self, *, track: str, border: str, active: str, active_fg: str, fg: str,
+        fg_hover: str, hover: str, muted: str, parent_bg: str,
+    ) -> None:
+        self._colors = {
+            "track": track, "border": border, "active": active, "active_fg": active_fg,
+            "fg": fg, "fg_hover": fg_hover, "hover": hover, "muted": muted,
+        }
+        self._parent_bg = parent_bg
+        tk.Canvas.configure(self, background=parent_bg)
+        self.redraw()
+
+
+class OptionCard(RoundedSurface):
+    """Subcartão arredondado cuja altura acompanha o conteúdo de `card.body`.
+
+    Serve para blocos que recolhem e expandem (ex.: o do Ollama): ao esconder ou
+    mostrar algo dentro do corpo, o cartão encolhe ou cresce junto.
+    """
+
+    def __init__(
+        self, master: tk.Misc, *, padding: tuple[int, int] = (14, 12), radius: int = 12,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(master, radius=radius, height=2 * padding[1] + 1, **kwargs)
+        self._pad = padding
+        self.body = tk.Frame(self, background=self._fill, highlightthickness=0, bd=0)
+        self._window = self.create_window(padding[0], padding[1], window=self.body,
+                                          anchor="nw", tags="body")
+        self.bind("<Configure>", self._fit_width, add="+")
+        self.body.bind("<Configure>", self._fit_height, add="+")
+
+    def _fit_width(self, event: tk.Event) -> None:
+        self.itemconfigure(self._window, width=max(1, event.width - 2 * self._pad[0]))
+
+    def _fit_height(self, _event: tk.Event | None = None) -> None:
+        alto = self.body.winfo_reqheight() + 2 * self._pad[1]
+        if int(self.cget("height")) != alto:
+            self.configure(height=alto)
+
+    def apply_theme(self, *, fill: str, outline: str | None, parent_bg: str) -> None:
+        self.set_surface(fill=fill, outline=outline, parent_bg=parent_bg)
+        self.body.configure(background=fill)
+
+
+class TextPill(RoundedSurface):
+    """Selo de texto em pílula, só para leitura (ex.: "Modelo: qwen3:14b")."""
+
+    def __init__(self, master: tk.Misc, *, text: str, font: Any = None,
+                 foreground: str = "#12151C", **kwargs: Any) -> None:
+        self._text = text
+        self._font = font
+        self._fg = foreground
+        largura = (font.measure(text) if font is not None else 7 * len(text)) + 20
+        alto = (font.metrics("linespace") if font is not None else 14) + 8
+        super().__init__(master, radius=999, width=largura, height=alto, **kwargs)
+
+    def redraw(self) -> None:
+        super().redraw()
+        self.delete("texto")
+        largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
+        if largura > 1:
+            self.create_text(largura / 2, altura / 2, text=self._text, font=self._font,
+                             fill=self._fg, tags="texto")
+
+    def apply_theme(self, *, fill: str, outline: str, foreground: str, parent_bg: str) -> None:
+        self._fg = foreground
+        self.set_surface(fill=fill, outline=outline, parent_bg=parent_bg)
 
 
 class DropZone(RoundedSurface):
