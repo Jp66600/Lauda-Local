@@ -2094,12 +2094,17 @@ def pill_cap(height: int, fill: str, background: str, left: bool, master: tk.Mis
 class TextPill(RoundedSurface):
     """Selo de texto em pílula, só para leitura (ex.: "Modelo: qwen3:14b")."""
 
+    #: Ponto de 8 px + 5 px até o texto (.pill .dot do protótipo).
+    DOT_SPACE = 13
+
     def __init__(self, master: tk.Misc, *, text: str, font: Any = None,
-                 foreground: str = "#12151C", **kwargs: Any) -> None:
+                 foreground: str = "#12151C", dot: bool = False, **kwargs: Any) -> None:
         self._text = text
         self._font = font
         self._fg = foreground
+        self._dot = dot
         largura = (font.measure(text) if font is not None else 7 * len(text)) + 20
+        largura += self.DOT_SPACE if dot else 0
         alto = (font.metrics("linespace") if font is not None else 14) + 8
         super().__init__(master, radius=999, width=largura, height=alto, **kwargs)
 
@@ -2108,7 +2113,18 @@ class TextPill(RoundedSurface):
         self.delete("texto")
         largura, altura = max(1, self.winfo_width()), max(1, self.winfo_height())
         if largura > 1:
-            self.create_text(largura / 2, altura / 2, text=self._text, font=self._font,
+            meio = largura / 2
+            if self._dot and _HAS_PIL:
+                k = _SUPERSAMPLE
+                bola = Image.new("RGB", (8 * k, 8 * k), _hex_to_rgb(self._fill))
+                ImageDraw.Draw(bola).ellipse((0, 0, 8 * k - 1, 8 * k - 1),
+                                             fill=_hex_to_rgb(self._fg))
+                self._dot_photo = ImageTk.PhotoImage(bola.resize((8, 8), _LANCZOS),
+                                                     master=self)
+                self.create_image(10, altura // 2 - 4, image=self._dot_photo, anchor="nw",
+                                  tags="texto")
+                meio += self.DOT_SPACE / 2
+            self.create_text(meio, altura / 2, text=self._text, font=self._font,
                              fill=self._fg, tags="texto")
 
     def apply_theme(self, *, fill: str, outline: str, foreground: str, parent_bg: str) -> None:

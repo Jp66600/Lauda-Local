@@ -2,29 +2,76 @@
 
 Era uma caixa de texto vazia com uma frase no canto. Cada linha do log chega
 como "HH:MM:SS  Nível  mensagem" (ver `QueueLogHandler`); aqui ela vira hora
-apagada + pílula Info/Aviso/Erro + mensagem. A pílula é desenhada no próprio
-`tk.Text`: o miolo é uma tag com fundo e as duas pontas são imagens de meia-lua
-(Pillow 4×), assim 2000 linhas não viram 2000 widgets.
+apagada + pílula Info/Aviso/Erro + mensagem. A pílula tem contorno, e tag do
+`tk.Text` não desenha borda: por isso ela é UMA imagem (Pillow 4×, texto na
+mesma fonte mono), uma por nível, reaproveitada em todas as linhas. Assim
+2000 linhas não viram 2000 widgets. O nome do nível continua no texto, numa
+tag escondida, para busca e testes.
 """
 
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import tkinter as tk
-import tkinter.font as tkfont
+from functools import lru_cache
 from typing import Any
 
-from .widgets import IconBadge, RoundedButton, SegmentedPill, TextPill, mix, pill_cap
+from PIL import Image, ImageDraw, ImageFont, ImageTk
+
+from .widgets import (
+    IconBadge,
+    RoundedButton,
+    RoundedCard,
+    RoundedScrollbar,
+    SegmentedPill,
+    TextPill,
+    mix,
+)
 
 LINE = re.compile(r"^(\d{2}:\d{2}:\d{2})  (Info|Aviso|Erro)  (.*)$", re.S)
-#: nível -> (tag, campo do tema com a cor)
-LEVELS = {"Info": ("nivel_info", "ink_soft"), "Aviso": ("nivel_aviso", "accent_warm"),
+#: nível -> (tag, campo do tema com a cor; None = pílula neutra)
+LEVELS = {"Info": ("nivel_info", None), "Aviso": ("nivel_aviso", "accent_warm"),
           "Erro": ("nivel_erro", "danger")}
 FILTERS = ("Tudo", "Avisos", "Erros")
 FILTER_LEVELS = {"Tudo": None, "Avisos": "Aviso", "Erros": "Erro"}
 
 
+@lru_cache(maxsize=8)
+def _font_file(family: str) -> str | None:
+    """Arquivo da fonte (para o Pillow escrever na pílula com a mesma letra)."""
+    if shutil.which("fc-match") is None:
+        return None
+    try:
+        saida = subprocess.run(["fc-match", "-f", "%{file}", family], capture_output=True,
+                               text=True, timeout=5, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return saida or None
+
+
+def _pil_font(family: str, px: int) -> Any:
+    for caminho in (_font_file(family), "consola.ttf", "DejaVuSansMono.ttf"):
+        if caminho:
+            try:
+                return ImageFont.truetype(caminho, px)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
 class LogView:
+    # Medidas do protótipo (.log > div e .lvl): linha de 28 px, 2 px entre
+    # linhas, pílula de 20 px de altura e 58 de largura, 8 px depois da hora
+    # e 10 px antes da mensagem.
+    ROW = 28
+    ROW_GAP = 2
+    PILL_H = 20
+    PILL_W = 58
+    PILL_X = 8           # respiro à esquerda, dentro da imagem
+    PILL_AFTER = 10      # respiro à direita, dentro da imagem
+
     def __init__(self, app: Any, parent: tk.Misc) -> None:
         self.app = app
         self._images: dict[str, tuple[Any, Any]] = {}
@@ -33,29 +80,38 @@ class LogView:
         self.top = topo
         self.filter_var = tk.StringVar(value=FILTERS[0])
         self.filter = SegmentedPill(topo, options=list(FILTERS), values=list(FILTERS),
-                                    variable=self.filter_var, font=app.font_bold, height=34,
+                                    variable=self.filter_var, font=app.font_bold, height=36,
                                     parent_bg=app.theme.paper)
-        self.filter.configure(width=270)
+        # .seg do protótipo: 4 px de borda interna e entre opções, 14 px de
+        # cada lado do rótulo.
+        maior = max(app.font_bold.measure(o) for o in FILTERS)
+        self.filter.configure(width=2 * SegmentedPill.PAD
+                              + (len(FILTERS) - 1) * SegmentedPill.GAP
+                              + len(FILTERS) * (maior + 28))
         self.filter.pack(side="left")
         app._segmented.append(self.filter)
         self.filter_var.trace_add("write", lambda *_a: self.render())
-        self.stage_pill = TextPill(topo, text="", font=app.font_small)
+        self.stage_pill = TextPill(topo, text="", font=app.font_small, dot=True)
 
-        self.frame, self.text = app._text_area(parent)
-        # Sem espaçamento: o fundo da tag cobriria o respiro e a pílula ficaria
-        # mais alta que as pontas. O respiro vem de uma linha fina ("gap").
-        self.text.configure(spacing1=0, spacing3=0, wrap="none")
-        self.text.tag_configure("gap", font=tkfont.Font(size=-5))
-        self._tabs()
+        # .leitura do protótipo: caixa com contorno fino e raio 12 dentro do cartão.
+        self.box = RoundedCard(parent, padding=6, radius=12, fill=app.theme.paper,
+                               outline=app.theme.line, parent_bg=app.theme.paper)
+        self.box.pack(fill="both", expand=True)
+        self.frame, self.text = app._text_area(self.box.body)
+        linha = max(self.PILL_H, int(app.font_mono_small.metrics("linespace")))
+        respiro = self.ROW + self.ROW_GAP - linha
+        self.text.configure(spacing1=respiro // 2, spacing3=respiro - respiro // 2,
+                            wrap="none", font=app.font_mono_small, padx=10, pady=4)
+        self.text.tag_configure("nivel", elide=True)
 
         # Estado vazio: selo + frase, por cima da área de texto.
         self.empty = tk.Frame(self.frame)
         self.badge = IconBadge(self.empty, icon="sliders", color=app.theme.accent,
-                               paper=app.theme.preview_bg, line=app.theme.line,
-                               parent_bg=app.theme.preview_bg)
+                               paper=app.theme.paper, line=app.theme.line,
+                               size=56, radius=14, parent_bg=app.theme.paper)
         self.badge.pack()
         self.empty_title = tk.Label(self.empty, text="Nada rodando agora", font=app.font_step)
-        self.empty_title.pack(pady=(10, 2))
+        self.empty_title.pack(pady=(10, 6))
         self.empty_text = tk.Label(
             self.empty, text="Durante um trabalho, cada etapa aparece aqui na hora "
                              "em que acontece.", font=app.font_body)
@@ -75,14 +131,22 @@ class LogView:
         app._buttons += [self.button_folder, self.button_copy]
         app._panels += [topo, fileira]
 
-    def _tabs(self) -> None:
+    def _pill_image(self, nivel: str, fundo: str, veu: str, borda: str, cor: str) -> Any:
+        """Pílula inteira (contorno + nível) já com os respiros dos lados."""
+        k = 4
+        w, h = self.PILL_X + self.PILL_W + self.PILL_AFTER, self.PILL_H
+        camada = Image.new("RGB", (w * k, h * k), fundo)
+        ImageDraw.Draw(camada).rounded_rectangle(
+            (self.PILL_X * k, 0, (self.PILL_X + self.PILL_W) * k - 1, h * k - 1),
+            radius=h * k // 2, fill=veu, outline=borda, width=k)
+        imagem = camada.resize((w, h), Image.LANCZOS)
         fonte = self.app.font_mono_small
-        hora = fonte.measure("00:00:00") + 14
-        pilula = self._height() + fonte.measure(" Aviso ") + 14
-        self.text.configure(tabs=(hora, hora + pilula))
-
-    def _height(self) -> int:
-        return int(self.app.font_mono.metrics("linespace"))
+        tamanho = int(fonte.actual("size"))
+        px = -tamanho if tamanho < 0 else tamanho * self.text.winfo_fpixels("1p")
+        ImageDraw.Draw(imagem).text(
+            (self.PILL_X + self.PILL_W / 2, h / 2), nivel, fill=cor, anchor="mm",
+            font=_pil_font(fonte.actual("family"), round(px * 11 / 11.5)))
+        return ImageTk.PhotoImage(imagem, master=self.text)
 
     # ------------------------------------------------------------- conteúdo --
     def _visible(self, linha: str) -> bool:
@@ -100,14 +164,10 @@ class LogView:
             return
         hora, nivel, mensagem = achado.groups()
         tag = LEVELS[nivel][0]
-        esquerda, direita = self._images[nivel]
         texto.insert("end", hora, "hora")
-        texto.insert("end", "\t")
-        texto.image_create("end", image=esquerda, align="center")
-        texto.insert("end", f" {nivel} ", tag)
-        texto.image_create("end", image=direita, align="center")
-        texto.insert("end", "\t" + mensagem + "\n")
-        texto.insert("end", "\n", "gap")
+        texto.image_create("end", image=self._images[nivel], align="center")
+        texto.insert("end", nivel, ("nivel", tag))
+        texto.insert("end", mensagem + "\n")
 
     def append(self, linha: str) -> None:
         if not self._visible(linha):
@@ -134,6 +194,16 @@ class LogView:
 
     def _paint_empty(self) -> None:
         vazio = not self.text.get("1.0", "end-1c").strip()
+        # Sem linha nenhuma: nem filtro nem caixa, só selo e frase (protótipo).
+        nada = not self.app._log_lines
+        if nada:
+            self.filter.pack_forget()
+        elif not self.filter.winfo_manager():
+            self.filter.pack(side="left")
+        t = self.app.theme
+        contorno = t.paper if nada else t.line
+        if self.box._outline != contorno:
+            self.box.set_surface(fill=t.paper, outline=contorno)
         if vazio:
             filtrado = bool(self.app._log_lines)
             self.empty_title.configure(
@@ -151,28 +221,34 @@ class LogView:
             return
         pilula = self.stage_pill
         pilula._text = texto
-        pilula.configure(width=self.app.font_small.measure(texto) + 20)
+        pilula.configure(width=self.app.font_small.measure(texto) + 20 + pilula.DOT_SPACE)
         pilula.redraw()
         if not pilula.winfo_manager():
             pilula.pack(side="right")
 
     # ----------------------------------------------------------------- tema --
     def apply_theme(self) -> None:
-        app, t = self.app, self.app.theme
-        fundo = t.preview_bg
-        for nivel, (tag, campo) in LEVELS.items():
-            cor = getattr(t, campo)
-            veu = mix(fundo, cor, 0.16)
-            self.text.tag_configure(tag, background=veu, foreground=cor,
-                                    font=app.font_mono_small)
-            altura = self._height()
-            self._images[nivel] = (pill_cap(altura, veu, fundo, True, self.text),
-                                   pill_cap(altura, veu, fundo, False, self.text))
-        self.text.tag_configure("hora", foreground=mix(t.preview_fg, fundo, 0.45),
-                                font=app.font_mono_small)
-        for widget in (self.top, self.row):
+        t = self.app.theme
+        fundo = t.paper
+        for nivel, (_tag, campo) in LEVELS.items():
+            if campo is None:   # Info: pílula neutra, como .pill
+                veu, borda, cor = t.surface, t.line, t.ink_soft
+            else:
+                cor = getattr(t, campo)
+                veu = mix(fundo, cor, 0.14 if t.dark else 0.11)
+                borda = mix(t.line, cor, 0.5)
+            self._images[nivel] = self._pill_image(nivel, fundo, veu, borda, cor)
+        self.text.tag_configure("hora", foreground=t.ink_soft)
+        # A caixa é papel no claro e no escuro (no escuro o preview_bg é mais fundo).
+        self.text.configure(background=fundo, foreground=t.ink)
+        self.box.apply_theme(fill=fundo, outline=t.line if self.app._log_lines else fundo,
+                             parent_bg=t.paper)
+        for barra in self.frame.grid_slaves():
+            if isinstance(barra, RoundedScrollbar):
+                barra.apply_theme(thumb=mix(fundo, t.ink_soft, 0.55), background=fundo)
+        for widget in (self.top, self.row, self.frame):
             widget.configure(background=t.paper)
-        self.stage_pill.apply_theme(fill=mix(t.paper, t.accent, 0.14),
+        self.stage_pill.apply_theme(fill=mix(t.paper, t.accent, 0.14 if t.dark else 0.11),
                                     outline=mix(t.line, t.accent, 0.5), foreground=t.accent,
                                     parent_bg=t.paper)
         self.empty.configure(background=fundo)
