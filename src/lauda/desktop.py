@@ -40,6 +40,7 @@ from .config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, JobOptions
 from .cues import DENSITY_LABELS
 from .errors import LaudaError
 from .ffmpeg_tools import resolve_tools, run
+from .files_page import FilesPage
 from .hardware import (
     MachineCheck,
     assess_machine,
@@ -401,6 +402,8 @@ class LaudaApp:
         self._sidebar_panels: list[tk.Frame] = []
         self._dividers: list[tk.Frame] = []
         self._fields: list[RoundedField] = []
+        #: Seletores segmentados fora do "Novo trabalho" (filtros, tema, abas).
+        self._segmented: list[SegmentedPill] = []
         self._switches: list[ToggleSwitch] = []
         self._chips: list[FormatChip] = []
         self._surface_frames: list[tk.Frame] = []
@@ -576,8 +579,10 @@ class LaudaApp:
             )
         for quadro in self._surface_frames:
             quadro.configure(background=theme.surface)
-        if hasattr(self, "density_segments"):
-            self.density_segments.apply_theme(
+        for seletor in [getattr(self, "density_segments", None), *self._segmented]:
+            if seletor is None:
+                continue
+            seletor.apply_theme(
                 track=theme.surface, border=theme.line, active=theme.accent,
                 active_fg=theme.canvas if theme.dark else theme.primary_text,
                 fg=theme.ink_soft, fg_hover=theme.ink,
@@ -695,6 +700,8 @@ class LaudaApp:
             field.apply_theme(fill=theme.field, outline=theme.line, parent_bg=theme.paper)
         for pagina in getattr(self, "file_pages", ()):
             pagina.apply_theme()
+        if hasattr(self, "page_files"):
+            self.page_files.apply_theme()
 
         for panel in self._panels:
             panel.configure(background=theme.paper)
@@ -1336,6 +1343,10 @@ class LaudaApp:
         tela = str(self.options_canvas)
         if caminho == tela or caminho.startswith(tela + "."):
             self._scroll_options(self._wheel_delta(event))
+            return
+        tabela = str(self.page_files.canvas) if hasattr(self, "page_files") else None
+        if tabela and (caminho == tabela or caminho.startswith(tabela + ".")):
+            self.page_files.scroll_wheel(self._wheel_delta(event))
 
     def _update_density_hint(self) -> None:
         self.density_hint.configure(text=DENSITY_HINTS[self.density_segments.index])
@@ -1532,34 +1543,45 @@ class LaudaApp:
         fechar a janela. Agora guarda o que dá para comparar entre trabalhos:
         velocidade, cobertura, avisos e confiança.
         """
-        card = RoundedCard(self.content, padding=12, radius=16)
-        self._cards.append(card)
-        _, self.text_files = self._text_area(card.body)
-
-        fileira = tk.Frame(card.body, background=self.theme.paper)
-        fileira.pack(fill="x", pady=(10, 2))
-        self._panels.append(fileira)
-
-        self.button_history_open = RoundedButton(
-            fileira, text="Abrir o laudo", command=self.open_history_report,
-            font=self.font_body, icon="doc",
-        )
-        self.button_history_open.pack(side="left")
-        self.button_history_clear = RoundedButton(
-            fileira, text="Limpar o histórico", command=self.clear_history,
-            font=self.font_body,
-        )
-        self.button_history_clear.pack(side="left", padx=(10, 0))
-        self._buttons += [self.button_history_open, self.button_history_clear]
-
+        self.page_files = FilesPage(self)
+        self.text_files = self.page_files.text
+        self.button_history_open = self.page_files.button_open
+        self.button_history_clear = self.page_files.button_clear
+        card = self.page_files.card
         self.tab_files = card
         self.nav.add(card, "Arquivos", "folder")
 
     def _refresh_files_page(self) -> None:
-        """Redesenha a página: bloco do último trabalho + tabela do histórico."""
-        partes = [parte for parte in (self._last_job_block, history.format_history(history.load()))
-                  if parte]
-        self._set_text(self.text_files, "\n\n\n".join(partes))
+        """Redesenha a página: números, tabela e detalhes do selecionado."""
+        self.page_files.refresh()
+
+    # Atalhos da página Arquivos (os testes e o resto do app falam com o app).
+    @property
+    def files_rows(self) -> list[Any]:
+        return self.page_files.rows
+
+    @property
+    def files_selected(self) -> history.HistoryEntry | None:
+        return self.page_files.selected
+
+    @property
+    def files_filter_var(self) -> tk.StringVar:
+        return self.page_files.filter_var
+
+    @property
+    def files_search_var(self) -> tk.StringVar:
+        return self.page_files.search_var
+
+    @property
+    def files_detail_name(self) -> tk.Label:
+        return self.page_files.detail_name
+
+    @property
+    def files_detail_pills(self) -> list[Any]:
+        return self.page_files.detail_pills
+
+    def files_tiles(self) -> list[tuple[str, str]]:
+        return self.page_files.tile_values()
 
     def clear_history(self) -> None:
         if not messagebox.askokcancel(
@@ -1576,7 +1598,12 @@ class LaudaApp:
         log.info("Histórico apagado a pedido do usuário.")
 
     def open_history_report(self) -> None:
-        """Abre o laudo do trabalho mais recente que ainda existe em disco."""
+        """Abre o laudo do selecionado; sem ele, o mais recente que existe."""
+        escolhido = self.page_files.selected
+        if escolhido is not None and escolhido.report_path \
+                and Path(escolhido.report_path).exists():
+            self._reveal(Path(escolhido.report_path))
+            return
         for entrada in reversed(history.load()):
             if entrada.report_path and Path(entrada.report_path).exists():
                 self._reveal(Path(entrada.report_path))

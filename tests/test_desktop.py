@@ -1340,8 +1340,8 @@ def test_o_trabalho_terminado_entra_no_historico(app, tmp_path: Path):
     assert len(entradas) == 1
     assert entradas[0].file_name == "entrada.wav"
     conteudo = app.text_files.get("1.0", "end-1c")
-    assert "RESUMO DO PROCESSAMENTO" in conteudo, "o trabalho recém-feito continua no topo"
-    assert "HISTÓRICO" in conteudo
+    assert "RESUMO DO PROCESSAMENTO" in conteudo, "o trabalho recém-feito nos detalhes"
+    assert [r.entry.file_name for r in app.files_rows] == ["entrada.wav"]
 
 
 def test_o_erro_tambem_entra_no_historico(app, silent_video: Path, monkeypatch):
@@ -3232,3 +3232,94 @@ def test_busca_mostra_dica_quando_vazia(app):
     assert not pagina.search_hint.winfo_manager(), "com texto: some"
     pagina.search_var.set("")
     assert pagina.search_hint.winfo_manager()
+
+
+# -------------------------------------------------------- Arquivos 0.20 --
+def _historico(tmp_path, n=3):
+    from lauda import history
+
+    laudo = tmp_path / "a.report.txt"
+    laudo.write_text("l", encoding="utf-8")
+    for i in range(n):
+        history.record(history.HistoryEntry(
+            finished_at=f"2026-12-0{i + 1}T10:00:00", file_name=f"video{i}.mp4",
+            report_path=str(laudo), duration=600.0 + i, model="large-v3",
+            realtime_factor=5.0, failures=1 if i == 1 else 0, device="cuda",
+            coverage=1.0, confidence=-0.2,
+        ))
+    return laudo
+
+
+def test_arquivos_vira_tabela_com_o_mais_recente_no_topo(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    linhas = app.files_rows
+    assert [r.entry.file_name for r in linhas] == ["video2.mp4", "video1.mp4", "video0.mp4"]
+    assert linhas[0].cells() == ["03/12 10:00", "video2.mp4", "10:02",
+                                 "Máxima", "5,0x", "OK"]
+    assert linhas[1].cells()[-1] == "1 aviso"
+    assert app.files_selected is linhas[0].entry, "o mais recente já vem selecionado"
+
+
+def test_arquivos_tem_tres_numeros_no_topo(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    assert list(app.files_tiles()) == [
+        ("Trabalhos", "3"), ("Velocidade média", "5,0x"), ("Merecem um olhar", "1")]
+
+
+def test_filtro_com_avisos_e_busca(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    app.files_filter_var.set("Com avisos")
+    assert [r.entry.file_name for r in app.files_rows] == ["video1.mp4"]
+    app.files_filter_var.set("Todos")
+    app.files_search_var.set("VIDEO0")
+    assert [r.entry.file_name for r in app.files_rows] == ["video0.mp4"]
+
+
+def test_clicar_seleciona_e_mostra_detalhes(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    linha = app.files_rows[2]
+    linha.select()
+    assert app.files_selected is linha.entry
+    assert app.files_detail_name.cget("text") == "video0.mp4"
+    pilulas = [p._text for p in app.files_detail_pills]
+    assert "large-v3" in pilulas and "GPU (cuda)" in pilulas
+    assert "Cobertura 100%" in pilulas
+    assert all(p[0].isupper() or p[0].isdigit() or p == "large-v3" for p in pilulas)
+
+
+def test_abrir_o_laudo_abre_o_selecionado(app, tmp_path: Path, monkeypatch):
+    laudo = _historico(tmp_path)
+    app._refresh_files_page()
+    abertos = []
+    monkeypatch.setattr(app, "_reveal", lambda p: abertos.append(p))
+    app.files_rows[1].select()
+    app.open_history_report()
+    assert abertos == [laudo]
+
+
+def test_historico_vazio_mostra_convite_sem_tabela(app):
+    app._refresh_files_page()
+    assert app.files_rows == []
+    assert "Nenhum trabalho ainda" in app.text_files.get("1.0", "end-1c")
+
+
+def test_linha_selecionada_ganha_veu_e_novo_trabalho_vira_o_selecionado(app, tmp_path: Path):
+    from lauda import history
+    from lauda.widgets import mix
+
+    _historico(tmp_path)
+    app._refresh_files_page()
+    app.files_rows[2].select()
+    app._refresh_files_page()
+    t = app.theme
+    veu = mix(t.paper, t.accent, 0.14 if t.dark else 0.10)
+    assert [r.cget("background") for r in app.files_rows].count(veu) == 1
+    assert app.files_rows[2].cget("background") == veu, "a escolha resiste a um refresh"
+    history.record(history.HistoryEntry(finished_at="2026-12-09T10:00:00", file_name="novo.mp4"))
+    app._refresh_files_page()
+    assert app.files_selected.file_name == "novo.mp4", "trabalho novo vem selecionado"
+    assert app.files_rows[0].cget("background") == veu

@@ -185,3 +185,33 @@ def test_tabela_mostra_o_assunto_quando_ha_pasta_do_trabalho():
     entrada = history.entry_from_result(resultado, "C:/saida")
     assert entrada.subject == "reuniao de obra"
     assert "reuniao de obra" in history.format_history([entrada])
+
+
+# ------------------------------------------------- situação (tela Arquivos) --
+def test_situacao_de_cada_trabalho(tmp_path):
+    from lauda.history import HistoryEntry, situation
+
+    laudo = tmp_path / "x.report.txt"
+    laudo.write_text("l", encoding="utf-8")
+    ok = HistoryEntry(report_path=str(laudo), coverage=1.0)
+    assert situation(ok) == ("OK", "ok")
+    assert situation(HistoryEntry(status="erro", detail="x")) == ("Erro", "erro")
+    assert situation(HistoryEntry(report_path=str(tmp_path / "sumiu.txt"))) == ("Laudo sumiu", "erro")
+    dois = HistoryEntry(report_path=str(laudo), failures=1, coverage=0.5)
+    assert situation(dois) == ("2 avisos", "aviso")
+    um = HistoryEntry(report_path=str(laudo), failures=1)
+    assert situation(um) == ("1 aviso", "aviso")
+
+
+def test_numeros_do_topo_do_historico(tmp_path):
+    from lauda.history import HistoryEntry, summary_numbers
+
+    laudo = tmp_path / "x.report.txt"
+    laudo.write_text("l", encoding="utf-8")
+    entradas = [
+        HistoryEntry(report_path=str(laudo), realtime_factor=6.0),
+        HistoryEntry(report_path=str(laudo), realtime_factor=10.0, failures=2),
+        HistoryEntry(status="erro"),
+    ]
+    assert summary_numbers(entradas) == ("3", "8,0x", "2")
+    assert summary_numbers([]) == ("0", "-", "0")

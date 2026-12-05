@@ -268,6 +268,27 @@ def _row(entry: HistoryEntry) -> list[str]:
     ]
 
 
+def situation(entry: HistoryEntry) -> tuple[str, str]:
+    """(texto da pílula, tipo) da coluna Situação: tipo é ok, aviso ou erro."""
+    if entry.status == "erro":
+        return "Erro", "erro"
+    if entry.report_path and not Path(entry.report_path).exists():
+        return "Laudo sumiu", "erro"
+    avisos = entry.failures + (1 if entry.coverage is not None and entry.coverage < 0.95 else 0)
+    if avisos:
+        return f"{avisos} aviso{'s' if avisos > 1 else ''}", "aviso"
+    return "OK", "ok"
+
+
+def summary_numbers(entries: list[HistoryEntry]) -> tuple[str, str, str]:
+    """Os 3 números do topo: trabalhos, velocidade média e quantos merecem um olhar."""
+    velocidades = [e.realtime_factor for e in entries if e.status == "ok" and e.realtime_factor]
+    media = (f"{sum(velocidades) / len(velocidades):.1f}x".replace(".", ",")
+             if velocidades else "-")
+    olhar = sum(1 for e in entries if situation(e)[1] != "ok")
+    return str(len(entries)), media, str(olhar)
+
+
 def _totals(entries: list[HistoryEntry]) -> str:
     concluidos = [e for e in entries if e.status == "ok"]
     erros = len(entries) - len(concluidos)
