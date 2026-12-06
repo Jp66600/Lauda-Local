@@ -48,6 +48,14 @@ CLOUD_PNG = ICON_DIR / "cloud.png"
 _ICON_SCALE = 24 / 19
 
 
+@lru_cache(maxsize=128)
+def _icon_mask(path: str, size: int) -> Any:
+    """A forma do ícone (canal alfa) já reduzida: só a cor muda com o tema."""
+    with Image.open(path) as arquivo:
+        origem = arquivo.convert("RGBA")
+    return origem.resize((size, size), _LANCZOS).getchannel("A")
+
+
 @lru_cache(maxsize=8)
 def tinted_icon(path: str, size: int, color: str, master: Any = None) -> Any:
     """Carrega um PNG e o repinta com a cor pedida, preservando a transparência.
@@ -59,11 +67,9 @@ def tinted_icon(path: str, size: int, color: str, master: Any = None) -> Any:
     if not _HAS_PIL:  # pragma: no cover - sem Pillow
         return None
     try:
-        with Image.open(path) as arquivo:
-            origem = arquivo.convert("RGBA")
-        origem = origem.resize((size, size), _LANCZOS)
-        pintada = Image.new("RGBA", origem.size, (*_hex_to_rgb(color), 0))
-        pintada.putalpha(origem.getchannel("A"))
+        forma = _icon_mask(path, size)
+        pintada = Image.new("RGBA", forma.size, (*_hex_to_rgb(color), 0))
+        pintada.putalpha(forma)
         # Sem `master` a imagem nasce na primeira janela Tk aberta, que pode
         # não ser esta (ou já ter sido fechada).
         return ImageTk.PhotoImage(pintada, master=master)
@@ -192,6 +198,7 @@ class RoundedSurface(tk.Canvas):
         self._parent_bg = parent_bg
         self._outline_width = 1.0
         self._photo: Any = None  # a referência precisa sobreviver ao garbage collector
+        self._drawn: tuple[Any, ...] | None = None  # o que está na tela agora
         self.bind("<Configure>", self._on_resize, add="+")
 
     # ------------------------------------------------------------- desenho --
@@ -214,22 +221,29 @@ class RoundedSurface(tk.Canvas):
         self.redraw()
 
     def redraw(self) -> None:
-        self.delete("surface")
         width = max(1, self.winfo_width())
         height = max(1, self.winfo_height())
         if width <= 1 or height <= 1:
+            self.delete("surface")
+            self._drawn = None
             return
 
         if not _HAS_PIL:
+            self.delete("surface")
             _draw_polygon_surface(self, width, height, self._radius, self._fill, self._outline)
             self.tag_lower("surface")
             return
 
-        image = _rounded_image(width, height, self._radius, self._fill, self._outline,
-                               self._outline_width, self._parent_bg)
+        chave = (width, height, self._radius, self._fill, self._outline,
+                 self._outline_width, self._parent_bg)
+        if chave == self._drawn and self.find_withtag("surface"):
+            return  # o mesmo desenho já está na tela (montar a janela repete muito)
+        self.delete("surface")
+        image = _rounded_image(*chave)
         self._photo = ImageTk.PhotoImage(image, master=self)
         self.create_image(0, 0, image=self._photo, anchor="nw", tags="surface")
         self.tag_lower("surface")
+        self._drawn = chave
 
 
 class RoundedCard(RoundedSurface):
@@ -251,12 +265,17 @@ class RoundedCard(RoundedSurface):
         if fit:
             self.body.bind("<Configure>", self._follow_body, add="+")
 
-    def _follow_body(self, _event: tk.Event) -> None:
-        self.fit_now()
+    def _follow_body(self, _event: tk.Event | None) -> None:
+        # O <Configure> do corpo já traz a geometria pronta: forçar o layout
+        # aqui (update_idletasks) encadeava todos os cartões ao montar a janela.
+        self._fit_height()
 
     def fit_now(self) -> None:
         """Acerta a altura agora (com a janela escondida o <Configure> não vem)."""
         self.update_idletasks()
+        self._fit_height()
+
+    def _fit_height(self) -> None:
         altura = self.body.winfo_reqheight() + 2 * self._padding
         if self.winfo_reqheight() != altura:
             self.configure(height=altura)
@@ -2294,6 +2313,7 @@ class DropZone(RoundedSurface):
         self._hovering = False
         self._active = False
         self._badge_lift = 0
+        self._resize_pending: str | None = None
         self._colors = {
             "surface": "#F7F9FC", "paper": "#FFFFFF", "line": "#D9DEE7",
             "accent": "#1F7A73", "ink": "#12151C", "ink_soft": "#4A5163",
@@ -2303,8 +2323,22 @@ class DropZone(RoundedSurface):
         self.bind("<Button-1>", self._on_click, add="+")
         self.bind("<Enter>", self._enter, add="+")
         self.bind("<Leave>", self._leave, add="+")
+        self.bind("<Map>", self._on_resize, add="+")
 
     # ------------------------------------------------------------- estado --
+    def _on_resize(self, _event: tk.Event | None) -> None:
+        # Abrir ou maximizar manda uma rajada de <Configure>; cada desenho
+        # custa caro, então só o último tamanho é desenhado, quando o Tk folga.
+        # Fora da tela (outra página, janela montando) não desenha: o <Map>
+        # chama de novo quando ela aparecer.
+        if self._resize_pending is None:
+            self._resize_pending = self.after_idle(self._resize_now)
+
+    def _resize_now(self) -> None:
+        self._resize_pending = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self.redraw()
+
     def _on_click(self, _event: tk.Event | None) -> None:
         self._command()
 
@@ -2391,45 +2425,11 @@ class DropZone(RoundedSurface):
                 x += w + self.PILL_GAP
 
         if _HAS_PIL:
-            k = _SUPERSAMPLE
-            camada = Image.new("RGBA", (largura * k, altura * k), (0, 0, 0, 0))
-            d = ImageDraw.Draw(camada)
-            d.rounded_rectangle((0, 0, largura * k - 1, altura * k - 1),
-                                radius=self.RADIUS * k, fill=_hex_to_rgb(c["zone"]))
-            margem = self.DASH_WIDTH * k / 2 + k
-            _draw_dashed_path(
-                d,
-                _round_rect_path(margem, margem, largura * k - margem, altura * k - margem,
-                                 self.RADIUS * k - margem, steps=10 * k),
-                self.DASH[0] * k, self.DASH[1] * k, _hex_to_rgb(c["dash"]),
-                round(self.DASH_WIDTH * k),
+            imagem = _drop_zone_image(
+                largura, altura, tuple(sorted(c.items())), meio, selo_y,
+                tuple((x, y, w) for _fmt, x, y, w in caixas), self._parent_bg,
             )
-            sx = meio - self.BADGE / 2
-            d.rounded_rectangle(
-                (sx * k, selo_y * k, (sx + self.BADGE) * k - 1, (selo_y + self.BADGE) * k - 1),
-                radius=self.BADGE_RADIUS * k, fill=_hex_to_rgb(c["badge"]),
-                outline=_hex_to_rgb(c["badge_border"]), width=k,
-            )
-            try:
-                with Image.open(CLOUD_PNG) as arquivo:
-                    forma = arquivo.convert("RGBA").resize((self.ICON * k, self.ICON * k), _LANCZOS)
-                nuvem = Image.new("RGBA", forma.size, (*_hex_to_rgb(c["icon"]), 0))
-                nuvem.putalpha(forma.getchannel("A"))
-                canto = (round((meio - self.ICON / 2) * k),
-                         round((selo_y + (self.BADGE - self.ICON) / 2) * k))
-                camada.alpha_composite(nuvem, canto)
-            except OSError:  # pragma: no cover - arquivo ausente
-                pass
-            for _fmt, x, y, w in caixas:
-                d.rounded_rectangle(
-                    (x * k, y * k, (x + w) * k - 1, (y + self.PILL_H) * k - 1),
-                    radius=self.PILL_H * k // 2, fill=_hex_to_rgb(c["pill"]),
-                    outline=_hex_to_rgb(c["pill_border"]), width=k,
-                )
-            camada = camada.resize((largura, altura), _LANCZOS)
-            base = Image.new("RGBA", (largura, altura), (*_hex_to_rgb(self._parent_bg), 255))
-            base.alpha_composite(camada)
-            self._photo = ImageTk.PhotoImage(base.convert("RGB"), master=self)
+            self._photo = ImageTk.PhotoImage(imagem, master=self)
             self.create_image(0, 0, image=self._photo, anchor="nw")
         else:  # pragma: no cover - sem Pillow
             self.create_rectangle(0, 0, largura, altura, fill=c["zone"], outline=c["dash"],
@@ -2453,7 +2453,7 @@ class DropZone(RoundedSurface):
         }
         self._parent_bg = parent_bg
         tk.Canvas.configure(self, background=parent_bg)
-        self.redraw()
+        self._on_resize(None)
 
     def set_texts(self, *, title: str, subtitle: str) -> None:
         self._title, self._subtitle = title, subtitle
@@ -3050,3 +3050,56 @@ class Stepper(tk.Canvas):
         self._ink, self._ink_soft, self._on_check = ink, ink_soft, on_check
         tk.Canvas.configure(self, background=background)
         self.redraw()
+
+
+@lru_cache(maxsize=16)
+def _drop_zone_image(
+    largura: int, altura: int, cores: tuple[tuple[str, str], ...], meio: float,
+    selo_y: float, caixas: tuple[tuple[float, float, float], ...], parent_bg: str,
+) -> Any:
+    """Fundo, tracejado, selo e pílulas da zona de soltar, prontos (sem os textos).
+
+    O desenho em 4x custa ~100 ms: guardado, passar o mouse (que alterna dois
+    estados) e voltar a um tema já visto não desenham de novo.
+    """
+    c = dict(cores)
+    k = _SUPERSAMPLE
+    camada = Image.new("RGBA", (largura * k, altura * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(camada)
+    d.rounded_rectangle((0, 0, largura * k - 1, altura * k - 1),
+                        radius=DropZone.RADIUS * k, fill=_hex_to_rgb(c["zone"]))
+    margem = DropZone.DASH_WIDTH * k / 2 + k
+    _draw_dashed_path(
+        d,
+        _round_rect_path(margem, margem, largura * k - margem, altura * k - margem,
+                         DropZone.RADIUS * k - margem, steps=10 * k),
+        DropZone.DASH[0] * k, DropZone.DASH[1] * k, _hex_to_rgb(c["dash"]),
+        round(DropZone.DASH_WIDTH * k),
+    )
+    sx = meio - DropZone.BADGE / 2
+    d.rounded_rectangle(
+        (sx * k, selo_y * k, (sx + DropZone.BADGE) * k - 1, (selo_y + DropZone.BADGE) * k - 1),
+        radius=DropZone.BADGE_RADIUS * k, fill=_hex_to_rgb(c["badge"]),
+        outline=_hex_to_rgb(c["badge_border"]), width=k,
+    )
+    try:
+        with Image.open(CLOUD_PNG) as arquivo:
+            forma = arquivo.convert("RGBA").resize((DropZone.ICON * k, DropZone.ICON * k), _LANCZOS)
+        nuvem = Image.new("RGBA", forma.size, (*_hex_to_rgb(c["icon"]), 0))
+        nuvem.putalpha(forma.getchannel("A"))
+        canto = (round((meio - DropZone.ICON / 2) * k),
+                 round((selo_y + (DropZone.BADGE - DropZone.ICON) / 2) * k))
+        camada.alpha_composite(nuvem, canto)
+    except OSError:  # pragma: no cover - arquivo ausente
+        pass
+    for x, y, w in caixas:
+        d.rounded_rectangle(
+            (x * k, y * k, (x + w) * k - 1, (y + DropZone.PILL_H) * k - 1),
+            radius=DropZone.PILL_H * k // 2, fill=_hex_to_rgb(c["pill"]),
+            outline=_hex_to_rgb(c["pill_border"]), width=k,
+        )
+    # reducing_gap: metade do tempo, diferença de no máximo 8 tons na borda.
+    camada = camada.resize((largura, altura), _LANCZOS, reducing_gap=2.0)
+    base = Image.new("RGBA", (largura, altura), (*_hex_to_rgb(parent_bg), 255))
+    base.alpha_composite(camada)
+    return base.convert("RGB")

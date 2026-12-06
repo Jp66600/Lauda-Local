@@ -617,20 +617,24 @@ class FileTabsPage:
                 command=self._command(str(entrada.path)), padding=(12, 7),
                 parent_bg=tema.paper,
             )
-            botao.apply_theme(
-                fill_on=mix(tema.paper, tema.accent, 0.14 if tema.dark else 0.12),
-                fill_off=tema.surface,
-                fg_on=tema.accent,
-                fg_off=tema.ink_soft,
-                parent_bg=tema.paper,
-                border_on=tema.accent,
-                border_off=tema.line,
-                border_hover=mix(tema.line, tema.accent, 0.5),
-            )
+            self._paint_chip(botao)
             botao.set_selected(str(entrada.path) == atual)
             self.buttons[str(entrada.path)] = botao
 
         self.show(atual)
+
+    def _paint_chip(self, botao: _JobChip) -> None:
+        tema = self.app.theme
+        botao.apply_theme(
+            fill_on=mix(tema.paper, tema.accent, 0.14 if tema.dark else 0.12),
+            fill_off=tema.surface,
+            fg_on=tema.accent,
+            fg_off=tema.ink_soft,
+            parent_bg=tema.paper,
+            border_on=tema.accent,
+            border_off=tema.line,
+            border_hover=mix(tema.line, tema.accent, 0.5),
+        )
 
     def _font_chip_on(self) -> Any:
         if not hasattr(self, "_chip_bold"):
@@ -1098,8 +1102,11 @@ class FileTabsPage:
         if self.tiles:
             self.tiles[-1][2].configure(foreground=tema.accent)
         self._style_tags()
+        # Só as cores mudam: recriar os chips relia a pasta e refazia tudo.
+        for botao in self.buttons.values():
+            self._paint_chip(botao)
         if self.current is not None:
-            self.rebuild(self.current)
+            self.show(self.current)
 
     def _set_buttons(self, state: str) -> None:
         for botao in (self.button_folder, self.button_copy, self.button_third):

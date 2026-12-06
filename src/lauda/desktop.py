@@ -2960,10 +2960,12 @@ class LaudaApp:
         janela ficaria congelada logo ao abrir.
         """
         self._set_state("Verificando", self.theme.accent)
+        # Lida aqui: variável do Tk lida na thread espera a interface folgar.
+        modelos = Path(self.folder_var.get()).parent
 
         def trabalho() -> None:
             try:
-                resultado = assess_machine(models_dir=Path(self.folder_var.get()).parent)
+                resultado = assess_machine(models_dir=modelos)
             except Exception as exc:  # pragma: no cover - detecção nunca deve derrubar
                 log.warning("Nao consegui avaliar a maquina: %s", exc)
                 return

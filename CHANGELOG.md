@@ -17,6 +17,11 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
   arredondadas só fazem supersampling nos cantos e guardam a imagem pronta; as
   páginas de resultado não redesenham o que não mudou; o caminho do zip de cada
   trabalho fica em cache.
+- **Menos travadinhas** ao abrir, ao trocar de tema e ao passar o mouse na área
+  de soltar: a área guarda o desenho pronto e só desenha quando está na tela;
+  as superfícies não refazem um desenho igual; trocar o tema repinta os chips
+  em vez de recriá-los; os ícones só trocam de cor. A avaliação da máquina não
+  lê mais variável do Tk fora da thread da interface.
 - **Linux: fonte suavizada.** O Python do `uv` vem com Tk sem Xft (só a fonte
   bitmap `fixed`); o ambiente `.venv-xft` usa um Tk 8.6 compilado com Xft, que
   enxerga Noto Sans e a fonte mono do sistema.

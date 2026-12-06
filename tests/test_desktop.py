@@ -3959,3 +3959,133 @@ def test_chip_que_deixa_de_ser_escolhido_perde_o_icone(app):
     antigo.redraw()
     assert not antigo.find_withtag("icon"), "o ícone do chip antigo fica por baixo do nome"
     assert pagina.buttons[segundo].find_withtag("icon")
+
+
+def test_zona_de_soltar_reaproveita_o_desenho_ao_passar_o_mouse(app, monkeypatch):
+    """Entrar e sair com o mouse alterna dois desenhos: do segundo em diante, sem custo."""
+    from lauda import widgets
+
+    _com_tamanho(app.drop, 900, 320, monkeypatch)
+    app.drop._enter(None)
+    app.drop._leave(None)
+    antes = widgets._drop_zone_image.cache_info().misses
+    for _ in range(3):
+        app.drop._enter(None)
+        app.drop._leave(None)
+    assert widgets._drop_zone_image.cache_info().misses == antes
+
+
+def test_zona_de_soltar_redesenha_uma_vez_por_rajada_de_redimensionamento(app, monkeypatch):
+    """Vários <Configure> seguidos (abrir, maximizar) viram um desenho só, no tamanho final."""
+    desenhos = []
+    monkeypatch.setattr(app.drop, "redraw", lambda: desenhos.append(1))
+    monkeypatch.setattr(app.drop, "winfo_ismapped", lambda: True)
+    for _ in range(5):
+        app.drop._on_resize(None)
+    assert desenhos == []
+    app.root.update_idletasks()
+    assert desenhos == [1]
+
+
+def test_zona_de_soltar_fora_da_tela_so_desenha_quando_aparece(app, monkeypatch):
+    """Abrir o app e trocar de tema não pagam o desenho de uma zona que ninguém vê."""
+    desenhos = []
+    monkeypatch.setattr(app.drop, "redraw", lambda: desenhos.append(1))
+    app.set_theme("claro")
+    app.set_theme("escuro")
+    app.root.update_idletasks()
+    assert desenhos == [], "escondida: nada de desenho"
+    monkeypatch.setattr(app.drop, "winfo_ismapped", lambda: True)
+    app.drop.event_generate("<Map>")
+    app.root.update_idletasks()
+    assert desenhos == [1], "ao aparecer, um desenho só, já no tema certo"
+
+
+def test_avaliar_a_maquina_le_a_pasta_na_thread_da_interface(app, monkeypatch):
+    """Variável do Tk lida de outra thread trava esperando a interface (ou quebra)."""
+    import threading
+
+    from lauda import desktop
+
+    lidas = []
+    original = app.folder_var.get
+
+    def get():
+        lidas.append(threading.current_thread() is threading.main_thread())
+        return original()
+
+    monkeypatch.setattr(app.folder_var, "get", get)
+    feito = threading.Event()
+    monkeypatch.setattr(desktop, "assess_machine", lambda **_k: feito.set())
+    app.check_machine()
+    assert feito.wait(5)
+    assert lidas and all(lidas)
+
+
+def test_trocar_o_tema_repinta_os_chips_sem_recria_los(app):
+    """Recriar os chips relia a pasta e refazia tudo: só as cores mudam."""
+    from lauda.widgets import mix
+
+    _saida(app, "aula", ".transcript.txt", "Primeira.\n")
+    _saida(app, "reuniao", ".transcript.txt", "Segunda.\n")
+    pagina = app.page_transcript
+    pagina.rebuild()
+    antes = dict(pagina.buttons)
+    atual = pagina.current
+    app.set_theme("claro" if app.theme.dark else "escuro")
+    assert pagina.buttons == antes
+    assert all(b.winfo_exists() for b in pagina.buttons.values())
+    assert pagina.current == atual
+    t = app.theme
+    for botao in pagina.buttons.values():
+        assert botao._fill_off == t.surface
+        assert botao._fill_on == mix(t.paper, t.accent, 0.14 if t.dark else 0.12)
+        assert botao._parent_bg == t.paper
+
+
+def test_recolorir_um_icone_nao_le_o_png_de_novo(app, monkeypatch):
+    """Na troca de tema cada ícone muda só de cor: a forma reduzida é a mesma."""
+    from lauda import widgets
+
+    caminho = str(widgets.ICON_DIR / "folder.png")
+    widgets.tinted_icon.cache_clear()
+    widgets._icon_mask.cache_clear()
+    abertos = []
+    original = widgets.Image.open
+    monkeypatch.setattr(widgets.Image, "open", lambda *a, **k: (abertos.append(1), original(*a, **k))[1])
+    assert widgets.tinted_icon(caminho, 20, "#101010", master=app.root) is not None
+    assert widgets.tinted_icon(caminho, 20, "#F0F0F0", master=app.root) is not None
+    assert abertos == [1]
+
+
+def test_superficie_nao_refaz_o_mesmo_desenho(app, monkeypatch):
+    """Vários <Configure> no mesmo tamanho (montar a janela) não recriam a imagem."""
+    from lauda import widgets
+
+    cartao = widgets.RoundedCard(app.root, fill="#FFFFFF", outline="#D0D5DD",
+                                 parent_bg="#F0F0F0")
+    _com_tamanho(cartao, 300, 120, monkeypatch)
+    cartao.redraw()
+    criadas = []
+    original = widgets.ImageTk.PhotoImage
+    monkeypatch.setattr(widgets.ImageTk, "PhotoImage",
+                        lambda *a, **k: (criadas.append(1), original(*a, **k))[1])
+    cartao.redraw()
+    cartao.redraw()
+    assert criadas == []
+    assert cartao.find_withtag("surface")
+    cartao.set_surface(fill="#000000")
+    assert criadas == [1], "cor nova: desenha de novo"
+    cartao.destroy()
+
+
+def test_cartao_que_segue_o_conteudo_nao_forca_o_layout_a_cada_configure(app, monkeypatch):
+    """O <Configure> do corpo já traz a geometria pronta: forçar o layout ali encadeava tudo."""
+    from lauda import widgets
+
+    cartao = widgets.RoundedCard(app.root, fit=True)
+    chamadas = []
+    monkeypatch.setattr(cartao, "update_idletasks", lambda: chamadas.append(1))
+    cartao._follow_body(None)
+    assert chamadas == []
+    cartao.destroy()

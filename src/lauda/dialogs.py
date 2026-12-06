@@ -117,6 +117,7 @@ class _StageCard(RoundedCard):
             super().redraw()
             return
         self.delete("surface")
+        self._drawn = None  # desenho próprio: a base não pode achar que é o dela
         w, h = max(1, self.winfo_width()), max(1, self.winfo_height())
         if w <= 1 or h <= 1:
             return
