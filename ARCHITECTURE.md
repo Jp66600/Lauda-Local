@@ -12,16 +12,20 @@ como pedir mudanças nela). Este aqui é o índice.
 
 ## 1. O que o programa é
 
-Python 3.12 puro, sem servidor e sem nuvem. Um arquivo de áudio ou vídeo entra;
+Motor Python 3.12 com desktop React/Electron, sem servidor e sem nuvem.
+Um arquivo de áudio ou vídeo entra;
 saem um laudo `.txt`, o texto corrido, um `.json` e a legenda `.srt` — que é
 o `[BLOCO B]` do laudo noutro formato. O `.vtt` sai se for pedido.
 
-O projeto original usa uma janela nativa Tkinter. Este fork mantém também a
-interface React/Electron em `src/*.tsx`, `src/components/`, `src/pages/` e
+O projeto original usa Tkinter; a interface principal deste fork é
+React/Electron em `src/*.tsx`, `src/components/`, `src/pages/` e
 `electron/`. O preload CommonJS isolado expõe apenas os métodos de IPC; o
 processo principal chama `lauda.electron_bridge`, que reutiliza `runner.py`,
-o histórico e o pipeline. Nenhuma interface envia mídia a um servidor.
-As seções abaixo detalham a janela nativa e o backend compartilhado.
+o histórico e o pipeline. `electron/jobs.ts` mantém uma fila serial persistente.
+`desktop_services.py` oferece legendas antigas, medição, modelos e migração
+sem importar Tkinter. Nenhuma interface envia mídia a um servidor.
+As seções abaixo detalham o backend compartilhado e o Tkinter de compatibilidade;
+o fluxo Electron está em `docs/PORT-ELECTRON.md`.
 
 | | |
 |---|---|
@@ -29,7 +33,7 @@ As seções abaixo detalham a janela nativa e o backend compartilhado.
 | Leitura de mídia | ffmpeg / ffprobe, sempre por lista de argumentos, nunca por shell |
 | Quem fala | SpeechBrain ECAPA (sem token) ou pyannote (com token) |
 | Resumo opcional | Ollama local, `qwen3:14b` |
-| Interface | Tkinter com Canvas; alternativa React/Electron no fork IaKee |
+| Interface | React/TypeScript/Electron; Tkinter como compatibilidade |
 
 ---
 

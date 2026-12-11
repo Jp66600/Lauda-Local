@@ -1,136 +1,59 @@
-import React, { useState, useEffect } from 'react';
-import { OutputFileEntry } from '../types';
-import { FileText, Copy, ExternalLink, RefreshCw, Check } from 'lucide-react';
-
-interface FileTabsViewerProps {
-  outputDir: string;
-  fileExtensions: string[]; // e.g. ['.txt'] or ['.srt', '.vtt']
-  emptyMessage: string;
-  allowBackfill?: boolean;
-}
-
-export const FileTabsViewer: React.FC<FileTabsViewerProps> = ({
-  outputDir,
-  fileExtensions,
-  emptyMessage,
-}) => {
+import React, { useEffect, useState } from 'react';
+import { Copy, RefreshCw, FolderOpen, FileText } from 'lucide-react';
+import type { OutputFileEntry, Density } from '../types';
+import { api, useDesktop, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
+interface Props { outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean }
+interface SpeechSegment { start: number; end: number; text: string; speaker?: string | null }
+function clock(seconds: number) { return new Date(Math.max(0, seconds) * 1000).toISOString().slice(11, 19); }
+export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill }) => {
+  const desktop = useDesktop();
   const [files, setFiles] = useState<OutputFileEntry[]>([]);
-  const [activeFile, setActiveFile] = useState<OutputFileEntry | null>(null);
-  const [content, setContent] = useState<string>('');
-  const [loading, setLoading] = useState<boolean>(false);
-  const [copied, setCopied] = useState<boolean>(false);
-
-  const loadFiles = async () => {
-    if (!window.laudaAPI) return;
+  const [current, setCurrent] = useState('');
+  const [content, setContent] = useState('');
+  const [segments, setSegments] = useState<SpeechSegment[]>([]);
+  const [zip, setZip] = useState('');
+  const [search, setSearch] = useState('');
+  const [mode, setMode] = useState<'text' | 'structured'>('structured');
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState('');
+  const [density, setDensity] = useState<Density>(desktop.prefs.options.subtitle_density || 'equilibrada');
+  const [vtt, setVtt] = useState(!!desktop.prefs.options.write_vtt);
+  const filterKey = fileExtensions.join('|');
+  async function refresh() {
+    if (!outputDir) return;
     setLoading(true);
-    try {
-      const outputFiles = await window.laudaAPI.getOutputFiles(outputDir);
-      const filtered = outputFiles.filter((f) =>
-        fileExtensions.some((ext) => f.name.endsWith(ext))
-      );
-      setFiles(filtered);
-      setActiveFile(filtered.find((file) => file.path === activeFile?.path) || filtered[0] || null);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadFiles();
-  }, [outputDir]);
-
-  useEffect(() => {
-    if (activeFile && window.laudaAPI) {
-      window.laudaAPI.readFile(activeFile.path).then((text) => setContent(text));
-    } else {
-      setContent('');
-    }
-  }, [activeFile]);
-
-  const handleCopy = () => {
-    if (content) {
-      navigator.clipboard.writeText(content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
-
-  const handleOpenFolder = () => {
-    if (window.laudaAPI && outputDir) {
-      window.laudaAPI.openPath(outputDir);
-    }
-  };
-
-  if (files.length === 0) {
-    return (
-      <div className="bg-lauda-paper rounded-xl border border-lauda-line p-8 text-center space-y-4">
-        <div className="w-12 h-12 rounded-full bg-lauda-surface mx-auto flex items-center justify-center border border-lauda-line">
-          <FileText className="w-6 h-6 text-lauda-inkSoft" />
-        </div>
-        <div>
-          <p className="text-sm font-medium text-lauda-ink">{emptyMessage}</p>
-          <p className="text-xs text-lauda-inkSoft mt-1">
-            Pasta atual: <code className="bg-lauda-surface px-1.5 py-0.5 rounded text-[11px]">{outputDir}</code>
-          </p>
-        </div>
-        <button
-          onClick={loadFiles}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg transition-colors border border-lauda-line"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Atualizar pasta</span>
-        </button>
-      </div>
-    );
+    try { const entries = (await api().getOutputFiles(outputDir)).filter(file => fileExtensions.some(ext => file.name.endsWith(ext))); setFiles(entries); setCurrent(old => entries.some(file => file.path === old) ? old : entries[0]?.path || ''); }
+    catch (error) { desktop.error(error); }
+    finally { setLoading(false); }
   }
-
-  return (
-    <div className="flex flex-col h-full space-y-4">
-      {/* Tab bar */}
-      <div className="flex items-center justify-between gap-2 overflow-x-auto border-b border-lauda-line pb-2">
-        <div className="flex items-center gap-1 overflow-x-auto">
-          {files.map((file) => {
-            const isActive = activeFile?.path === file.path;
-            return (
-              <button
-                key={file.path}
-                onClick={() => setActiveFile(file)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all border ${
-                  isActive
-                    ? 'bg-lauda-accent text-lauda-primaryText border-lauda-accent shadow-sm'
-                    : 'bg-lauda-paper text-lauda-inkSoft hover:text-lauda-ink border-lauda-line'
-                }`}
-              >
-                {file.name}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleCopy}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-medium rounded-lg border border-lauda-line transition-colors"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-lauda-success" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copiado!' : 'Copiar'}</span>
-          </button>
-          <button
-            onClick={handleOpenFolder}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-medium rounded-lg border border-lauda-line transition-colors"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Abrir pasta</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Content viewer */}
-      <div className="flex-1 bg-lauda-paper border border-lauda-line rounded-xl p-4 overflow-auto font-mono text-xs text-lauda-ink leading-relaxed whitespace-pre-wrap select-text shadow-inner">
-        {content || 'Carregando conteúdo...'}
-      </div>
-    </div>
-  );
+  useEffect(() => { void refresh(); }, [outputDir, filterKey]);
+  useEffect(() => {
+    let cancelled = false;
+    setContent(''); setSegments([]); setZip('');
+    if (!current) return;
+    setLoading(true);
+    void api().readFile(current).then(value => { if (!cancelled) setContent(value); }).catch(desktop.error).finally(() => { if (!cancelled) setLoading(false); });
+    const dataPath = current.replace(/\.(report|transcript)\.txt$|\.(srt|vtt)$/i, '.data.json');
+    void api().readFile(dataPath).then(value => { const data = JSON.parse(value); if (!cancelled) { setSegments(data.segments || []); setZip(data.outputs?.zip || ''); } }).catch(() => { /* O texto legado continua visível sem JSON. */ });
+    return () => { cancelled = true; };
+  }, [current]);
+  async function backfill() { const result = await desktop.runTask('backfill', { output_dir: outputDir, density, formats: vtt ? ['srt','vtt'] : ['srt'] }); setMessage([String(result.message || result.error || ''), ...(result.errors as string[] || [])].join('\n')); await refresh(); }
+  const selected = files.find(file => file.path === current);
+  const isTranscript = current.endsWith('.transcript.txt');
+  const isSubtitle = /\.(srt|vtt)$/i.test(current);
+  const cues = isSubtitle ? content.replace(/^WEBVTT[^\n]*\n/i, '').trim().split(/\r?\n\s*\r?\n/).map(block => { const lines = block.split(/\r?\n/); const index = lines.findIndex(line => line.includes('-->')); return index < 0 ? null : { time: lines[index], text: lines.slice(index + 1).join('\n') }; }).filter((cue): cue is { time: string; text: string } => !!cue) : [];
+  const visible = files.filter(file => `${file.name} ${file.relativePath || ''}`.toLowerCase().includes(search.toLowerCase()));
+  const act = (fn: () => Promise<unknown>) => { void fn().catch(desktop.error); };
+  return <div className="space-y-4">
+    {allowBackfill && <section className={cardClass}><h3 className="text-sm font-semibold">Gerar legendas que faltam</h3><p className="text-xs text-lauda-inkSoft">Usa os trechos dos arquivos JSON já processados. Preserva as legendas existentes e atualiza o ZIP; não transcreve de novo.</p><div className="flex flex-wrap items-center gap-3"><select aria-label="Densidade das legendas antigas" className={`${fieldClass} !w-auto`} value={density} onChange={event => setDensity(event.target.value as Density)}><option value="curta">Curtas</option><option value="equilibrada">Equilibradas</option><option value="longa">Longas</option></select><label className="flex gap-2 text-xs"><input type="checkbox" checked={vtt} onChange={event => setVtt(event.target.checked)} />Também VTT</label><button className={primaryClass} disabled={!outputDir || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void backfill()}>Gerar as que faltam</button></div>{message && <pre role="status" className="whitespace-pre-wrap text-xs select-text">{message}</pre>}</section>}
+    <div className="flex gap-3"><input aria-label="Buscar resultado" placeholder="Procurar por trabalho..." className={fieldClass} value={search} onChange={event => setSearch(event.target.value)} /><button className={buttonClass} disabled={loading} onClick={() => void refresh()}><RefreshCw size={14} className={loading ? 'animate-spin' : ''} />Atualizar</button></div>
+    <p className="break-all text-[11px] text-lauda-inkSoft select-text">Pasta: {outputDir || 'Escolha uma pasta em Novo trabalho.'}</p>
+    <div className="flex max-h-40 flex-wrap gap-2 overflow-auto">{visible.map(file => <button key={file.path} className={`${buttonClass} max-w-sm truncate ${file.path === current ? '!border-lauda-accent !text-lauda-accent' : ''}`} title={file.path} onClick={() => setCurrent(file.path)}>{file.relativePath?.split(/[\\/]/).filter(part => part !== '.arquivos').join(' / ') || file.name}</button>)}</div>
+    {!selected ? <div className={`${cardClass} py-12 text-center text-xs text-lauda-inkSoft`}><FileText className="mx-auto mb-3" />{loading ? 'Lendo a pasta...' : emptyMessage}</div> : <>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong className="break-all">{selected.name}</strong><div className="flex flex-wrap gap-2">{(isSubtitle || isTranscript) && <button className={buttonClass} onClick={() => setMode(value => value === 'text' ? 'structured' : 'text')}>{mode === 'text' ? 'Ver blocos' : 'Ver texto'}</button>}<button className={buttonClass} disabled={!content} onClick={() => act(async () => { await api().copyText(content); setMessage('Texto copiado.'); })}><Copy size={13} />Copiar</button><button className={buttonClass} onClick={() => act(() => api().openPath(current))}>Abrir arquivo</button><button className={buttonClass} onClick={() => act(() => api().revealPath(current))}><FolderOpen size={13} />Mostrar na pasta</button>{zip && <button className={buttonClass} onClick={() => act(() => api().revealPath(zip))}>Mostrar ZIP</button>}</div></div>
+      <section className="min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-5 select-text">
+        {loading ? <p className="text-xs text-lauda-inkSoft">Carregando conteúdo...</p> : mode === 'structured' && isSubtitle && cues.length ? <table className="w-full text-left text-xs"><thead><tr className="border-b border-lauda-line"><th className="p-2">Tempo</th><th className="p-2">Legenda</th></tr></thead><tbody>{cues.map((cue,index) => <tr key={index} className="border-b border-lauda-line"><td className="w-64 whitespace-nowrap p-3 font-mono text-lauda-inkSoft">{cue.time}</td><td className="whitespace-pre-wrap p-3 leading-relaxed">{cue.text}</td></tr>)}</tbody></table> : mode === 'structured' && isTranscript && segments.length ? <div className="space-y-4">{segments.map((segment,index) => <div key={index} className="grid grid-cols-[160px_1fr] gap-5 border-b border-lauda-line pb-3 text-sm"><div className="text-xs text-lauda-inkSoft"><p className="font-mono">{clock(segment.start)} — {clock(segment.end)}</p><p className="mt-1 font-semibold text-lauda-accent">{segment.speaker || 'Fala'}</p></div><p className="leading-relaxed">{segment.text}</p></div>)}</div> : <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{content || 'Este arquivo não contém texto.'}</pre>}
+      </section>
+    </>}
+  </div>;
 };

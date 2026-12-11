@@ -1,71 +1,10 @@
 import React from 'react';
-import { HelpCircle, Shield, FileText, Command } from 'lucide-react';
-
-export const HelpPage: React.FC = () => {
-  return (
-    <div className="space-y-6 max-w-4xl mx-auto pb-10">
-      <div>
-        <h3 className="text-sm font-bold text-lauda-ink flex items-center gap-2">
-          <HelpCircle className="w-4 h-4 text-lauda-accent" />
-          Guia do Usuário e Documentação
-        </h3>
-        <p className="text-xs text-lauda-inkSoft">
-          Orientações de uso do Lauda Local e regras fundamentais de arquitetura.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Card 1 */}
-        <div className="bg-lauda-paper rounded-xl border border-lauda-line p-5 space-y-3">
-          <div className="flex items-center gap-2 text-lauda-accent text-xs font-bold">
-            <Shield className="w-4 h-4" />
-            <span>Regras Inquebráveis de Privacidade</span>
-          </div>
-          <ul className="text-xs text-lauda-inkSoft space-y-2 list-disc list-inside">
-            <li><strong>Nada sai da sua máquina:</strong> Sem APIs pagas nem envio de arquivos para a nuvem.</li>
-            <li><strong>Execução isolada:</strong> Seus arquivos de mídia são lidos exclusivamente pelo ffprobe/ffmpeg local.</li>
-            <li><strong>Resumo local:</strong> O Ollama escuta apenas na interface local `127.0.0.1`.</li>
-          </ul>
-        </div>
-
-        {/* Card 2 */}
-        <div className="bg-lauda-paper rounded-xl border border-lauda-line p-5 space-y-3">
-          <div className="flex items-center gap-2 text-lauda-accent text-xs font-bold">
-            <FileText className="w-4 h-4" />
-            <span>Estrutura do Laudo (.txt)</span>
-          </div>
-          <p className="text-xs text-lauda-inkSoft">
-            Cada trabalho gera um laudo oficial determinístico composto por exatamente <strong>9 seções fixas</strong> (Metadados, Legenda SRT, Diagnósticos de Áudio, Transcrição, Cobertura, Identificação de Falantes, Pós-processamento e Resumo).
-          </p>
-        </div>
-      </div>
-
-      {/* Shortcuts */}
-      <div className="bg-lauda-paper rounded-xl border border-lauda-line p-5 space-y-4">
-        <h4 className="font-bold text-xs text-lauda-ink border-b border-lauda-line pb-2 flex items-center gap-2">
-          <Command className="w-4 h-4 text-lauda-accent" />
-          Atalhos Rápidos
-        </h4>
-
-        <div className="grid grid-cols-2 gap-3 text-xs text-lauda-ink">
-          <div className="flex justify-between p-2 rounded bg-lauda-surface border border-lauda-line/60">
-            <span>Abrir arquivo</span>
-            <kbd className="font-mono bg-lauda-paper px-1.5 py-0.5 rounded border border-lauda-line">Ctrl + O</kbd>
-          </div>
-          <div className="flex justify-between p-2 rounded bg-lauda-surface border border-lauda-line/60">
-            <span>Iniciar processamento</span>
-            <kbd className="font-mono bg-lauda-paper px-1.5 py-0.5 rounded border border-lauda-line">Ctrl + Enter</kbd>
-          </div>
-          <div className="flex justify-between p-2 rounded bg-lauda-surface border border-lauda-line/60">
-            <span>Alternar modo claro/escuro</span>
-            <kbd className="font-mono bg-lauda-paper px-1.5 py-0.5 rounded border border-lauda-line">Ctrl + Shift + T</kbd>
-          </div>
-          <div className="flex justify-between p-2 rounded bg-lauda-surface border border-lauda-line/60">
-            <span>Copiar texto</span>
-            <kbd className="font-mono bg-lauda-paper px-1.5 py-0.5 rounded border border-lauda-line">Ctrl + C</kbd>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
+import { version } from '../../package.json';
+import { cardClass } from '../desktop';
+export const HelpPage: React.FC = () => <div className="mx-auto max-w-4xl space-y-5">
+  <section className={cardClass}><h2 className="text-lg font-bold">Lauda Local {version}</h2><p className="text-sm">Aplicativo desktop para Windows com React, TypeScript e Electron. O motor Python processa seus arquivos localmente, em um processo separado.</p></section>
+  <section className={cardClass}><h3 className="text-sm font-bold">Para começar</h3><ol className="list-decimal space-y-3 pl-5 text-sm"><li>Em Novo trabalho, selecione arquivos ou arraste uma pasta. A fila sempre roda um arquivo por vez.</li><li>Escolha qualidade, idioma, legendas e pasta de saída. Em Desempenho, ajuste quanto da máquina pode ser usado.</li><li>Use Processar seleção ou adicione arquivos à fila e inicie quando quiser. Pausar congela o worker; Retomar continua do mesmo ponto.</li><li>Os resultados ficam em pastas por trabalho, com ZIP, laudo, texto, JSON e legendas. Abra-os pelas páginas correspondentes ou pelo Histórico.</li></ol></section>
+  <section className={cardClass}><h3 className="text-sm font-bold">Retomada e segurança dos arquivos</h3><p className="text-sm">A fila é guardada ao fechar. Ao reabrir, trabalhos interrompidos aguardam o comando Iniciar fila e retomam pelos checkpoints. Um erro em um arquivo não cancela os seguintes.</p><p className="text-sm">O original permanece no lugar por padrão. Mover o arquivo original é uma escolha explícita em Novo trabalho ou na prévia de reorganização. A reorganização preserva cópias antigas e recusa aplicar uma prévia se os arquivos mudarem.</p></section>
+  <section className={cardClass}><h3 className="text-sm font-bold">GPU e modelos</h3><p className="text-sm">NVIDIA pode usar CUDA. AMD/Intel usam DirectML quando o motor opcional está instalado e vence a medição com um trecho do seu arquivo. Sem medição, o processamento usa CPU. Downloads de modelos podem exigir internet; a mídia não é enviada.</p><p className="text-sm">Resumo e títulos usam Ollama local. Você escolhe o modelo, o raciocínio e pode baixar pesos em Configurações. Pyannote exige HF_TOKEN no ambiente; ECAPA pode funcionar sem token.</p></section>
+  <section className={cardClass}><h3 className="text-sm font-bold">Quando algo falhar</h3><p className="text-sm">Abra Registro, filtre os avisos e copie o log. Reduza a qualidade ou desative diarização para investigar consumo de memória. A transcrição e os pontos salvos são preservados pelo supervisor.</p><p className="text-sm">Na página Legendas, Gerar as que faltam aproveita o JSON existente e atualiza o ZIP. Arquivos já existentes não são sobrescritos.</p></section>
+</div>;

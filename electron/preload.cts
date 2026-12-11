@@ -1,57 +1,30 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-
-export interface LaudaAPI {
-  getPathForFile: (file: File) => string;
-  selectFile: (filters?: { name: string; extensions: string[] }[]) => Promise<string | null>;
-  selectFolder: () => Promise<string | null>;
-  getHardwareInfo: () => Promise<any>;
-  getPrefs: () => Promise<any>;
-  savePrefs: (prefs: any) => Promise<boolean>;
-  getHistory: () => Promise<any[]>;
-  clearHistory: () => Promise<boolean>;
-  getOutputFiles: (dirPath: string) => Promise<{ path: string; name: string; type: string }[]>;
-  readFile: (filePath: string) => Promise<string>;
-  openPath: (path: string) => Promise<boolean>;
-  runJob: (options: any) => Promise<{ success: boolean; jobId?: string; error?: string }>;
-  cancelJob: () => Promise<boolean>;
-  onJobProgress: (callback: (event: any) => void) => () => void;
-  onJobDone: (callback: (result: any) => void) => () => void;
-  onJobError: (callback: (error: any) => void) => () => void;
-  getLogs: () => Promise<{ appLog: string; workerLog: string }>;
-  listOllamaModels: () => Promise<{ models: string[]; available: boolean }>;
+import type { LaudaAPI } from './contracts.js';
+function subscribe(channel: string, callback: (data: any) => void) {
+  const listener = (_event: unknown, data: any) => callback(data);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
 }
-
 const api: LaudaAPI = {
-  getPathForFile: (file) => webUtils.getPathForFile(file),
-  selectFile: (filters) => ipcRenderer.invoke('select-file', filters),
-  selectFolder: () => ipcRenderer.invoke('select-folder'),
-  getHardwareInfo: () => ipcRenderer.invoke('get-hardware-info'),
-  getPrefs: () => ipcRenderer.invoke('get-prefs'),
-  savePrefs: (prefs) => ipcRenderer.invoke('save-prefs', prefs),
-  getHistory: () => ipcRenderer.invoke('get-history'),
-  clearHistory: () => ipcRenderer.invoke('clear-history'),
-  getOutputFiles: (dirPath) => ipcRenderer.invoke('get-output-files', dirPath),
-  readFile: (filePath) => ipcRenderer.invoke('read-file', filePath),
-  openPath: (path) => ipcRenderer.invoke('open-path', path),
-  runJob: (options) => ipcRenderer.invoke('run-job', options),
-  cancelJob: () => ipcRenderer.invoke('cancel-job'),
-  onJobProgress: (callback) => {
-    const listener = (_: any, data: any) => callback(data);
-    ipcRenderer.on('job-progress', listener);
-    return () => ipcRenderer.removeListener('job-progress', listener);
-  },
-  onJobDone: (callback) => {
-    const listener = (_: any, data: any) => callback(data);
-    ipcRenderer.on('job-done', listener);
-    return () => ipcRenderer.removeListener('job-done', listener);
-  },
-  onJobError: (callback) => {
-    const listener = (_: any, data: any) => callback(data);
-    ipcRenderer.on('job-error', listener);
-    return () => ipcRenderer.removeListener('job-error', listener);
-  },
-  getLogs: () => ipcRenderer.invoke('get-logs'),
+  getPathForFile: file => webUtils.getPathForFile(file),
+  selectFile: filters => ipcRenderer.invoke('select-file', filters),
+  selectFiles: () => ipcRenderer.invoke('select-files'), selectFolder: () => ipcRenderer.invoke('select-folder'),
+  mediaFromPaths: paths => ipcRenderer.invoke('media-from-paths', paths),
+  getHardwareInfo: () => ipcRenderer.invoke('get-hardware-info'), getPrefs: () => ipcRenderer.invoke('get-prefs'),
+  savePrefs: prefs => ipcRenderer.invoke('save-prefs', prefs), getHistory: () => ipcRenderer.invoke('get-history'),
+  clearHistory: () => ipcRenderer.invoke('clear-history'), getOutputFiles: dir => ipcRenderer.invoke('get-output-files', dir),
+  readFile: file => ipcRenderer.invoke('read-file', file), openPath: file => ipcRenderer.invoke('open-path', file),
+  revealPath: file => ipcRenderer.invoke('reveal-path', file), getLogs: () => ipcRenderer.invoke('get-logs'),
+  openLogsFolder: () => ipcRenderer.invoke('open-logs-folder'),
+  copyText: text => ipcRenderer.invoke('copy-text', text),
   listOllamaModels: () => ipcRenderer.invoke('list-ollama-models'),
+  getQueue: () => ipcRenderer.invoke('get-queue'), enqueueJobs: options => ipcRenderer.invoke('enqueue-jobs', options),
+  startQueue: () => ipcRenderer.invoke('start-queue'), pauseJob: paused => ipcRenderer.invoke('pause-job', paused),
+  cancelJob: () => ipcRenderer.invoke('cancel-job'), stopQueue: () => ipcRenderer.invoke('stop-queue'),
+  removeJob: id => ipcRenderer.invoke('remove-job', id), clearFinished: () => ipcRenderer.invoke('clear-finished'),
+  onQueueChanged: callback => subscribe('queue-changed', callback),
+  runTask: (action, payload) => ipcRenderer.invoke('run-task', action, payload),
+  cancelTask: () => ipcRenderer.invoke('cancel-task'),
+  onTaskProgress: callback => subscribe('task-progress', callback),
 };
-
 contextBridge.exposeInMainWorld('laudaAPI', api);

@@ -607,10 +607,10 @@ def app_command(
     theme: str = typer.Option(
         None, "--theme", help="Tema da janela: auto, claro ou escuro."
     ),
+    tkinter: bool = typer.Option(False, "--tkinter", help="Abrir a interface Tkinter de compatibilidade."),
 ) -> None:
     """Abre o aplicativo em janela própria (sem navegador)."""
-    from .desktop import main as desktop_main
-    from .theme import THEME_CHOICES
+    from .theme import THEME_CHOICES, save_choice
 
     if theme is not None and theme not in THEME_CHOICES:
         console.print(
@@ -619,7 +619,15 @@ def app_command(
         )
         raise typer.Exit(code=2)
 
-    raise typer.Exit(code=desktop_main(theme=theme))
+    if tkinter:
+        from .desktop import main as desktop_main
+
+        raise typer.Exit(code=desktop_main(theme=theme))
+    if theme is not None:
+        save_choice(theme)
+    from .launcher import main as electron_main
+
+    raise typer.Exit(code=electron_main())
 
 
 @app.command("ui")

@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { PageKey, JobOptions, ProgressState } from './types';
+import React, { useEffect, useState } from 'react';
+import type { PageKey, Preferences, QueueState, TaskProgress, TaskAction, TaskResult } from './types';
+import { Desktop, defaults, api } from './desktop';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { JobPage } from './pages/JobPage';
@@ -11,184 +12,68 @@ import { FilesPage } from './pages/FilesPage';
 import { LimitsPage } from './pages/LimitsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { HelpPage } from './pages/HelpPage';
-
+const titles: Record<PageKey, string> = { job: 'Novo Trabalho', report: 'Relatório', log: 'Registro', transcript: 'Transcrição', subtitles: 'Legendas', files: 'Arquivos', limits: 'Desempenho', settings: 'Configurações', help: 'Ajuda' };
 export const App: React.FC = () => {
-  const [currentPage, setCurrentPage] = useState<PageKey>('job');
-  const [darkMode, setDarkMode] = useState<boolean>(true);
-  const [defaultOutputDir, setDefaultOutputDir] = useState<string>('');
-  const [progressState, setProgressState] = useState<ProgressState>({
-    isProcessing: false,
-    stage: 'probe',
-    fraction: 0,
-    message: '',
-  });
-
-  // Load user preferences
+  const [page, setPage] = useState<PageKey>('job');
+  const [prefs, setPrefs] = useState<Preferences>(defaults);
+  const [queue, setQueue] = useState<QueueState>({ items: [], running: false, activeId: null });
+  const [task, setTask] = useState<TaskProgress | null>(null);
+  const [error, setError] = useState('');
+  const [systemDark, setSystemDark] = useState(matchMedia('(prefers-color-scheme: dark)').matches);
+  const darkMode = prefs.theme === 'escuro' || (prefs.theme === 'auto' && systemDark);
+  function reportError(value: unknown) { setError(value instanceof Error ? value.message : String(value)); }
   useEffect(() => {
-    if (window.laudaAPI) {
-      window.laudaAPI.getPrefs().then((prefs) => {
-        if (prefs?.theme === 'claro') {
-          setDarkMode(false);
-        } else {
-          setDarkMode(true);
-        }
-        if (prefs?.options?.output_dir) {
-          setDefaultOutputDir(prefs.options.output_dir);
-        }
-      });
-    }
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const listener = () => setSystemDark(media.matches);
+    media.addEventListener('change', listener);
+    if (!window.laudaAPI) { setError('A interface está aberta no navegador. Use o aplicativo Lauda Local para processar arquivos.'); return () => media.removeEventListener('change', listener); }
+    const unsubscribe = api().onQueueChanged(setQueue);
+    const unTask = api().onTaskProgress(setTask);
+    void api().getPrefs().then(setPrefs).catch(reportError);
+    void api().getQueue().then(setQueue).catch(reportError);
+    return () => { unsubscribe(); unTask(); media.removeEventListener('change', listener); };
   }, []);
-
-  // Update DOM class for dark mode
-  useEffect(() => {
-    if (darkMode) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-  }, [darkMode]);
-
-  // Listen to Electron IPC worker job events
-  useEffect(() => {
-    if (!window.laudaAPI) return;
-
-    const unsubProgress = window.laudaAPI.onJobProgress((event) => {
-      setProgressState({
-        isProcessing: true,
-        stage: event.stage || 'probe',
-        fraction: event.fraction || 0,
-        message: event.message || '',
-      });
-    });
-
-    const unsubDone = window.laudaAPI.onJobDone((result) => {
-      setProgressState((prev) => ({
-        ...prev,
-        isProcessing: false,
-        stage: 'render',
-        fraction: 1.0,
-        message: 'Concluído com sucesso!',
-        doneResult: result.result,
-      }));
-    });
-
-    const unsubError = window.laudaAPI.onJobError((error) => {
-      setProgressState((prev) => ({
-        ...prev,
-        isProcessing: false,
-        error: error.message || 'Ocorreu um erro no processamento.',
-      }));
-    });
-
-    return () => {
-      unsubProgress();
-      unsubDone();
-      unsubError();
-    };
-  }, []);
-
-  const toggleTheme = () => {
-    const nextMode = !darkMode;
-    setDarkMode(nextMode);
-    if (window.laudaAPI) {
-      window.laudaAPI.savePrefs({ theme: nextMode ? 'escuro' : 'claro' });
+  useEffect(() => { document.documentElement.classList.toggle('dark', darkMode); }, [darkMode]);
+  async function save(patch: Partial<Preferences>) {
+    if (!await api().savePrefs(patch)) throw new Error('Não foi possível salvar as preferências.');
+    setPrefs(await api().getPrefs());
+  }
+  async function runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult> {
+    setTask({ action, message: 'Iniciando operação...', fraction: null }); setError('');
+    try {
+      const result = await api().runTask(action, payload);
+      if (!result.ok && !result.cancelled) reportError(result.error || result.message || 'Não foi possível concluir a operação.');
+      return result;
+    } catch (value) { reportError(value); return { ok: false, error: String(value) }; }
+    finally { setTask(null); }
+  }
+  const outputDir = prefs.options.output_dir || '';
+  const content = () => {
+    switch (page) {
+      case 'job': return <JobPage />;
+      case 'report': return <ReportPage outputDir={outputDir} />;
+      case 'transcript': return <TranscriptPage outputDir={outputDir} />;
+      case 'subtitles': return <SubtitlesPage outputDir={outputDir} />;
+      case 'log': return <LogPage />;
+      case 'files': return <FilesPage />;
+      case 'limits': return <LimitsPage />;
+      case 'settings': return <SettingsPage />;
+      case 'help': return <HelpPage />;
     }
   };
-
-  const handleStartJob = async (options: JobOptions) => {
-    if (!window.laudaAPI) return;
-    if (options.output_dir) setDefaultOutputDir(options.output_dir);
-
-    setProgressState({
-      isProcessing: true,
-      stage: 'probe',
-      fraction: 0.05,
-      message: 'Iniciando o processo worker Python...',
-    });
-
-    const res = await window.laudaAPI.runJob(options).catch((error: Error) => ({ success: false, error: error.message }));
-    if (!res.success) {
-      setProgressState({
-        isProcessing: false,
-        stage: 'probe',
-        fraction: 0,
-        message: '',
-        error: res.error || 'Erro ao iniciar trabalho.',
-      });
-    }
-  };
-
-  const handleCancelJob = async () => {
-    if (window.laudaAPI) {
-      await window.laudaAPI.cancelJob();
-      setProgressState({
-        isProcessing: false,
-        stage: 'probe',
-        fraction: 0,
-        message: 'Trabalho cancelado pelo usuário.',
-      });
-    }
-  };
-
-  const renderPageContent = () => {
-    switch (currentPage) {
-      case 'job':
-        return (
-          <JobPage
-            progressState={progressState}
-            onStartJob={handleStartJob}
-            onCancelJob={handleCancelJob}
-            defaultOutputDir={defaultOutputDir}
-          />
-        );
-      case 'report':
-        return <ReportPage outputDir={defaultOutputDir} />;
-      case 'log':
-        return <LogPage />;
-      case 'transcript':
-        return <TranscriptPage outputDir={defaultOutputDir} />;
-      case 'subtitles':
-        return <SubtitlesPage outputDir={defaultOutputDir} />;
-      case 'files':
-        return <FilesPage />;
-      case 'limits':
-        return <LimitsPage />;
-      case 'settings':
-        return <SettingsPage darkMode={darkMode} onToggleTheme={toggleTheme} />;
-      case 'help':
-        return <HelpPage />;
-      default:
-        return null;
-    }
-  };
-
-  const PAGE_TITLES: Record<PageKey, string> = {
-    job: 'Novo Trabalho',
-    report: 'Relatórios Gerados',
-    log: 'Logs do Sistema',
-    transcript: 'Transcrição de Texto',
-    subtitles: 'Legendas Temporizadas',
-    files: 'Histórico de Arquivos',
-    limits: 'Desempenho e Diagnóstico',
-    settings: 'Configurações',
-    help: 'Ajuda e Documentação',
-  };
-
-  return (
-    <div className="flex h-screen w-screen bg-lauda-canvas text-lauda-ink overflow-hidden select-none">
-      <Sidebar currentPage={currentPage} onPageChange={setCurrentPage} />
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
-        <Header
-          darkMode={darkMode}
-          onToggleTheme={toggleTheme}
-          title={PAGE_TITLES[currentPage]}
-        />
-        <main className="flex-1 p-6 overflow-auto bg-lauda-canvas">
-          {renderPageContent()}
+  return <Desktop.Provider value={{ prefs, queue, task, outputDir, save, error: reportError, runTask }}>
+    <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
+      <Sidebar currentPage={page} onPageChange={setPage} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Header title={titles[page]} darkMode={darkMode} onToggleTheme={() => { void save({ theme: darkMode ? 'claro' : 'escuro' }).catch(reportError); }} />
+        <main className="flex-1 overflow-auto p-6">
+          {error && <div role="alert" className="mb-4 flex items-start justify-between gap-4 rounded-xl border border-lauda-danger/40 bg-lauda-danger/10 p-4 text-sm"><span className="select-text">{error}</span><button aria-label="Fechar aviso" onClick={() => setError('')}>✕</button></div>}
+          {task && <div role="status" className="mb-4 rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 p-4 text-sm"><div className="flex justify-between gap-4"><p>{task.message}</p>{['pull-model','benchmark','plan-migration'].includes(task.action) && <button className="text-xs font-semibold" onClick={() => { void api().cancelTask().catch(reportError); }}>Cancelar operação</button>}</div>{task.fraction !== null && <progress className="mt-2 h-2 w-full" max={1} value={task.fraction} />}</div>}
+          {content()}
         </main>
       </div>
     </div>
-  );
+  </Desktop.Provider>;
 };
 
 export default App;

@@ -34,7 +34,10 @@ python scripts/make_test_media.py
 Rodar o aplicativo e a suíte:
 
 ```bash
-python -m lauda.desktop          # a janela
+npm ci
+npm run build
+npm start                       # desktop Electron principal
+python -m lauda.desktop          # Tkinter de compatibilidade
 python -m lauda run entrada.mp4 -o saida
 python -m pytest tests -q
 ```
@@ -52,6 +55,7 @@ python -m pytest tests -q
 ```
 
 Todos precisam passar. É o mesmo que a integração contínua roda.
+Para o desktop Electron, rode também `npm run build` e `npm test`.
 
 **Por que o mypy roda três vezes.** Ele analisa um sistema operacional de cada
 vez: o que está dentro de `if sys.platform == "win32"` ele simplesmente não lê

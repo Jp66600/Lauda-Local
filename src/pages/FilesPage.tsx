@@ -1,127 +1,24 @@
-import React, { useState, useEffect } from 'react';
-import { HistoryItem } from '../types';
-import { FolderKanban, Trash2, ExternalLink, RefreshCw, FileAudio } from 'lucide-react';
-
+import React, { useEffect, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import type { HistoryItem } from '../types';
+import { api, useDesktop, fieldClass, buttonClass, cardClass } from '../desktop';
+import { MigrationPanel } from '../components/MigrationPanel';
+const percent = (value?: number) => value === undefined || value === null ? '—' : `${Math.round(value * 100)}%`;
 export const FilesPage: React.FC = () => {
+  const desktop = useDesktop();
   const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [search, setSearch] = useState<string>('');
-
-  const loadHistory = async () => {
-    if (window.laudaAPI) {
-      setLoading(true);
-      try {
-        const items = await window.laudaAPI.getHistory();
-        setHistory(items);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    }
-  };
-
-  useEffect(() => {
-    loadHistory();
-  }, []);
-
-  const handleClearHistory = async () => {
-    if (window.laudaAPI && confirm('Deseja realmente limpar todo o histórico?')) {
-      await window.laudaAPI.clearHistory();
-      setHistory([]);
-    }
-  };
-
-  const handleOpenPath = (pathStr: string) => {
-    if (window.laudaAPI) {
-      window.laudaAPI.openPath(pathStr);
-    }
-  };
-
-  const filteredItems = history.filter((item) =>
-    (item.name || '').toLowerCase().includes(search.toLowerCase()) ||
-    (item.path || '').toLowerCase().includes(search.toLowerCase())
-  );
-
-  return (
-    <div className="h-full flex flex-col space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-bold text-lauda-ink flex items-center gap-2">
-            <FolderKanban className="w-4 h-4 text-lauda-accent" />
-            Histórico de Trabalhos
-          </h3>
-          <p className="text-xs text-lauda-inkSoft">
-            Lista dos últimos arquivos processados nesta máquina.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={loadHistory}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg border border-lauda-line transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Atualizar</span>
-          </button>
-          {history.length > 0 && (
-            <button
-              onClick={handleClearHistory}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-danger/10 hover:bg-lauda-danger/20 text-lauda-danger text-xs font-semibold rounded-lg border border-lauda-danger/20 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Limpar histórico</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <input
-        type="text"
-        placeholder="Buscar nos arquivos processados..."
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        className="w-full bg-lauda-field text-lauda-ink text-xs rounded-xl border border-lauda-line p-2.5 outline-none"
-      />
-
-      {filteredItems.length === 0 ? (
-        <div className="bg-lauda-paper rounded-xl border border-lauda-line p-8 text-center text-xs text-lauda-inkSoft">
-          Nenhum histórico registrado.
-        </div>
-      ) : (
-        <div className="flex-1 overflow-auto space-y-2">
-          {filteredItems.map((item, idx) => (
-            <div
-              key={idx}
-              className="bg-lauda-paper border border-lauda-line rounded-xl p-4 flex items-center justify-between hover:border-lauda-muted transition-all"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-lauda-surface flex items-center justify-center border border-lauda-line">
-                  <FileAudio className="w-4 h-4 text-lauda-accent" />
-                </div>
-                <div>
-                  <h4 className="font-bold text-xs text-lauda-ink">{item.name || item.path}</h4>
-                  <p className="text-[11px] text-lauda-inkSoft mt-0.5">
-                    Modelo: <span className="font-mono text-lauda-accent">{item.model}</span> • Idioma: {item.language || 'auto'} • Processado em: {item.processed_at || 'Data desconhecida'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {item.output_dir && (
-                  <button
-                    onClick={() => handleOpenPath(item.output_dir)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-medium rounded-lg border border-lauda-line transition-colors"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Abrir pasta</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  const [search, setSearch] = useState('');
+  const [warnings, setWarnings] = useState(false);
+  const [selected, setSelected] = useState<HistoryItem | null>(null);
+  async function refresh() { try { setHistory(await api().getHistory()); } catch (error) { desktop.error(error); } }
+  useEffect(() => { void refresh(); }, []);
+  const filtered = history.filter(item => `${item.name} ${item.path}`.toLowerCase().includes(search.toLowerCase()) && (!warnings || item.status === 'erro' || (item.coverage !== undefined && item.coverage < .9)));
+  async function clear() { if (!confirm('Limpar somente o histórico? Os arquivos gerados permanecerão no disco.')) return; try { await api().clearHistory(); setHistory([]); setSelected(null); } catch (error) { desktop.error(error); } }
+  const open = (path: string, reveal = false) => { void (reveal ? api().revealPath(path) : api().openPath(path)).catch(desktop.error); };
+  return <div className="mx-auto max-w-6xl space-y-5"><section className={cardClass}>
+    <div className="flex items-center justify-between"><h2 className="text-sm font-bold">Histórico de trabalhos</h2><div className="flex gap-2"><button className={buttonClass} onClick={() => void refresh()}><RefreshCw size={14} />Atualizar</button><button className={buttonClass} disabled={!!desktop.queue.activeId || !!desktop.task} onClick={() => void clear()}>Limpar histórico</button></div></div>
+    <div className="flex items-center gap-3"><input aria-label="Buscar no histórico" className={fieldClass} placeholder="Procurar por nome ou caminho..." value={search} onChange={event => setSearch(event.target.value)} /><label className="flex shrink-0 gap-2 text-xs"><input type="checkbox" checked={warnings} onChange={event => setWarnings(event.target.checked)} />Com avisos</label></div>
+    <div className="overflow-auto"><table className="w-full text-left text-xs"><thead className="border-b border-lauda-line text-lauda-inkSoft"><tr>{['Quando','Arquivo','Duração','Modelo','Velocidade','Cobertura','Situação'].map(label => <th key={label} className="p-3 font-semibold">{label}</th>)}</tr></thead><tbody>{filtered.map((item,index) => <tr key={`${item.processed_at}-${index}`} className={`cursor-pointer border-b border-lauda-line hover:bg-lauda-surface ${selected === item ? 'bg-lauda-surface' : ''}`} onClick={() => setSelected(item)}><td className="whitespace-nowrap p-3">{item.processed_at ? new Date(item.processed_at).toLocaleString('pt-BR') : '—'}</td><td className="max-w-xs truncate p-3" title={item.path}><button className="text-left font-semibold" onClick={() => setSelected(item)}>{item.name || item.path}</button></td><td className="p-3">{item.duration_seconds ? `${Math.round(item.duration_seconds / 60)} min` : '—'}</td><td className="p-3">{item.model || '—'}</td><td className="p-3">{item.realtime_factor ? `${item.realtime_factor.toFixed(1)}×` : '—'}</td><td className="p-3">{percent(item.coverage)}</td><td className={`p-3 ${item.status === 'erro' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{item.status === 'erro' ? 'Erro' : 'Concluído'}</td></tr>)}</tbody></table>{!filtered.length && <p className="p-6 text-center text-xs text-lauda-inkSoft">Nenhum trabalho encontrado.</p>}</div>
+    {selected && <div className="space-y-3 rounded-lg border border-lauda-line bg-lauda-surface p-4 text-xs"><strong>{selected.name}</strong><p className="break-all select-text text-lauda-inkSoft">{selected.path}</p><p>CPU/GPU: {selected.device || '—'} · Cobertura: {percent(selected.coverage)} · Confiança média: {selected.confidence?.toFixed(2) ?? '—'}</p>{selected.detail && <p className="select-text text-lauda-danger">{selected.detail}</p>}<div className="flex gap-2">{selected.report_path && <button className={buttonClass} onClick={() => open(selected.report_path!)}>Abrir laudo</button>}{selected.transcript_path && <button className={buttonClass} onClick={() => open(selected.transcript_path!)}>Abrir transcrição</button>}{selected.report_path && <button className={buttonClass} onClick={() => open(selected.report_path!, true)}>Mostrar arquivo na pasta</button>}{selected.output_dir && <button className={buttonClass} onClick={() => open(selected.output_dir)}>Abrir pasta de saída</button>}</div></div>}
+  </section><MigrationPanel /></div>;
 };

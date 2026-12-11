@@ -284,8 +284,11 @@ def test_pausar_congela_o_processo_e_retomar_conclui(
     pausa = threading.Event()
     pausa.set()          # pausado antes mesmo de o filho chegar ao fim
 
+    durante_pausa: list[bool] = []
+
     def solta_depois() -> None:
         time.sleep(1.2)
+        durante_pausa.append(marcador.exists())
         pausa.clear()
 
     threading.Thread(target=solta_depois, daemon=True).start()
@@ -298,6 +301,7 @@ def test_pausar_congela_o_processo_e_retomar_conclui(
     assert resultado.text, "o trabalho tem de concluir depois de retomado"
     assert len(tentativas) == 1, "pausar não pode disparar uma nova tentativa"
     assert marcador.exists()
+    assert durante_pausa == [False], "o interpretador real também precisa ficar congelado"
     assert duracao >= 1.2, "ficou parado enquanto a pausa estava ligada"
 
 

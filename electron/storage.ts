@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { OutputFileEntry } from './contracts.js';
 
 export function mergePrefs(current: any, patch: any) {
   return {
@@ -9,16 +10,16 @@ export function mergePrefs(current: any, patch: any) {
   };
 }
 
-export function outputFiles(root: string): { path: string; name: string; type: string }[] {
+export function outputFiles(root: string): OutputFileEntry[] {
   if (!root || !fs.existsSync(root)) return [];
-  const files: { path: string; name: string; type: string }[] = [];
+  const files: OutputFileEntry[] = [];
   function visit(dir: string) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const filePath = path.join(dir, entry.name);
       // Não segue links para fora da pasta de resultados.
       if (entry.isDirectory()) visit(filePath);
       else if (entry.isFile() && /\.(txt|srt|vtt|json)$/i.test(entry.name)) {
-        files.push({ path: filePath, name: entry.name, type: path.extname(entry.name).slice(1) });
+        files.push({ path: filePath, name: entry.name, type: path.extname(entry.name).slice(1), relativePath: path.relative(root, filePath) });
       }
     }
   }

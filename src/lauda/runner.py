@@ -236,6 +236,7 @@ def _run_once(
     startupinfo, creationflags = hidden_console()
     process = subprocess.Popen(
         command,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -295,12 +296,16 @@ def _run_once(
             _kill(process)
             return "cancelado"
 
-        if pause is not None and pause.is_set():
+        # Não suspende o lançador do Python durante a criação do interpretador
+        # (Microsoft Store/venv no Windows). O primeiro progresso confirma que
+        # o worker já entrou no pipeline; a pausa pedida antes continua pendente.
+        if pause is not None and pause.is_set() and attempt.stage:
             if not pediu_pausa:
                 pediu_pausa = True
                 pausado = _suspend(process)
                 if pausado:
                     log.info("Processamento pausado (processo %s congelado).", process.pid)
+                    aviso("pausado", "Processamento pausado. O processo foi congelado.")
                 else:
                     # Sem poder congelar, o trabalho CONTINUA. Dizer "pausado"
                     # numa tela enquanto a máquina segue a todo vapor seria
@@ -319,11 +324,17 @@ def _run_once(
         if pediu_pausa:
             if pausado:
                 pausado = not _resume(process)
+                if pausado:
+                    aviso("retoma_falhou", "Não consegui retomar o processo; tentando novamente.")
+                    last_signal = time.monotonic()
+                    time.sleep(0.1)
+                    continue
             else:
                 _resume(process)          # inofensivo se nunca congelou
             pediu_pausa = False
             last_signal = time.monotonic()
             log.info("Processamento retomado.")
+            aviso("retomado", "Processamento retomado do mesmo ponto.")
 
         with lock:
             pending, events[:] = list(events), []
@@ -379,10 +390,6 @@ def _run_once(
     return outcome
 
 
-#: Direito de congelar e descongelar um processo (PROCESS_SUSPEND_RESUME).
-_WINDOWS_SUSPEND_RESUME = 0x0800
-
-
 def _suspend(process: subprocess.Popen) -> bool:
     """Congela o processo filho onde ele está. Diz se conseguiu.
 
@@ -392,17 +399,9 @@ def _suspend(process: subprocess.Popen) -> bool:
     """
     try:
         if sys.platform == "win32":
-            import ctypes
+            from .win_process import suspend_tree
 
-            handle = ctypes.windll.kernel32.OpenProcess(
-                _WINDOWS_SUSPEND_RESUME, False, process.pid
-            )
-            if not handle:
-                return False
-            try:
-                return int(ctypes.windll.ntdll.NtSuspendProcess(handle)) == 0
-            finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
+            return suspend_tree(process)
         os.kill(process.pid, signal.SIGSTOP)
         return True
     except Exception as exc:  # pragma: no cover - sem permissão ou processo morto
@@ -414,17 +413,9 @@ def _resume(process: subprocess.Popen) -> bool:
     """Descongela o processo filho. Diz se conseguiu."""
     try:
         if sys.platform == "win32":
-            import ctypes
+            from .win_process import resume_tree
 
-            handle = ctypes.windll.kernel32.OpenProcess(
-                _WINDOWS_SUSPEND_RESUME, False, process.pid
-            )
-            if not handle:
-                return False
-            try:
-                return int(ctypes.windll.ntdll.NtResumeProcess(handle)) == 0
-            finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
+            return resume_tree(process)
         os.kill(process.pid, signal.SIGCONT)
         return True
     except Exception as exc:  # pragma: no cover - sem permissão ou processo morto

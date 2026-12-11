@@ -1,100 +1,41 @@
-import React, { useState, useEffect } from 'react';
-import { Cpu, HardDrive, Zap, RefreshCw } from 'lucide-react';
-
+import React, { useEffect, useState } from 'react';
+import { Cpu, RefreshCw, Gauge, FolderOpen } from 'lucide-react';
+import type { HardwareInfo, ResourceLimits } from '../types';
+import { api, useDesktop, Field, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
 export const LimitsPage: React.FC = () => {
-  const [hwInfo, setHwInfo] = useState<any>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-
-  const fetchHardware = async () => {
-    if (window.laudaAPI) {
-      setLoading(true);
-      try {
-        const info = await window.laudaAPI.getHardwareInfo();
-        setHwInfo(info);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    }
-  };
-
-  useEffect(() => {
-    fetchHardware();
-  }, []);
-
-  return (
-    <div className="space-y-6 max-w-4xl mx-auto pb-10">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-bold text-lauda-ink flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-lauda-accent" />
-            Diagnóstico de Desempenho e Recursos
-          </h3>
-          <p className="text-xs text-lauda-inkSoft">
-            Avaliação do hardware do computador para execução local de modelos Whisper e Ollama.
-          </p>
-        </div>
-
-        <button
-          onClick={fetchHardware}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg border border-lauda-line transition-colors"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Medir novamente</span>
-        </button>
-      </div>
-
-      {/* Hardware Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-lauda-paper rounded-xl border border-lauda-line p-4 space-y-2">
-          <div className="flex items-center gap-2 text-lauda-accent text-xs font-semibold">
-            <Cpu className="w-4 h-4" />
-            <span>Processador (CPU)</span>
-          </div>
-          <div className="text-xl font-bold text-lauda-ink font-mono">
-            {hwInfo?.cpu_count ? `${hwInfo.cpu_count} Núcleos` : loading ? 'Medindo...' : 'Indisponível'}
-          </div>
-          <p className="text-[11px] text-lauda-inkSoft">Suporta aceleração CTranslate2 multithread</p>
-        </div>
-
-        <div className="bg-lauda-paper rounded-xl border border-lauda-line p-4 space-y-2">
-          <div className="flex items-center gap-2 text-lauda-accent text-xs font-semibold">
-            <HardDrive className="w-4 h-4" />
-            <span>Memória RAM</span>
-          </div>
-          <div className="text-xl font-bold text-lauda-ink font-mono">
-            {hwInfo?.ram_gb ? `${hwInfo.ram_gb} GB` : loading ? 'Medindo...' : 'Indisponível'}
-          </div>
-          <p className="text-[11px] text-lauda-inkSoft">Memória total instalada</p>
-        </div>
-
-        <div className="bg-lauda-paper rounded-xl border border-lauda-line p-4 space-y-2">
-          <div className="flex items-center gap-2 text-lauda-accent text-xs font-semibold">
-            <Zap className="w-4 h-4" />
-            <span>Placa de Vídeo (GPU)</span>
-          </div>
-          <div className="text-sm font-bold text-lauda-ink font-mono truncate">
-            {hwInfo && hwInfo.gpus && hwInfo.gpus.length > 0
-              ? `${hwInfo.gpus[0].name}${hwInfo.gpus[0].vram_gb ? ` (${hwInfo.gpus[0].vram_gb} GB)` : ''}`
-              : loading ? 'Medindo...' : 'Nenhuma placa identificada'}
-          </div>
-          <p className="text-[11px] text-lauda-inkSoft">Execução via CUDA / DirectML</p>
-        </div>
-      </div>
-
-      {/* Recommendations */}
-      <div className="bg-lauda-paper rounded-xl border border-lauda-line p-5 space-y-3">
-        <h4 className="font-bold text-xs text-lauda-ink">Recomendação Automática para este Computador</h4>
-        <div className="p-4 rounded-xl bg-lauda-accent/10 border border-lauda-accent/30 text-xs text-lauda-ink space-y-1">
-          <p className="font-bold text-lauda-accent">
-            {hwInfo?.error || hwInfo?.headline || (loading ? 'Avaliando a máquina...' : 'Diagnóstico indisponível')}
-          </p>
-          <p className="text-lauda-inkSoft">
-            {hwInfo?.advice?.join(' ') || 'O motor escolhe CPU ou GPU e ajusta o modelo conforme os recursos disponíveis.'}
-          </p>
-        </div>
-      </div>
-    </div>
-  );
+  const desktop = useDesktop();
+  const [hw, setHw] = useState<HardwareInfo | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [limits, setLimits] = useState(desktop.prefs.limits);
+  const [file, setFile] = useState('');
+  const [model, setModel] = useState('small');
+  const [message, setMessage] = useState('');
+  useEffect(() => setLimits(desktop.prefs.limits), [desktop.prefs.limits]);
+  async function refresh() { setLoading(true); try { setHw(await api().getHardwareInfo()); } catch (error) { desktop.error(error); } finally { setLoading(false); } }
+  useEffect(() => { void refresh(); }, []);
+  async function save() { try { await desktop.save({ limits }); setMessage('Limites salvos. Eles serão usados nos próximos arquivos adicionados à fila.'); } catch (error) { desktop.error(error); } }
+  async function chooseFile() { try { setFile(await api().selectFile() || ''); } catch (error) { desktop.error(error); } }
+  async function benchmark() {
+    const result = await desktop.runTask('benchmark', { options: { ...desktop.prefs.options, input_path: file, output_dir: desktop.outputDir, model, limits } });
+    setMessage(String(result.message || result.error || ''));
+    if (result.ok) await refresh();
+  }
+  return <div className="mx-auto max-w-5xl space-y-5">
+    <div className="flex justify-between"><h2 className="flex items-center gap-2 text-sm font-bold"><Cpu size={18} />Desempenho e diagnóstico da máquina</h2><button className={buttonClass} disabled={loading} onClick={() => void refresh()}><RefreshCw size={14} className={loading ? 'animate-spin' : ''} />Atualizar diagnóstico</button></div>
+    <section className={cardClass}><h3 className="font-semibold text-sm">{hw?.headline || 'Lendo o hardware...'}</h3><div className="grid grid-cols-3 gap-4"><div><p className="text-xs text-lauda-inkSoft">Núcleos de CPU</p><strong className="text-xl">{hw?.cpu_count ?? '—'}</strong></div><div><p className="text-xs text-lauda-inkSoft">RAM instalada</p><strong className="text-xl">{hw?.ram_gb ? `${hw.ram_gb} GB` : '—'}</strong></div><div><p className="text-xs text-lauda-inkSoft">Placa identificada</p><strong className="text-sm">{hw?.primary_gpu || 'Nenhuma placa identificada'}</strong></div></div>
+      {hw?.findings?.map(finding => <div key={finding.item} className="border-t border-lauda-line pt-3 text-xs"><p><strong>{finding.item}:</strong> {finding.value} <span className="text-lauda-accent">({finding.level})</span></p>{finding.note && <p className="mt-1 text-lauda-inkSoft">{finding.note}</p>}</div>)}
+      {hw?.advice.map(text => <p key={text} className="text-xs text-lauda-inkSoft">{text}</p>)}
+    </section>
+    <section className={cardClass}><h3 className="text-sm font-bold">Quanto da máquina o Lauda pode usar</h3><div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{hw?.presets?.map(preset => <button key={preset.key} onClick={() => setLimits(preset.limits)} className={`${buttonClass} flex-col items-start text-left ${JSON.stringify(preset.limits) === JSON.stringify(limits) ? '!border-lauda-accent' : ''}`}><span>{preset.label}</span><span className="text-[11px] font-normal text-lauda-inkSoft">{preset.blurb}</span></button>)}</div>
+      <div className="grid grid-cols-2 gap-5">{([['cpu_percent','CPU',10,'Controla o número de núcleos e a prioridade do processo.'],['ram_percent','RAM',10,'Orçamento usado para escolher um modelo que caiba na memória.'],['gpu_percent','GPU',0,'0% desliga a GPU; valores maiores ajustam o paralelismo.'],['vram_percent','VRAM',10,'Orçamento de memória da placa ao escolher o modelo.']] as const).map(([key,label,min,hint]) => <Field key={key} label={`${label}: ${limits[key]}%`} hint={hint}><input type="range" min={min} max={100} step={5} value={limits[key]} onChange={event => setLimits(old => ({ ...old, [key]: Number(event.target.value) }) as ResourceLimits)} className="w-full accent-teal-600" /></Field>)}</div>
+      <div className="flex justify-end"><button className={primaryClass} onClick={() => void save()}>Salvar limites</button></div>
+    </section>
+    <section className={cardClass}><h3 className="flex items-center gap-2 text-sm font-bold"><Gauge size={18} />Medir CPU e DirectML</h3><p className="text-xs text-lauda-inkSoft">A medição usa 20 segundos de um arquivo escolhido. O motor mais rápido fica salvo por placa e modelo; sem medição, AMD/Intel continuam na CPU. Na primeira vez pode ser necessário baixar os modelos.</p>
+      {!hw?.directml_available && <p className="text-xs text-lauda-inkSoft">O motor DirectML opcional não está instalado neste ambiente. Instale as dependências de requirements-amd.txt para medir essa placa.</p>}
+      <div className="flex items-end gap-3"><div className="min-w-0 flex-1"><Field label="Arquivo para medir"><input readOnly value={file} className={fieldClass} placeholder="Escolha um arquivo de áudio ou vídeo" /></Field></div><button className={buttonClass} onClick={() => void chooseFile()}><FolderOpen size={15} />Escolher</button><Field label="Modelo"><select className={fieldClass} value={model} onChange={event => setModel(event.target.value)}>{['tiny','base','small','large-v3-turbo'].map(value => <option key={value}>{value}</option>)}</select></Field></div>
+      <button className={primaryClass} disabled={!file || !hw?.directml_available || !!desktop.task || desktop.queue.running || !!desktop.queue.activeId} onClick={() => void benchmark()}>Medir minha placa</button>
+      {hw?.bench && Object.values(hw.bench).map((raw, index) => { const result = raw as { gpu: string; model: string; onnx_speed: number; ctranslate2_speed: number }; return <p key={index} className="text-xs">{result.gpu} · {result.model}: CPU {result.ctranslate2_speed}× / DirectML {result.onnx_speed}× tempo real</p>; })}
+    </section>
+    {message && <p role="status" className="select-text text-xs text-lauda-accent">{message}</p>}
+  </div>;
 };

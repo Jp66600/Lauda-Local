@@ -1,116 +1,31 @@
-import React, { useState, useEffect } from 'react';
-import { Settings, Save, Check, Bot } from 'lucide-react';
-
-interface SettingsPageProps {
-  darkMode: boolean;
-  onToggleTheme: () => void;
-}
-
-export const SettingsPage: React.FC<SettingsPageProps> = ({ darkMode, onToggleTheme }) => {
-  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-  const [selectedOllamaModel, setSelectedOllamaModel] = useState<string>('qwen3:14b');
-  const [ollamaAvailable, setOllamaAvailable] = useState<boolean>(false);
-  const [saved, setSaved] = useState<boolean>(false);
-  const [saveError, setSaveError] = useState('');
-
-  useEffect(() => {
-    if (window.laudaAPI) {
-      Promise.all([window.laudaAPI.listOllamaModels(), window.laudaAPI.getPrefs()]).then(([res, prefs]) => {
-        setOllamaAvailable(res.available);
-        setOllamaModels(res.models);
-        setSelectedOllamaModel(prefs.ollama_model || res.models[0] || 'qwen3:14b');
-      });
-    }
-  }, []);
-
-  const handleSave = async () => {
-    if (window.laudaAPI) {
-      const ok = await window.laudaAPI.savePrefs({
-        theme: darkMode ? 'escuro' : 'claro',
-        ollama_model: selectedOllamaModel,
-      }).catch(() => false);
-      setSaveError(ok ? '' : 'Não foi possível salvar as configurações.');
-      setSaved(ok);
-      setTimeout(() => setSaved(false), 2000);
-    }
-  };
-
-  return (
-    <div className="space-y-6 max-w-4xl mx-auto pb-10">
-      <div>
-        <h3 className="text-sm font-bold text-lauda-ink flex items-center gap-2">
-          <Settings className="w-4 h-4 text-lauda-accent" />
-          Configurações do Aplicativo
-        </h3>
-        <p className="text-xs text-lauda-inkSoft">
-          Preferências persistentes salvas em <code className="bg-lauda-surface px-1.5 py-0.5 rounded text-[11px]">~/.lauda/ui.json</code>.
-        </p>
-      </div>
-
-      {/* Appearance */}
-      <div className="bg-lauda-paper rounded-xl border border-lauda-line p-5 shadow-sm space-y-4">
-        <h4 className="font-bold text-xs text-lauda-ink border-b border-lauda-line pb-2">Aparência</h4>
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="text-xs font-semibold text-lauda-ink block">Tema da Interface</span>
-            <span className="text-[11px] text-lauda-inkSoft">Escolha entre modo claro ou escuro</span>
-          </div>
-          <button
-            onClick={onToggleTheme}
-            className="px-4 py-2 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg border border-lauda-line transition-colors"
-          >
-            {darkMode ? 'Modo Escuro (Ativo)' : 'Modo Claro (Ativo)'}
-          </button>
-        </div>
-      </div>
-
-      {/* Ollama Configuration */}
-      <div className="bg-lauda-paper rounded-xl border border-lauda-line p-5 shadow-sm space-y-4">
-        <h4 className="font-bold text-xs text-lauda-ink border-b border-lauda-line pb-2 flex items-center gap-2">
-          <Bot className="w-4 h-4 text-lauda-accent" />
-          Resumo com Ollama
-        </h4>
-
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-semibold text-lauda-ink">Modelo Ollama para Resumos</label>
-            <span className={`text-[10px] font-bold ${ollamaAvailable ? 'text-lauda-success' : 'text-lauda-danger'}`}>
-              {ollamaAvailable ? '● Ollama Detectado Localmente' : '○ Ollama não detectado em localhost:11434'}
-            </span>
-          </div>
-
-          <select
-            value={selectedOllamaModel}
-            onChange={(e) => setSelectedOllamaModel(e.target.value)}
-            className="w-full bg-lauda-field text-lauda-ink text-xs font-medium rounded-lg border border-lauda-line p-2.5 outline-none"
-          >
-            {ollamaModels.length > 0 ? (
-              ollamaModels.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))
-            ) : (
-              <option value="qwen3:14b">qwen3:14b (Padrão)</option>
-            )}
-          </select>
-          <p className="text-[11px] text-lauda-inkSoft">
-            Listagem dinâmica dos modelos instalados no Ollama local sem requisição externa.
-          </p>
-        </div>
-      </div>
-
-      {/* Save Action */}
-      {saveError && <p role="alert" className="text-lauda-danger text-xs">{saveError}</p>}
-      <div className="flex justify-end">
-        <button
-          onClick={handleSave}
-          className="flex items-center gap-2 px-6 py-2.5 bg-lauda-primary hover:bg-lauda-primaryActive text-lauda-primaryText font-bold text-xs rounded-xl shadow-md transition-all"
-        >
-          {saved ? <Check className="w-4 h-4 text-white" /> : <Save className="w-4 h-4" />}
-          <span>{saved ? 'Salvo com sucesso!' : 'Salvar Configurações'}</span>
-        </button>
-      </div>
-    </div>
-  );
+import React, { useEffect, useState } from 'react';
+import { RefreshCw, Download, Save } from 'lucide-react';
+import type { ThinkLevel, Preferences } from '../types';
+import { api, useDesktop, Field, Toggle, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
+export const SettingsPage: React.FC = () => {
+  const desktop = useDesktop();
+  const [models, setModels] = useState<string[]>([]);
+  const [available, setAvailable] = useState(false);
+  const [reason, setReason] = useState('Verificando o Ollama...');
+  const [model, setModel] = useState(desktop.prefs.ollama_model || 'qwen3:14b');
+  const [think, setThink] = useState<ThinkLevel>(desktop.prefs.ollama_think || 'off');
+  const [download, setDownload] = useState('qwen3:8b');
+  const [theme, setTheme] = useState(desktop.prefs.theme);
+  const [openFolder, setOpenFolder] = useState(!!desktop.prefs.open_folder);
+  const [message, setMessage] = useState('');
+  useEffect(() => { setModel(desktop.prefs.ollama_model || 'qwen3:14b'); setThink(desktop.prefs.ollama_think || 'off'); setTheme(desktop.prefs.theme); }, [desktop.prefs]);
+  async function refresh() { try { const result = await api().listOllamaModels(); setAvailable(result.available); setModels(result.models); setReason(result.reason || (result.available ? 'Ollama disponível localmente.' : 'Ollama indisponível.')); } catch (error) { desktop.error(error); } }
+  useEffect(() => { void refresh(); }, []);
+  async function save() { try { await desktop.save({ theme, ollama_model: model, ollama_think: think, open_folder: openFolder }); setMessage('Preferências salvas. Os próximos arquivos da fila usarão estas opções.'); } catch (error) { desktop.error(error); } }
+  async function pull() { const result = await desktop.runTask('pull-model', { model: download, options: desktop.prefs.options }); setMessage(String(result.message || result.error || '')); await refresh(); }
+  return <div className="mx-auto max-w-4xl space-y-5">
+    <section className={cardClass}><h2 className="text-sm font-bold">Aparência e comportamento</h2><Field label="Tema"><select className={fieldClass} value={theme} onChange={event => setTheme(event.target.value as Preferences['theme'])}><option value="auto">Acompanhar o Windows</option><option value="claro">Claro</option><option value="escuro">Escuro</option></select></Field><Toggle label="Mostrar a pasta ao concluir" checked={openFolder} onChange={setOpenFolder} hint="Abre a pasta do trabalho depois que o arquivo termina." /></section>
+    <section className={cardClass}><div className="flex justify-between"><h2 className="text-sm font-bold">Resumo e títulos com Ollama</h2><button className={buttonClass} onClick={() => void refresh()}><RefreshCw size={14} />Verificar</button></div><p className={`text-xs ${available ? 'text-lauda-accent' : 'text-lauda-inkSoft'}`}>{reason}</p>
+      <Field label="Modelo preferido" hint="Se não estiver baixado, o motor tenta o modelo de reserva configurado no ambiente."><input list="ollama-models" className={fieldClass} value={model} onChange={event => setModel(event.target.value)} /><datalist id="ollama-models">{models.map(value => <option key={value} value={value} />)}</datalist></Field>
+      <Field label="Raciocínio do resumo" hint="Desligado é mais rápido. Em gpt-oss, que não desliga o raciocínio, usa o menor nível. Títulos de pasta continuam rápidos."><select className={fieldClass} value={think} onChange={event => setThink(event.target.value as ThinkLevel)}><option value="off">Desligado / mínimo</option><option value="low">Baixo</option><option value="medium">Médio</option><option value="high">Alto</option><option value="max">Máximo aceito pelo modelo</option></select></Field>
+      <div className="border-t border-lauda-line pt-4"><Field label="Baixar um modelo local" hint="O Ollama baixa os pesos pela internet. Nenhum arquivo de áudio ou vídeo é enviado."><div className="flex gap-2"><input aria-label="Modelo para baixar" className={fieldClass} value={download} onChange={event => setDownload(event.target.value)} /><button className={buttonClass} disabled={!download.trim() || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void pull()}><Download size={14} />Baixar modelo</button></div></Field></div>
+    </section>
+    <section className={cardClass}><h2 className="text-sm font-bold">Dados e privacidade</h2><p className="text-xs text-lauda-inkSoft">Preferências, fila, histórico e checkpoints ficam no perfil local do Lauda. As duas interfaces compartilham o histórico. O token HF_TOKEN para pyannote é lido do ambiente e não é gravado pela interface.</p><p className="text-xs text-lauda-inkSoft">Os limites em Desempenho e as opções de cada arquivo são capturados ao adicioná-lo à fila. Trabalhos que já estão na fila mantêm as opções escolhidas.</p></section>
+    <div className="flex items-center justify-between gap-4"><p role="status" className="text-xs text-lauda-accent">{message}</p><button className={primaryClass} onClick={() => void save()}><Save size={14} />Salvar configurações</button></div>
+  </div>;
 };

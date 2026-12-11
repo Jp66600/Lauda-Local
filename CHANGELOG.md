@@ -2,6 +2,23 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.21.0-beta] — fork IaKee, 2026-12-11
+
+- React/TypeScript/Electron passa a ser o desktop principal do clone; os
+  inicializadores Windows e `lauda app` abrem Electron. Tkinter é explícito.
+- Fila serial persistente, seleção múltipla e de pastas, pausa e retomada com
+  confirmação do supervisor, cancelamento e continuidade após erro de arquivo.
+- Formatos de saída e opções avançadas do motor, incluindo diarização,
+  miniaturas, tempos por palavra, lotes e organização do original.
+- Presets e limites de CPU/RAM/GPU/VRAM, diagnóstico e medição DirectML.
+- Modelos e raciocínio Ollama configuráveis, com download e progresso.
+- Relatórios, transcrições por bloco/falante, legendas com tempos, histórico,
+  filtro de logs, clipboard nativo e geração das legendas que faltam.
+- Reorganização com prévia guardada no processo principal, conferência de
+  alterações no disco e preservação de cópias antigas.
+- O worker não herda o pipe de comandos do Electron. Pausa Windows inclui
+  descendentes do lançador venv; datas de prévia atravessam IPC sem arredondar.
+
 ## Fork IaKee — integração de 2026-12-11
 
 - Integra o original até `6a8deed` (0.20.0-beta) preservando React/Electron e

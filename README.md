@@ -1,11 +1,12 @@
 # Lauda Local
 
-Este fork IaKee integra o projeto original até `6a8deed` (0.20.0-beta),
-mantendo a interface alternativa React/Electron e a correção de paridade entre
-legenda e texto corrido. A janela nativa continua disponível pelo
-`Lauda Local.bat` e concentra todos os recursos do projeto original.
+Este fork IaKee integra o projeto original até `6a8deed` e usa **React,
+TypeScript e Electron como interface desktop principal**, na versão
+**0.21.0-beta** do fork. O motor de transcrição continua sendo Python e roda
+em um processo separado. Não é necessário abrir um navegador nem manter um
+servidor web para usar o aplicativo.
 
-Para usar a interface React/Electron neste clone, com Node.js 22 e o ambiente
+Para preparar o aplicativo neste clone, com Node.js 22.12+ e o ambiente
 Python já instalado:
 
 ```powershell
@@ -14,11 +15,20 @@ npm run build
 npm start
 ```
 
-Para desenvolvimento: `npm run electron:dev`. A interface usa o supervisor
-Python para retomada e cancelamento, compartilha preferências e histórico com a
-janela nativa e lê tanto resultados antigos quanto as novas pastas por trabalho.
-Fila múltipla, pausa, reorganização e medição de DirectML estão na janela nativa.
-Os PDFs abaixo descrevem essa janela nativa.
+Depois, abra por `Lauda Local.bat`, `lauda-app` ou `lauda app`.
+Para desenvolvimento: `npm run electron:dev`.
+
+O desktop Electron tem fila persistente de múltiplos arquivos e pastas,
+pausa/retomada real do worker, limites de recursos e presets, medição DirectML,
+configuração e download de modelos Ollama, geração de legendas antigas,
+histórico, logs e reorganização com prévia. A prévia é conferida novamente ao
+aplicar; originais só são movidos se a opção for marcada, e cópias antigas são
+preservadas. Os resultados continuam compatíveis com os formatos anteriores.
+
+O Tkinter continua disponível por `Lauda Local Tkinter.bat`,
+`lauda app --tkinter` ou `python -m lauda.desktop`. Os PDFs abaixo descrevem
+essa interface de compatibilidade. Veja [o port desktop](docs/PORT-ELECTRON.md)
+para os recursos, instalação e validação da nova interface.
 
 [![CI](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml/badge.svg)](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml)
 [![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE)

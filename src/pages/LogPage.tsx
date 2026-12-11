@@ -1,97 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { Terminal, RefreshCw, Copy, Check } from 'lucide-react';
-
+import React, { useEffect, useState } from 'react';
+import { api, useDesktop, buttonClass, fieldClass, cardClass } from '../desktop';
 export const LogPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'app' | 'worker'>('worker');
-  const [logs, setLogs] = useState<{ appLog: string; workerLog: string }>({ appLog: '', workerLog: '' });
-  const [loading, setLoading] = useState<boolean>(false);
-  const [copied, setCopied] = useState<boolean>(false);
-
-  const fetchLogs = async () => {
-    if (window.laudaAPI) {
-      setLoading(true);
-      try {
-        const res = await window.laudaAPI.getLogs();
-        setLogs(res);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    }
-  };
-
-  useEffect(() => {
-    fetchLogs();
-  }, []);
-
-  const content = activeTab === 'worker' ? logs.workerLog : logs.appLog;
-
-  const handleCopy = () => {
-    if (content) {
-      navigator.clipboard.writeText(content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
-
-  return (
-    <div className="h-full flex flex-col space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-bold text-lauda-ink flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-lauda-accent" />
-            Logs do Sistema
-          </h3>
-          <p className="text-xs text-lauda-inkSoft">
-            Registro em tempo real das operações da interface e do processo worker em Python.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={fetchLogs}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg border border-lauda-line transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Atualizar</span>
-          </button>
-          <button
-            onClick={handleCopy}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg border border-lauda-line transition-colors"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-lauda-success" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copiado!' : 'Copiar'}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2 border-b border-lauda-line pb-2">
-        <button
-          onClick={() => setActiveTab('worker')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
-            activeTab === 'worker'
-              ? 'bg-lauda-accent text-lauda-primaryText border-lauda-accent'
-              : 'bg-lauda-paper text-lauda-inkSoft hover:text-lauda-ink border-lauda-line'
-          }`}
-        >
-          Processo Worker (lauda-worker.log)
-        </button>
-        <button
-          onClick={() => setActiveTab('app')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
-            activeTab === 'app'
-              ? 'bg-lauda-accent text-lauda-primaryText border-lauda-accent'
-              : 'bg-lauda-paper text-lauda-inkSoft hover:text-lauda-ink border-lauda-line'
-          }`}
-        >
-          Interface (lauda.log)
-        </button>
-      </div>
-
-      <div className="flex-1 min-h-[450px] bg-lauda-paper border border-lauda-line rounded-xl p-4 overflow-auto font-mono text-xs text-lauda-ink leading-relaxed whitespace-pre-wrap select-text shadow-inner">
-        {content || 'Nenhum log registrado até o momento.'}
-      </div>
-    </div>
-  );
+  const desktop = useDesktop();
+  const [logs, setLogs] = useState({ appLog: '', workerLog: '' });
+  const [source, setSource] = useState('worker');
+  const [level, setLevel] = useState('all');
+  const [search, setSearch] = useState('');
+  const [live, setLive] = useState(true);
+  const [message, setMessage] = useState('');
+  async function refresh() { try { setLogs(await api().getLogs()); } catch (error) { desktop.error(error); } }
+  useEffect(() => { void refresh(); if (!live) return; const timer = setInterval(() => void refresh(), 2000); return () => clearInterval(timer); }, [live]);
+  const text = source === 'worker' ? logs.workerLog : logs.appLog;
+  const lines = text.split('\n').filter(line => (!search || line.toLowerCase().includes(search.toLowerCase())) && (level === 'all' || (level === 'error' ? /ERROR|CRITICAL/.test(line) : /WARN|ERROR|CRITICAL/.test(line))));
+  return <div className={`${cardClass} mx-auto max-w-6xl`}><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-bold">Registro do processamento</h2><div className="flex items-center gap-3 text-xs"><label className="flex gap-2"><input type="checkbox" checked={live} onChange={event => setLive(event.target.checked)} />Atualizar ao vivo</label><button className={buttonClass} onClick={() => void refresh()}>Atualizar</button><button className={buttonClass} onClick={() => { void api().copyText(lines.join('\n')).then(() => setMessage('Registro copiado.')).catch(desktop.error); }}>Copiar registro</button><button className={buttonClass} onClick={() => { void api().openLogsFolder().catch(desktop.error); }}>Abrir pasta dos logs</button></div></div><div className="flex gap-3"><select aria-label="Fonte do registro" className={`${fieldClass} !w-auto`} value={source} onChange={event => setSource(event.target.value)}><option value="worker">Motor de processamento</option><option value="app">Aplicativo / supervisor</option></select><select aria-label="Filtrar nível" className={`${fieldClass} !w-auto`} value={level} onChange={event => setLevel(event.target.value)}><option value="all">Todos os níveis</option><option value="warning">Avisos e erros</option><option value="error">Somente erros</option></select><input className={fieldClass} placeholder="Procurar no registro..." value={search} onChange={event => setSearch(event.target.value)} /></div><pre className="max-h-[65vh] min-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-lauda-surface p-4 font-mono text-xs leading-relaxed select-text">{lines.join('\n') || 'Ainda não há linhas para este filtro.'}</pre><p role="status" className="text-xs text-lauda-accent">{message}</p></div>;
 };
