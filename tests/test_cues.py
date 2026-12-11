@@ -232,9 +232,11 @@ def test_o_rotulo_do_falante_conta_no_orcamento():
 def test_texto_1para1_paridade_legenda_e_texto_corrido():
     """BL-01: texto(srt) == texto(vtt) == texto(transcript.txt) == BLOCO A do laudo."""
     import re
+
+    from tests_helpers import make_result
+
+    from lauda.report import _paragraphs, render_plain_transcript
     from lauda.subtitles import render_srt, render_vtt
-    from lauda.report import render_plain_transcript, _paragraphs
-    from lauda.types import JobResult, SourceInfo, ProcessingInfo, CoverageInfo, DiarizationInfo, DiagnosticsInfo, StatsInfo
 
     segmentos = [
         _seg(0, 0.0, 3.5, "Olá, bem-vindo ao teste de transcrição!", speaker="SPEAKER_00", words=_palavras("Olá, bem-vindo ao teste de transcrição!", 0.0, 3.5)),
@@ -244,15 +246,8 @@ def test_texto_1para1_paridade_legenda_e_texto_corrido():
     srt_str = render_srt(segmentos)
     vtt_str = render_vtt(segmentos)
 
-    res = JobResult(
-        source=SourceInfo(name="test.mp4", path="/tmp/test.mp4", size_bytes=100, sha256="abc"),
-        processing=ProcessingInfo(engine="test", model="tiny", device="cpu", compute_type="int8"),
-        coverage=CoverageInfo(analyzed=True, ratio=1.0, covered_seconds=8.0, silence_seconds=0.0, duration=8.0),
-        diarization=DiarizationInfo(available=True, backend="test", speaker_count=2),
-        diagnostics=DiagnosticsInfo(),
-        stats=StatsInfo(),
-        segments=segmentos,
-    )
+    res = make_result()
+    res.segments = segmentos
 
     transcript_str = render_plain_transcript(res)
     bloco_a_str = " ".join(_paragraphs(segmentos))

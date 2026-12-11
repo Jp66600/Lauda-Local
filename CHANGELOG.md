@@ -2,6 +2,193 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## Fork IaKee — integração de 2026-12-11
+
+- Integra o original até `6a8deed` (0.20.0-beta) preservando React/Electron e
+  a paridade de texto entre os formatos de saída.
+- Corrige o contrato de opções do Electron com o Python, diagnóstico real de
+  hardware, leitura de modelos Ollama, persistência de preferências e histórico.
+- Usa o supervisor Python também no Electron, com retomada e cancelamento.
+- Lê resultados nas pastas por trabalho e corrige carregamento do preload,
+  arrastar arquivos e abertura do build sem servidor de desenvolvimento.
+- Atualiza dependências npm com auditoria sem vulnerabilidades e PyAV para
+  18.1.1 (18.1.0 foi retirada por falha de memória; 19 quebra faster-whisper 1.2).
+- Corrige tipagem das telas nativas e inclui validação React/Electron na CI.
+
+## [0.20.0-beta] — 2026-12-04
+
+### Mudado
+
+- **As 7 telas iguais ao protótipo** (`telas-0.20.html`), claro e escuro:
+  Avisos (largura fixa, "Copiar detalhes" no erro, fundo escurecido onde o
+  sistema deixa), Relatório em cartões que abrem e fecham, Transcrição com
+  falante e horário em pílula, Legendas com seletor .srt/.vtt e uma fala por
+  linha, Arquivos em tabela, Configurações, Desempenho e a janela "seu
+  computador", Ajuda e Registro (pílulas de nível com contorno). Na tela, o
+  relatório começa direto nas seções; o arquivo .txt não muda.
+- **Abertura 4x mais rápida** (cerca de 10,8 s para 2,7 s): as superfícies
+  arredondadas só fazem supersampling nos cantos e guardam a imagem pronta; as
+  páginas de resultado não redesenham o que não mudou; o caminho do zip de cada
+  trabalho fica em cache.
+- **Menos travadinhas** ao abrir, ao trocar de tema e ao passar o mouse na área
+  de soltar: a área guarda o desenho pronto e só desenha quando está na tela;
+  as superfícies não refazem um desenho igual; trocar o tema repinta os chips
+  em vez de recriá-los; os ícones só trocam de cor. A avaliação da máquina não
+  lê mais variável do Tk fora da thread da interface.
+- **Linux: fonte suavizada.** O Python do `uv` vem com Tk sem Xft (só a fonte
+  bitmap `fixed`); o ambiente `.venv-xft` usa um Tk 8.6 compilado com Xft, que
+  enxerga Noto Sans e a fonte mono do sistema.
+
+- **Ícones novos.** Os 14 ícones da interface agora vêm de SVGs
+  (`src/lauda/resources/icons/svg/`, traço 1,75 em grade 24 × 24). O Tk não lê
+  SVG nem suaviza linhas, então `scripts/make_icons.py` gera PNGs 256 × 256 com
+  transparência, e o app os pinta na cor do tema (um arquivo serve para o claro
+  e o escuro). Saem suavizados no Linux e no Windows, ao contrário do desenho de
+  linha anterior, que fica como reserva se faltar o Pillow ou o PNG.
+- Formas: folha com linhas na Transcrição, claquete nas Legendas, gráfico com
+  eixos e barras crescentes, engrenagem, globo com meridianos, controles com
+  botões vazados, pasta, "?" desenhado na Ajuda, nuvem com seta na zona de
+  soltar (substitui `upload-cloud.png`), play, check e fechar.
+- **Etapas** do processamento com os ícones `step-done` (anel com "v"),
+  `step-active` (anel com ponto) e `step-pending` (anel apagado), também
+  suavizados.
+- Botões de ação **"Processar" e "Pausar" em pílula** (pontas totalmente
+  redondas, como em `btn-primary-pill.svg` / `btn-secondary-pill.svg`),
+  alinhados pelo meio com os círculos das etapas. Os demais botões mantêm os
+  cantos de raio 11.
+- **Recursos em dois grupos** (Novo trabalho): "Formatos de legenda" com chips
+  `Legenda .srt` / `Legenda .vtt` (pílula de 30 px, "v" quando ligado) e,
+  logo abaixo, o tamanho das legendas; depois "Processamento e arquivo" com
+  linhas inteiras clicáveis e chave compacta 36 × 20 (diarização, tempo das
+  palavras, miniaturas, mover o original e, abaixo do divisor, Ollama). Linha
+  ligada ganha fundo `surface` e borda `line`; tudo desenhado com
+  supersampling 4×, cores do tema, foco por `Tab` e alternância por
+  `Espaço`/`Enter`.
+- **Tamanho das legendas** vira seletor segmentado em pílula (Curta /
+  Equilibrada / Longa) com uma linha de dica que muda na hora; fica apagado
+  quando nenhum formato de legenda está ligado. As preferências salvas
+  continuam valendo (a variável guarda os mesmos rótulos de antes).
+- **Integrar com Ollama** num subcartão que recolhe: desligado mostra uma
+  linha ("gera transcrição e legenda sem IA de texto"); ligado mostra o que
+  ele acrescenta e o selo do modelo (`Modelo: qwen3:14b`).
+- **Zona de soltar ampla**: a área inteira é tracejada (raio 14, traço 1,75)
+  e clicável, com o selo 56 × 56 da nuvem no centro, a chamada, "ou clique
+  para procurar no computador" e os formatos em pílulas mono (MP4, MKV, MOV,
+  AVI, MP3, WAV, M4A, + outros) que quebram linha quando a janela estreita.
+  Mouse em cima ou arquivo arrastado: véu do acento, tracejado e selo no
+  acento (o selo sobe 2 px ao arrastar). Tudo numa imagem do Pillow 4×, sem
+  piscar ao passar entre os elementos.
+- **Painel de opções com rolagem** (roda do mouse em qualquer controle, barra
+  própria que some quando tudo cabe): na janela inicial de 1200 × 800 a pasta
+  de saída ficava escondida. A roda desce suave (48 px por clique,
+  animado em ~12 quadros), sem pular para o fim, e funciona com o mouse
+  em cima de qualquer controle (botões, chaves, seletores, campo da pasta).
+- **Idioma e Qualidade em seletores próprios** (`CustomSelect`): campo de raio
+  11 com borda 1,5 (acento ao abrir), chevron fino, menu sem moldura 6 px
+  abaixo, item escolhido com véu do acento e "v", setas/`Enter`/`Escape`,
+  fecha ao clicar fora. A qualidade mostra o nome ("Máxima qualidade") e um
+  selo técnico ("large-v3 · lento"); as preferências salvas seguem valendo.
+- **Pasta de saída numa barra única** (`UnifiedPathField`): ícone, campo de
+  texto sem borda nativa e botão "Alterar" embutido (raio 9); a borda da
+  barra vai para o acento quando o campo ganha foco.
+- **Todas as telas e avisos no mesmo visual** (as 7 telas restantes):
+  - **Avisos** (`lauda/dialogs.py`): os 13 avisos deixam a caixa nativa do
+    sistema e ganham janela própria no tema. Ela traz:
+    - selo de ícone na cor do tipo (dúvida e informação no acento, aviso em
+      âmbar, erro em vermelho);
+    - título curto e explicação;
+    - caminho numa caixa mono;
+    - botões em pílula e em português;
+    - `Esc` cancela e `Enter` confirma; "Apagar o histórico" e "Fechar
+      mesmo assim" usam botão vermelho.
+  - **Relatório, Transcrição e Legendas**:
+    - trabalhos em chips com borda, mais um campo "Procurar trabalho...";
+    - cabeçalho com o nome em destaque, a pasta em mono e pílulas de duração
+      e modelo;
+    - 4 números no topo do Relatório (Duração, Qualidade, Velocidade,
+      Confiança), com as seções do laudo destacadas;
+    - transcrição em fonte de leitura, com parágrafos inteiros; "Copiar"
+      continua levando o arquivo como está;
+    - legendas com o número e o tempo destacados;
+    - rodapé com botões em pílula e ícone.
+  - **Arquivos** (`lauda/files_page.py`): uma tabela de verdade no lugar da
+    desenhada com caracteres. Tem:
+    - 3 números (Trabalhos, Velocidade média, Merecem um olhar);
+    - busca e filtro Todos/Com avisos;
+    - Qualidade e Situação em pílula (OK, N avisos, Laudo sumiu, Erro);
+    - clique para selecionar e duplo clique para abrir o laudo;
+    - painel com os detalhes técnicos do selecionado.
+  - **Configurações**:
+    - tema num seletor Claro/Escuro;
+    - Ollama num subcartão com o estado em pílula (Verificando, Pronto,
+      Falta o modelo, Sem Ollama, Baixando);
+    - opções salvas em pílulas.
+  - **Desempenho**:
+    - abas num seletor segmentado;
+    - os 4 jeitos de trabalhar em cartões de opção;
+    - "O que isso quer dizer agora" em 3 blocos com número e barra
+      (Processador, Memória deste trabalho, Placa de vídeo).
+
+    A janela "seu computador" segue o padrão dos avisos, com uma linha por
+    item e o nível em pílula (Boa, OK, Apertada, Ruim).
+  - **Ajuda** (`lauda/help_page.py`):
+    - 4 cartões de passo com número e ícone;
+    - "O que você recebe" com a extensão em pílula mono;
+    - "Bom saber" em cartões com ponto colorido.
+  - **Registro** (`lauda/log_page.py`):
+    - cada linha traz a hora discreta e o nível em pílula (Info, Aviso,
+      Erro);
+    - filtro Tudo/Avisos/Erros;
+    - estado vazio com selo;
+    - pílula com a etapa atual.
+  - Todo texto visível começa com maiúscula. Saíram o "..." e o "—", que a
+    fonte do Tk não desenha no Linux.
+
+### Corrigido
+
+- `tinted_icon` criava a imagem na primeira janela Tk aberta, não na do widget.
+- Retângulo na cor dos painéis aparecendo atrás de "Processar" e "Pausar": os
+  cantos eram pintados sobre a cor errada (a barra usa a cor da janela).
+
+## [0.19.0-beta] — 2026-12-04
+
+### Mudado
+
+- **Fonte da interface** escolhida entre as instaladas (Segoe UI, Noto Sans,
+  Cantarell, DejaVu Sans, Adwaita Sans, Liberation Sans; monoespaçada: Cascadia
+  Mono, Consolas, Noto Sans Mono, DejaVu Sans Mono, Liberation Mono). Antes o
+  Linux pedia "TkDefaultFont", que não é uma família.
+- Aviso do "Integrar com Ollama" quebra pela largura do painel.
+- Abas de Relatório, Transcrição e Legendas mostram o **assunto** da pasta do
+  trabalho; nomes longos são cortados no meio com `...`.
+- Histórico com colunas separadas por `|` e coluna "ARQUIVO / ASSUNTO".
+- Botão desligado (ex.: "Pausar") ganha contorno.
+
+### Corrigido
+
+- Bloco branco à direita das abas no tema escuro, ao trocar de tema com o app aberto.
+- Marcas claras nos cantos dos itens parados do menu lateral.
+
+## [0.18.0-beta] — 2026-12-04
+
+### Adicionado
+
+- **Uma pasta por trabalho** em `<saída>/Lauda-Transcrições/<assunto>_<DD-MM-AAAA>/`
+  (`organize.py`), com o original e o zip. A data vem dos metadados do arquivo,
+  do nome dele ou da modificação, nessa ordem; nomes repetidos ganham `-2`, `-3`.
+- **Assunto pelo Ollama** (`suggest_title`): o Lauda liga o Ollama se precisar e
+  desliga ao terminar. Sem ele, ou com transcrição curta, vale o nome do arquivo.
+- **Mover o original** para a pasta do trabalho, só depois do zip pronto e sem
+  nunca sobrescrever. Interruptor no app; na CLI `--mover-original/--nao-mover-original`
+  e `--titulo-auto/--sem-titulo-auto`.
+- `lauda reorganizar`: migra trabalhos antigos para o formato novo. Sem
+  `--aplicar` só mostra o plano; cópias repetidas vão para a lixeira apenas se
+  forem idênticas, e nada com vídeo ou áudio dentro vai para a lixeira.
+
+### Mudado
+
+- Os arquivos soltos que as abas do app leem ficam em `Lauda-Transcrições/.arquivos/`.
+
 ## [0.17.0-beta] — 2026-09-25
 
 ### Adicionado

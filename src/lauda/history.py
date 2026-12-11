@@ -43,6 +43,8 @@ class HistoryEntry:
 
     finished_at: str = ""
     file_name: str = ""
+    #: O assunto da pasta em Lauda-Transcrições (vazio em trabalhos antigos).
+    subject: str = ""
     input_path: str = ""
     output_dir: str = ""
     report_path: str = ""
@@ -98,11 +100,24 @@ def confidence_label(value: float | None) -> str:
     return f"baixa {value:.2f}"
 
 
+def _subject_of(zip_path: str) -> str:
+    """O assunto vem do nome da pasta do trabalho, onde o zip mora."""
+    if not zip_path:
+        return ""
+    from .organize import JOB_ROOT_DIRNAME, subject_from_job_name
+
+    pasta = Path(zip_path).parent
+    if pasta.parent.name != JOB_ROOT_DIRNAME:
+        return ""
+    return subject_from_job_name(pasta.name)
+
+
 def entry_from_result(result: JobResult, output_dir: Path | str = "") -> HistoryEntry:
     """Extrai do resultado só o que a página "Arquivos" mostra."""
     return HistoryEntry(
         finished_at=datetime.now().isoformat(timespec="seconds"),
         file_name=Path(result.source.path).name if result.source.path else "",
+        subject=_subject_of(result.outputs.get("zip", "")),
         input_path=str(result.source.path or ""),
         output_dir=str(output_dir),
         report_path=result.outputs.get("report.txt", ""),
@@ -190,7 +205,7 @@ def clear() -> None:
 # --------------------------------------------------------------------------- #
 _COLUNAS = (
     ("QUANDO", 12),
-    ("ARQUIVO", 30),
+    ("ARQUIVO / ASSUNTO", 30),
     ("DURAÇÃO", 9),
     ("QUALIDADE", 16),
     ("ONDE", 6),
@@ -207,8 +222,10 @@ def _cut(text: str, width: int) -> str:
     """Corta pelo meio, não pelo fim: o final do nome costuma distinguir."""
     if len(text) <= width:
         return text
-    metade = (width - 1) // 2
-    return f"{text[:metade]}…{text[-(width - metade - 1):]}"
+    # "..." e não "…": nem toda fonte monoespaçada tem o caractere, e sem ele
+    # o corte vira um nome colado ("Screen_Recor350_Instagram").
+    metade = (width - 3) // 2
+    return f"{text[:metade]}...{text[-(width - metade - 3):]}"
 
 
 def _when(iso: str) -> str:
@@ -232,12 +249,12 @@ def _clock(seconds: float | None) -> str:
 def _row(entry: HistoryEntry) -> list[str]:
     if entry.status == "erro":
         return [
-            _when(entry.finished_at), _cut(entry.file_name, 30),
+            _when(entry.finished_at), _cut(entry.subject or entry.file_name, 30),
             "-", "-", "-", "-", "-", "-", "ERRO", "-", "-",
         ]
     return [
         _when(entry.finished_at),
-        _cut(entry.file_name, 30),
+        _cut(entry.subject or entry.file_name, 30),
         _clock(entry.duration),
         _cut(entry.model or "-", 16),
         (entry.device or "-")[:6],
@@ -249,6 +266,27 @@ def _row(entry: HistoryEntry) -> list[str]:
         "sim" if entry.summarized else "não",
         confidence_label(entry.confidence),
     ]
+
+
+def situation(entry: HistoryEntry) -> tuple[str, str]:
+    """(texto da pílula, tipo) da coluna Situação: tipo é ok, aviso ou erro."""
+    if entry.status == "erro":
+        return "Erro", "erro"
+    if entry.report_path and not Path(entry.report_path).exists():
+        return "Laudo sumiu", "erro"
+    avisos = entry.failures + (1 if entry.coverage is not None and entry.coverage < 0.95 else 0)
+    if avisos:
+        return f"{avisos} aviso{'s' if avisos > 1 else ''}", "aviso"
+    return "OK", "ok"
+
+
+def summary_numbers(entries: list[HistoryEntry]) -> tuple[str, str, str]:
+    """Os 3 números do topo: trabalhos, velocidade média e quantos merecem um olhar."""
+    velocidades = [e.realtime_factor for e in entries if e.status == "ok" and e.realtime_factor]
+    media = (f"{sum(velocidades) / len(velocidades):.1f}x".replace(".", ",")
+             if velocidades else "-")
+    olhar = sum(1 for e in entries if situation(e)[1] != "ok")
+    return str(len(entries)), media, str(olhar)
 
 
 def _totals(entries: list[HistoryEntry]) -> str:
@@ -278,13 +316,13 @@ def format_history(entries: list[HistoryEntry]) -> str:
     recentes = list(reversed(entries))
     linhas = ["HISTÓRICO", "", f"  {_totals(entries)}", ""]
     linhas.append(
-        ("  " + "  ".join(nome.ljust(largura) for nome, largura in _COLUNAS)).rstrip()
+        ("  " + " | ".join(nome.ljust(largura) for nome, largura in _COLUNAS)).rstrip()
     )
-    linhas.append("  " + "  ".join("-" * largura for _nome, largura in _COLUNAS))
+    linhas.append("  " + "-+-".join("-" * largura for _nome, largura in _COLUNAS))
     for entrada in recentes:
         celulas = _row(entrada)
         linhas.append(
-            "  " + "  ".join(
+            "  " + " | ".join(
                 valor.ljust(largura)
                 for valor, (_nome, largura) in zip(celulas, _COLUNAS, strict=True)
             ).rstrip()

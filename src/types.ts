@@ -1,4 +1,4 @@
-import { LaudaAPI } from '../electron/preload';
+import type { LaudaAPI } from '../electron/preload.cjs';
 
 declare global {
   interface Window {
@@ -18,7 +18,7 @@ export type PageKey =
   | 'help';
 
 export interface JobOptions {
-  source_path: string;
+  input_path: string;
   output_dir: string;
   model: string;
   language: string | null;
@@ -32,7 +32,7 @@ export interface JobOptions {
   diarize_backend?: string;
   summarize: boolean;
   visual: boolean;
-  cue_density: 'curta' | 'equilibrada' | 'longa';
+  subtitle_density: 'curta' | 'equilibrada' | 'longa';
   initial_prompt?: string;
 }
 

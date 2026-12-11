@@ -11,24 +11,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ darkMode, onToggleTh
   const [selectedOllamaModel, setSelectedOllamaModel] = useState<string>('qwen3:14b');
   const [ollamaAvailable, setOllamaAvailable] = useState<boolean>(false);
   const [saved, setSaved] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState('');
 
   useEffect(() => {
     if (window.laudaAPI) {
-      window.laudaAPI.listOllamaModels().then((res) => {
+      Promise.all([window.laudaAPI.listOllamaModels(), window.laudaAPI.getPrefs()]).then(([res, prefs]) => {
         setOllamaAvailable(res.available);
         setOllamaModels(res.models);
-        if (res.models.length > 0) setSelectedOllamaModel(res.models[0]);
+        setSelectedOllamaModel(prefs.ollama_model || res.models[0] || 'qwen3:14b');
       });
     }
   }, []);
 
   const handleSave = async () => {
     if (window.laudaAPI) {
-      await window.laudaAPI.savePrefs({
+      const ok = await window.laudaAPI.savePrefs({
         theme: darkMode ? 'escuro' : 'claro',
         ollama_model: selectedOllamaModel,
-      });
-      setSaved(true);
+      }).catch(() => false);
+      setSaveError(ok ? '' : 'Não foi possível salvar as configurações.');
+      setSaved(ok);
       setTimeout(() => setSaved(false), 2000);
     }
   };
@@ -66,7 +68,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ darkMode, onToggleTh
       <div className="bg-lauda-paper rounded-xl border border-lauda-line p-5 shadow-sm space-y-4">
         <h4 className="font-bold text-xs text-lauda-ink border-b border-lauda-line pb-2 flex items-center gap-2">
           <Bot className="w-4 h-4 text-lauda-accent" />
-          Resumo Inteligente com Ollama (BL-21)
+          Resumo com Ollama
         </h4>
 
         <div className="space-y-2">
@@ -99,6 +101,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ darkMode, onToggleTh
       </div>
 
       {/* Save Action */}
+      {saveError && <p role="alert" className="text-lauda-danger text-xs">{saveError}</p>}
       <div className="flex justify-end">
         <button
           onClick={handleSave}

@@ -1,5 +1,25 @@
 # Lauda Local
 
+Este fork IaKee integra o projeto original até `6a8deed` (0.20.0-beta),
+mantendo a interface alternativa React/Electron e a correção de paridade entre
+legenda e texto corrido. A janela nativa continua disponível pelo
+`Lauda Local.bat` e concentra todos os recursos do projeto original.
+
+Para usar a interface React/Electron neste clone, com Node.js 22 e o ambiente
+Python já instalado:
+
+```powershell
+npm ci
+npm run build
+npm start
+```
+
+Para desenvolvimento: `npm run electron:dev`. A interface usa o supervisor
+Python para retomada e cancelamento, compartilha preferências e histórico com a
+janela nativa e lê tanto resultados antigos quanto as novas pastas por trabalho.
+Fila múltipla, pausa, reorganização e medição de DirectML estão na janela nativa.
+Os PDFs abaixo descrevem essa janela nativa.
+
 [![CI](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml/badge.svg)](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml)
 [![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
@@ -53,6 +73,43 @@ Todos gerados por script a partir do código, então não envelhecem sozinhos:
 ## O que há de novo
 
 A lista completa está no [CHANGELOG.md](CHANGELOG.md). Os destaques recentes:
+
+**0.20.0-beta**
+- Ícones novos (17), desenhados em SVG e exibidos suavizados na cor do tema:
+  folha com linhas na Transcrição, claquete nas Legendas, gráfico com eixos,
+  engrenagem, globo, controles, pasta, ajuda, nuvem de envio, play, check e
+  fechar.
+- Etapas do processamento com ícones de estado (feita, atual, por vir).
+- Botões "Processar" e "Pausar" em pílula, alinhados com as etapas.
+- Recursos em dois grupos: chips para os formatos de legenda e linhas
+  clicáveis com chave compacta para o resto.
+- Tamanho das legendas em seletor segmentado; Ollama num subcartão que
+  recolhe quando desligado.
+- Zona de soltar ampla, com selo da nuvem e os formatos em pílulas.
+- Painel de opções com rolagem; idioma e qualidade em seletores próprios;
+  pasta de saída numa barra única com "Alterar" embutido.
+- Todas as telas no mesmo visual:
+  - avisos em janela própria no tema;
+  - trabalhos em chips com busca;
+  - Arquivos como tabela com filtro e detalhes;
+  - tema num seletor Claro/Escuro;
+  - Desempenho em cartões e blocos com barra;
+  - Ajuda em cartões;
+  - Registro com nível em pílula e filtro.
+
+**0.19.0-beta**
+- Ajustes visuais: fonte escolhida entre as instaladas (Segoe UI, Noto Sans,
+  Cantarell…), aviso do Ollama sem corte, abas com o assunto da pasta, tema
+  escuro sem o bloco branco nas abas, menu lateral sem marcas nos cantos,
+  botão desligado com contorno e histórico com colunas separadas por `|`.
+
+**0.18.0-beta**
+- **Cada trabalho na sua pasta**, em `Lauda-Transcrições/<assunto>_<DD-MM-AAAA>/`,
+  com o arquivo original e a transcrição em zip. O assunto vem do Ollama local
+  (ligado e desligado pelo próprio Lauda); sem ele, a pasta leva o nome do
+  arquivo. O original só é movido depois que o zip está pronto.
+- `lauda reorganizar` leva os trabalhos antigos para o mesmo formato (com modo
+  de teste antes de mexer em qualquer coisa).
 
 **0.17.0-beta**
 - **A placa AMD, Intel ou integrada agora transcreve**, por um segundo motor
@@ -170,10 +227,10 @@ sozinho.
 | ffmpeg + ffprobe | 6 ou superior, no PATH | sim |
 | GPU NVIDIA | CUDA 12 + cuDNN 9 | não (acelera muito) |
 
-> **Placa AMD ou Intel?** Funciona, mas no processador. O motor de transcrição
-> (CTranslate2) só tem dois caminhos, `cpu` e `cuda` — não existe ROCm nem
-> DirectML nele. O programa reconhece a sua placa, diz na página Desempenho que
-> ela não entra no trabalho e tira o melhor do processador. Veja
+> **Placa AMD ou Intel?** O motor principal (CTranslate2) usa CPU ou CUDA.
+> O motor opcional ONNX/DirectML pode usar essas placas no Windows quando
+> vencer a medição em Desempenho → "Medir a minha placa". Sem medição, o
+> processamento continua na CPU. Veja
 > [Placa de vídeo: quem acelera e quem não](#placa-de-vídeo-quem-acelera-e-quem-não).
 
 > **Python 3.14 ainda não funciona**: `ctranslate2` não publica wheels para essa
@@ -372,7 +429,9 @@ lauda run tests/_media/tone.wav --model tiny --output ./saida
 lauda run "C:\videos\entrevista.mp4" -m small -l pt --vtt --words -o .\saida
 ```
 
-Saída em `./saida`:
+Saída em `./saida`: um `entrevista.zip` para cada arquivo processado, com a pasta
+`entrevista/` dentro. O app mantém uma cópia solta em `./saida/.arquivos/`, que é de
+onde as abas leem.
 
 ```
 entrevista.report.txt      laudo completo (o produto principal)

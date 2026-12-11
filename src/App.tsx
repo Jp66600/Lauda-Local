@@ -97,6 +97,7 @@ export const App: React.FC = () => {
 
   const handleStartJob = async (options: JobOptions) => {
     if (!window.laudaAPI) return;
+    if (options.output_dir) setDefaultOutputDir(options.output_dir);
 
     setProgressState({
       isProcessing: true,
@@ -105,7 +106,7 @@ export const App: React.FC = () => {
       message: 'Iniciando o processo worker Python...',
     });
 
-    const res = await window.laudaAPI.runJob(options);
+    const res = await window.laudaAPI.runJob(options).catch((error: Error) => ({ success: false, error: error.message }));
     if (!res.success) {
       setProgressState({
         isProcessing: false,

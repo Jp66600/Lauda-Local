@@ -30,15 +30,17 @@ import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from tkinter import Tk, filedialog, messagebox, ttk
+from tkinter import Tk, filedialog, ttk
 from tkinter import font as tkfont
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 from . import APP_NAME, APP_VERSION, history, onnx_engine
+from . import dialogs as messagebox
 from .config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, JobOptions
 from .cues import DENSITY_LABELS
 from .errors import LaudaError
 from .ffmpeg_tools import resolve_tools, run
+from .files_page import FilesPage
 from .hardware import (
     MachineCheck,
     assess_machine,
@@ -47,10 +49,12 @@ from .hardware import (
     recommended_for,
     select_runtime,
 )
+from .help_page import HelpPage
 from .limits import DEFAULT as LIMITS_DEFAULT
 from .limits import MAX_PERCENT, MIN_PERCENT, PRESETS, ResourceLimits, preset_by_key, preset_for
 from .limits import load as load_limits
 from .limits import save as save_limits
+from .log_page import LogView
 from .logging_setup import LOG_DIR, LOG_PATH, log_uncaught, setup_logging
 from .pages import FileTabsPage, PageSpec
 from .profile import icon_path, migrate_legacy_profile, models_dir
@@ -71,17 +75,24 @@ from .theme import (
 from .types import JobResult
 from .utils import human_size
 from .widgets import (
+    CustomSelect,
     DropZone,
+    FormatChip,
+    IconBadge,
+    OptionCard,
+    PresetCard,
     RoundedButton,
     RoundedCard,
     RoundedField,
     RoundedProgress,
     RoundedScrollbar,
     RoundedSlider,
-    RoundedTabs,
+    SegmentedPill,
     SideNav,
     Stepper,
+    TextPill,
     ToggleSwitch,
+    UnifiedPathField,
     draw_icon,
     mix,
 )
@@ -150,10 +161,30 @@ MODEL_LABELS: list[tuple[str, str]] = [
     ("Máxima qualidade — lento (large-v3)", "large-v3"),
 ]
 
+#: Como cada qualidade aparece no seletor: nome amigável + selo técnico. O
+#: rótulo completo (acima) continua sendo o valor guardado nas preferências.
+MODEL_DISPLAY: dict[str, tuple[str, str]] = {
+    "tiny": ("Rascunho", "tiny · bem rápido"),
+    "base": ("Básico", "base"),
+    "small": ("Recomendado", "small · equilibrado"),
+    "medium": ("Melhor qualidade", "medium"),
+    "large-v3-turbo": ("Alta qualidade", "large-v3-turbo · rápido"),
+    "distil-large-v3": ("Alta qualidade alternativa", "distil-large-v3"),
+    "large-v3": ("Máxima qualidade", "large-v3 · lento"),
+}
+
 #: Tamanho do lote quando o "modo rápido" está ligado. 16 foi o melhor ponto
 #: medido em GPU de 4 GB; acima disso o ganho some e a VRAM aperta.
 #: So para a copy do interruptor. O valor de verdade vem de JobOptions;
 #: aqui e apenas o que a tela mostra quando ninguem mexeu em nada.
+#: Dica de cada tamanho de legenda, na ordem de DENSITY_LABELS. Hífen simples:
+#: a fonte bitmap do Tk no Linux não tem "–" nem "—".
+DENSITY_HINTS = (
+    "Curta (1-2 s) - ideal com tempo das palavras ligado.",
+    "Equilibrada (5-8 s) - padrão para .srt e .vtt.",
+    "Longa (até 1 min) - menos quebras de linha na tela.",
+)
+
 DEFAULT_OLLAMA_MODEL = JobOptions(
     input_path=Path("-"), output_dir=Path("-")
 ).ollama_model
@@ -201,53 +232,6 @@ STAGE_STEP = {
     "render": 4,
 }
 
-STEPS_TEXT = """COMO USAR — 4 PASSOS
-
-  1.  ESCOLHER O ARQUIVO
-      Em "Novo trabalho", arraste o áudio ou vídeo para a área tracejada —
-      ou clique nela para abrir o explorador de arquivos.
-      Serve qualquer formato comum: mp4, mkv, mov, avi, mp3, wav, m4a...
-
-  2.  CONFERIR A PASTA DE SAÍDA
-      No painel da direita, embaixo, está a pasta onde o .txt vai ficar.
-      Já vem preenchida com a pasta "saida"; pode deixar assim.
-
-  3.  (OPCIONAL) LIGAR OS RECURSOS
-      Se souber o idioma do áudio, selecione-o: melhora o resultado.
-      Ligue "Diarização de falantes" em entrevistas e reuniões.
-      O resto pode ficar como está.
-
-  4.  CLICAR EM "PROCESSAR"
-      Acompanhe a trilha de etapas no rodapé. Ao terminar, o relatório
-      aparece na página "Relatório" e os arquivos ficam salvos na pasta.
-
-      Suas escolhas ficam guardadas: na próxima vez a tela abre do jeito
-      que você deixou. Para zerar, use "Restaurar padrões" em Configurações.
-
-
-O QUE VOCÊ RECEBE
-
-  relatorio (.report.txt)     o laudo completo: dados do arquivo,
-                             qualidade do áudio, idioma e a transcrição
-                             com marcação de tempo
-  transcricao (.transcript)   só o texto corrido, para copiar e colar
-  dados (.data.json)          os mesmos dados em formato de programa
-  legenda (.srt)              a mesma fala do laudo com tempo de entrada
-                             e de saída, pronta para o player
-  legenda (.vtt)              o mesmo, no formato de vídeo na web, se você
-                             ligar a opção
-
-
-BOM SABER
-
-  -  A primeira vez demora mais: o modelo está sendo baixado.
-     Da segunda em diante, tudo funciona sem internet.
-
-  -  Nada do seu arquivo sai do computador. Nunca.
-
-  -  Se algo não puder ser feito, o relatório escreve o motivo em vez
-     de simplesmente omitir. Procure por [INDISPONÍVEL].
-"""
 
 
 #: Quantas linhas do registro ficam guardadas para a tela. O arquivo em disco
@@ -256,13 +240,60 @@ LOG_VIEW_LINES = 2000
 
 #: As tres paginas que leem a pasta de saida. O que muda entre elas e o
 #: sufixo do arquivo — o resto do comportamento vive em `pages.py`.
+#: Fontes da interface, na ordem de preferência: Windows, depois as comuns no Linux.
+PREFERRED_UI_FAMILIES = (
+    "Segoe UI", "Noto Sans", "Cantarell", "DejaVu Sans", "Adwaita Sans", "Liberation Sans",
+)
+PREFERRED_MONO_FAMILIES = (
+    "Cascadia Mono", "Consolas", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono",
+)
+
+
+def _resolve_family(available: set[str], candidates: tuple[str, ...], fallback: str) -> str:
+    """A primeira família de `candidates` que está instalada; senão `fallback`."""
+    return next((nome for nome in candidates if nome in available), fallback)
+
+
+def _bind_dynamic_wrap(
+    label: ttk.Label, container: tk.Misc, min_width: int = 160, padding: int = 28
+) -> None:
+    """Quebra o texto do `label` pela largura atual do `container`."""
+
+    def _on_resize(event: tk.Event) -> None:
+        largura = max(min_width, event.width - padding)
+        if int(str(label.cget("wraplength")) or 0) != largura:
+            label.configure(wraplength=largura)
+
+    container.bind("<Configure>", _on_resize, add="+")
+
+
+#: Uma linha curta por jeito de trabalhar (o texto longo fica embaixo).
+PRESET_TAGLINES = {
+    "leve": "Deixa o PC livre para outras coisas.",
+    "equilibrado": "Metade da máquina.",
+    "rapido": "A máquina inteira. Fica pesado.",
+    "maximo": "Sem folga nenhuma.",
+}
+PERF_TILE_LABELS = ("Processador", "Memória deste trabalho", "Placa de vídeo")
+
+
+def _gap_igual(coluna: int, total: int, gap: int = 12) -> tuple[int, int]:
+    """padx que deixa `gap` entre colunas `uniform` sem engordar a primeira.
+
+    No grid, o padx conta na largura da coluna: dando a cada uma a mesma soma
+    de folga, as colunas saem iguais e o vão entre elas fica `gap`.
+    """
+    return (round(gap * coluna / total), round(gap * (total - 1 - coluna) / total))
+#: Nível de cada item da janela "seu computador", com inicial maiúscula.
+MACHINE_LEVELS = {"boa": "Boa", "ok": "OK", "apertada": "Apertada", "ruim": "Ruim"}
+
 PAGE_REPORT = PageSpec(
     key="report",
     title="Relatório",
     icon="doc",
     suffixes=(".report.txt",),
     empty="O laudo aparece aqui depois de processar.\n\n"
-          "Cada arquivo processado vira uma aba acima, com o nome dele.",
+          "Cada arquivo processado aparece na lista acima, com o nome dele.",
     third_button="Abrir este laudo",
     third_opens="self",
 )
@@ -272,7 +303,7 @@ PAGE_TRANSCRIPT = PageSpec(
     icon="transcript",
     suffixes=(".transcript.txt",),
     empty="O texto corrido aparece aqui depois de processar.\n\n"
-          "Cada arquivo transcrito vira uma aba acima, com o nome dele.",
+          "Cada arquivo transcrito aparece na lista acima, com o nome dele.",
 )
 PAGE_SUBTITLES = PageSpec(
     key="subtitles",
@@ -282,9 +313,8 @@ PAGE_SUBTITLES = PageSpec(
     empty="Nenhuma legenda nesta pasta ainda.\n\n"
           "A legenda sai junto com o laudo em todo trabalho novo. Para os que "
           "já foram feitos, o botão \"Gerar as que faltam\" cria a legenda a "
-          "partir do .data.json do trabalho — os mesmos trechos que o laudo "
+          "partir do .data.json do trabalho: os mesmos trechos que o laudo "
           "imprime no [BLOCO B], sem transcrever nada de novo.",
-    label_suffix=True,
     backfill=True,
 )
 
@@ -299,9 +329,14 @@ class QueueLogHandler(logging.Handler):
     def __init__(self, fila: queue.Queue) -> None:
         super().__init__(level=logging.INFO)
         self._fila = fila
-        self.setFormatter(logging.Formatter("%(asctime)s  %(message)s", datefmt="%H:%M:%S"))
+        self.setFormatter(
+            logging.Formatter("%(asctime)s  %(nivel)s  %(message)s", datefmt="%H:%M:%S")
+        )
 
     def emit(self, record: logging.LogRecord) -> None:
+        # O nível em português e com inicial maiúscula: vira a pílula da tela.
+        record.nivel = ("Erro" if record.levelno >= logging.ERROR
+                        else "Aviso" if record.levelno >= logging.WARNING else "Info")
         try:
             self._fila.put(("log", self.format(record)))
         except Exception:  # pragma: no cover - fila fechada durante o encerramento
@@ -341,12 +376,19 @@ class LaudaApp:
         self._cards: list[RoundedCard] = []
         self._buttons: list[RoundedButton] = []
         self._primary_buttons: set[RoundedButton] = set()
-        self._panels: list[tk.Frame] = []        # fundo "paper"
+        self._canvas_buttons: set[RoundedButton] = set()
+        self._panels: list[tk.Frame | tk.Canvas] = []        # fundo "paper"
         self._shells: list[tk.Frame] = []        # fundo "canvas"
         self._sidebar_panels: list[tk.Frame] = []
         self._dividers: list[tk.Frame] = []
         self._fields: list[RoundedField] = []
+        #: Seletores segmentados fora do "Novo trabalho" (filtros, tema, abas).
+        self._segmented: list[SegmentedPill] = []
         self._switches: list[ToggleSwitch] = []
+        self._chips: list[FormatChip] = []
+        self._surface_frames: list[tk.Frame] = []
+        #: Botões dentro de subcartão (fundo surface nos cantos).
+        self._surface_buttons: list[RoundedButton] = []
         self._scrollbars: list[RoundedScrollbar] = []
         self._thumbnail: Any = None  # a referência precisa sobreviver ao coletor
         self.machine: MachineCheck | None = None
@@ -359,7 +401,6 @@ class LaudaApp:
         self._last_stage: str | None = None
         self._job_started: float | None = None
         self._eta_seconds: float | None = None
-        self._last_job_block = ""
         self._transcript_current: str | None = None
         self._last_output_dir = ""
 
@@ -389,6 +430,7 @@ class LaudaApp:
         self._build_fonts()
         self._build_layout()
         self._apply_theme()
+        messagebox.bind(self)  # avisos no tema do app, não na caixa do sistema
         self._after_id = self.root.after(80, self._drain_queue)
 
     # ---------------------------------------------------------------- janela --
@@ -411,7 +453,10 @@ class LaudaApp:
         # para o log e o usuário fica sabendo que algo falhou.
         self.root.report_callback_exception = self._on_tk_error
     def _build_fonts(self) -> None:
-        family = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
+        # Nome de família que não existe faz o Tk cair numa fonte genérica (no
+        # Linux, com cara de terminal e sem "…"). Pega a primeira instalada.
+        instaladas = set(tkfont.families(self.root))
+        family = _resolve_family(instaladas, PREFERRED_UI_FAMILIES, "TkDefaultFont")
         self.font_body = tkfont.Font(family=family, size=10)
         self.font_bold = tkfont.Font(family=family, size=10, weight="bold")
         self.font_title = tkfont.Font(family=family, size=21, weight="bold")
@@ -422,8 +467,11 @@ class LaudaApp:
         self.font_drop = tkfont.Font(family=family, size=17, weight="bold")
         self.font_file = tkfont.Font(family=family, size=11, weight="bold")
         self.font_title_small = tkfont.Font(family=family, size=13, weight="bold")
-        mono_family = "Consolas" if sys.platform == "win32" else "Courier"
+        mono_family = _resolve_family(instaladas, PREFERRED_MONO_FAMILIES, "Courier")
         self.font_mono = tkfont.Font(family=mono_family, size=10)
+        self.font_mono_small = tkfont.Font(family=mono_family, size=9)
+        #: Texto corrido (Transcrição, Legendas): fonte de leitura, não de máquina.
+        self.font_read = tkfont.Font(family=family, size=11)
 
     # ----------------------------------------------------------------- tema --
     def _apply_theme(self) -> None:
@@ -451,6 +499,8 @@ class LaudaApp:
                         font=self.font_step)
         style.configure("Hint.TLabel", background=theme.paper, foreground=theme.ink_soft,
                         font=self.font_small)
+        style.configure("SurfaceHint.TLabel", background=theme.surface,
+                        foreground=theme.ink_soft, font=self.font_small)
         style.configure("Title.TLabel", background=theme.canvas, foreground=theme.ink,
                         font=self.font_title)
         style.configure("Subtitle.TLabel", background=theme.canvas,
@@ -486,13 +536,64 @@ class LaudaApp:
 
         # ------------------------------------------- superfícies arredondadas --
         for switch in self._switches:
+            dentro = switch is getattr(self, "ollama_header", None)
             switch.apply_theme(
-                background=theme.paper,
+                background=theme.surface if dentro else theme.paper,
                 on_color=theme.accent,
                 off_color=theme.muted,
                 knob=theme.primary_text,
                 foreground=theme.ink,
+                row_on=theme.surface,
+                row_border=theme.surface if dentro else theme.line,
+                row_hover=theme.surface if dentro else None,
             )
+        for chip in self._chips:
+            chip.apply_theme(
+                fill_off=theme.surface,
+                fill_on=mix(theme.paper, theme.accent, 0.14 if theme.dark else 0.12),
+                border_off=theme.line,
+                border_on=theme.accent,
+                border_hover=mix(theme.line, theme.accent, 0.5),
+                fg_off=theme.ink_soft,
+                fg_on=theme.accent,
+                parent_bg=theme.paper,
+            )
+        for quadro in self._surface_frames:
+            quadro.configure(background=theme.surface)
+        for seletor in [getattr(self, "density_segments", None), *self._segmented]:
+            if seletor is None:
+                continue
+            seletor.apply_theme(
+                track=theme.surface, border=theme.line, active=theme.accent,
+                active_fg=theme.canvas if theme.dark else theme.primary_text,
+                fg=theme.ink_soft, fg_hover=theme.ink,
+                hover=mix(theme.surface, theme.nav_active, 0.6), muted=theme.muted,
+                parent_bg=theme.paper,
+            )
+        for seletor in (getattr(self, "language_select", None),
+                        getattr(self, "model_select", None)):
+            if seletor is not None:
+                seletor.apply_theme(
+                    surface=theme.surface, paper=theme.paper, line=theme.line,
+                    accent=theme.accent, ink=theme.ink, ink_soft=theme.ink_soft,
+                    nav_active=theme.nav_active,
+                    selected=mix(theme.paper, theme.accent, 0.14 if theme.dark else 0.11),
+                    parent_bg=theme.paper,
+                )
+        if hasattr(self, "folder_field"):
+            self.folder_field.apply_theme(
+                surface=theme.surface, line=theme.line, accent=theme.accent, ink=theme.ink,
+                ink_soft=theme.ink_soft, selection=theme.selection,
+                selection_text=theme.selection_text, button=theme.button,
+                button_active=theme.button_active, button_text=theme.ink,
+                parent_bg=theme.paper,
+            )
+        if hasattr(self, "ollama_model_pill"):
+            self.ollama_model_pill.apply_theme(
+                fill=theme.nav_active, outline=theme.line, foreground=theme.ink,
+                parent_bg=theme.surface,
+            )
+        self._paint_ollama_card()
 
         for shell in self._shells:
             shell.configure(background=theme.canvas)
@@ -514,21 +615,25 @@ class LaudaApp:
             on_check=theme.primary_text,
         )
         self.drop.apply_theme(
-            fill=theme.surface,
-            outline=None,
-            parent_bg=theme.paper,
+            surface=theme.surface,
+            paper=theme.paper,
+            line=theme.line,
             accent=theme.accent,
             ink=theme.ink,
             ink_soft=theme.ink_soft,
+            hover=mix(theme.paper, theme.accent, 0.14 if theme.dark else 0.11),
+            parent_bg=theme.paper,
         )
         self._paint_thumb()
         self._paint_state_dot()
         self._refresh_machine_summary()
 
         for scrollbar in self._scrollbars:
+            fundo = (theme.paper if scrollbar is getattr(self, "options_scrollbar", None)
+                     else theme.preview_bg)
             scrollbar.apply_theme(
-                thumb=mix(theme.preview_bg, theme.ink_soft, 0.55),
-                background=theme.preview_bg,
+                thumb=mix(fundo, theme.ink_soft, 0.55),
+                background=fundo,
             )
 
         for card in self._cards:
@@ -541,10 +646,13 @@ class LaudaApp:
                 hover=theme.primary_active if primario else theme.button_active,
                 foreground=theme.primary_text if primario else theme.button_text,
                 disabled_fg=theme.ink_soft,
-                parent_bg=theme.paper,
+                parent_bg=theme.canvas if button in self._canvas_buttons
+                else theme.surface if button in self._surface_buttons else theme.paper,
+                # Secundário com contorno fino, como o "Alterar" da pasta (0.20).
+                border=None if primario else theme.line,
             )
 
-        for abas in (getattr(self, "notebook", None), getattr(self, "perf_tabs", None)):
+        for abas in (getattr(self, "notebook", None),):
             if abas is not None:
                 abas.apply_theme(
                     background=theme.paper,
@@ -572,6 +680,14 @@ class LaudaApp:
 
         for field in self._fields:
             field.apply_theme(fill=theme.field, outline=theme.line, parent_bg=theme.paper)
+        for pagina in getattr(self, "file_pages", ()):
+            pagina.apply_theme()
+        if hasattr(self, "page_files"):
+            self.page_files.apply_theme()
+        if hasattr(self, "page_help"):
+            self.page_help.apply_theme()
+        self._paint_ollama_pill()
+        self._paint_prefs_pills()
 
         for panel in self._panels:
             panel.configure(background=theme.paper)
@@ -585,15 +701,78 @@ class LaudaApp:
                 selectbackground=theme.selection,
                 selectforeground=theme.selection_text,
             )
+        # Depois dos textos: o Registro pinta a própria caixa de papel por cima.
+        if hasattr(self, "log_view"):
+            self.log_view.apply_theme()
 
-        if hasattr(self, "theme_button"):
-            self.theme_button.configure(text="Modo claro" if theme.dark else "Modo escuro")
+        if hasattr(self, "theme_var"):
+            desejado = "Escuro" if theme.dark else "Claro"
+            if self.theme_var.get() != desejado:
+                self.theme_var.set(desejado)
         if hasattr(self, "file_label") and self.input_path:
             self.file_label.configure(foreground=theme.ink)
         if hasattr(self, "status_label"):
             self.status_label.configure(foreground=theme.ink_soft)
 
         apply_titlebar(self.root, theme.dark)
+
+    def _on_theme_segment(self) -> None:
+        """O seletor Claro/Escuro mudou: troca o tema (se ainda não for esse)."""
+        escolha = self.theme_var.get().lower()
+        if escolha in ("claro", "escuro") and (escolha == "escuro") != self.theme.dark:
+            self.set_theme(escolha)
+
+    #: estado do Ollama -> (texto da pílula, campo do tema com a cor)
+    OLLAMA_PILLS: ClassVar[dict[str, tuple[str, str]]] = {
+        "verificando": ("Verificando", "ink_soft"),
+        "pronto": ("Pronto", "accent"),
+        "falta": ("Falta o modelo", "accent_warm"),
+        "sem": ("Sem Ollama", "ink_soft"),
+        "baixando": ("Baixando", "accent"),
+        "erro": ("Não deu certo", "danger"),
+    }
+
+    def _set_ollama_state(self, estado: str) -> None:
+        self._ollama_kind = estado
+        texto, _campo = self.OLLAMA_PILLS[estado]
+        self.ollama_pill._text = texto
+        self.ollama_pill.configure(
+            width=TextPill.width_for(texto, self.font_small, dot=True))
+        # Pronto/verificando: a pílula já diz tudo (como no protótipo). Nos
+        # outros estados o texto explica o que houve e o que fazer.
+        if estado in ("pronto", "verificando"):
+            self.ollama_status.grid_remove()
+        else:
+            self.ollama_status.grid()
+        self._paint_ollama_pill()
+
+    def _show_ollama_model(self, modelo: str | None) -> None:
+        pilula = self.ollama_settings_model_pill
+        if not modelo:
+            pilula.pack_forget()
+            return
+        pilula._text = modelo
+        pilula.configure(width=self.font_mono_small.measure(modelo) + 20)
+        if not pilula.winfo_manager():
+            pilula.pack(side="left", padx=(0, 8), before=self.button_ollama_check)
+        self._paint_ollama_pill()
+
+    def _paint_ollama_pill(self) -> None:
+        if not hasattr(self, "ollama_pill"):
+            return
+        t = self.theme
+        _texto, campo = self.OLLAMA_PILLS.get(self._ollama_kind, ("", "ink_soft"))
+        cor = getattr(t, campo)
+        self.ollama_pill.apply_theme(
+            fill=mix(t.surface, cor, 0.14), outline=mix(t.line, cor, 0.5),
+            foreground=cor, parent_bg=t.surface,
+        )
+        self.ollama_settings_card.apply_theme(fill=t.surface, outline=t.line,
+                                              parent_bg=t.paper)
+        self.ollama_title.configure(background=t.surface, foreground=t.ink)
+        self.ollama_settings_model_pill.apply_theme(fill=t.surface, outline=t.line,
+                                           foreground=t.ink_soft, parent_bg=t.surface)
+        self.ollama_status.configure(background=t.surface, foreground=t.ink_soft)
 
     def toggle_theme(self) -> None:
         """Alterna claro/escuro e guarda a escolha para a próxima abertura."""
@@ -649,7 +828,6 @@ class LaudaApp:
         self.nav.on_change = self._on_page_changed
         self._register_prefs()
         self._refresh_prefs_summary()
-        self._set_text(self.text_help, STEPS_TEXT)
         for pagina in self.file_pages:
             pagina.rebuild()
         self._refresh_files_page()
@@ -682,6 +860,7 @@ class LaudaApp:
             "fast": self.var_fast,
             "open_folder": self.var_open_folder,
             "subs_beside": self.var_subs_beside,
+            "move_original": self.var_move_original,
         }
         self._restore_prefs()
         for variavel in self._prefs_vars.values():
@@ -731,7 +910,7 @@ class LaudaApp:
         # uma vez só: depois disso a escolha volta a ser de quem usa.
         interruptores = [
             "diarize", "words", "srt", "vtt", "visual", "summarize", "fast",
-            "open_folder", "subs_beside",
+            "open_folder", "subs_beside", "move_original",
         ]
         if int(guardado.get("prefs_version") or 0) < PREFS_VERSION:
             interruptores.remove("srt")
@@ -768,21 +947,15 @@ class LaudaApp:
         self._log_lines.append(linha)
         if len(self._log_lines) > LOG_VIEW_LINES:
             del self._log_lines[: len(self._log_lines) - LOG_VIEW_LINES]
-        if not hasattr(self, "text_log"):
+        if not hasattr(self, "log_view"):
             return
-
-        # Só acompanha o fim se a pessoa já estava no fim. Quem rolou para cima
-        # está lendo alguma coisa; puxar a tela seria hostil.
-        no_fim = self.text_log.yview()[1] > 0.999
-        self.text_log.configure(state="normal")
-        self.text_log.insert("end", linha + "\n")
-        self.text_log.configure(state="disabled")
-        if no_fim:
-            self.text_log.see("end")
+        # Só acompanha o fim se a pessoa já estava no fim (ver LogView.append).
+        self.log_view.append(linha)
 
     def check_ollama(self) -> None:
         """Pergunta ao Ollama o que ele tem, sem travar a janela."""
-        self.ollama_status.configure(text="Verificando…")
+        self.ollama_status.configure(text="Verificando...")
+        self._set_ollama_state("verificando")
         self.button_ollama_pull.configure(state="disabled")
 
         def trabalho() -> None:
@@ -796,9 +969,11 @@ class LaudaApp:
         nomes, motivo = payload
         if nomes is None:
             self.ollama_status.configure(
-                text=f"{motivo}\nSem Ollama o aplicativo funciona igual — só não "
+                text=f"{motivo}\nSem Ollama o aplicativo funciona igual, só não "
                 "acrescenta resumo ao relatório."
             )
+            self._set_ollama_state("sem")
+            self._show_ollama_model(None)
             self.button_ollama_pull.configure(state="disabled")
             return
 
@@ -814,6 +989,8 @@ class LaudaApp:
                 f"Baixados: {', '.join(nomes) or 'nenhum'}."
             )
         self.ollama_status.configure(text=texto)
+        self._set_ollama_state("pronto" if escolhido else "falta")
+        self._show_ollama_model(escolhido or None)
         self.button_ollama_pull.configure(
             state="disabled" if escolhido == DEFAULT_OLLAMA_MODEL else "normal"
         )
@@ -823,7 +1000,7 @@ class LaudaApp:
         if self._pulling:
             return
         self._pulling = True
-        self.button_ollama_pull.configure(state="disabled", text="Baixando…")
+        self.button_ollama_pull.configure(state="disabled", text="Baixando...")
         self.ollama_progress.grid()
         self.ollama_progress.configure(value=0)
         log.info("Baixando o modelo %s do Ollama.", DEFAULT_OLLAMA_MODEL)
@@ -843,20 +1020,22 @@ class LaudaApp:
         fracao, texto = payload
         if fracao is not None:
             self.ollama_progress.configure(value=fracao * 100)
-        self.ollama_status.configure(text=f"Baixando {DEFAULT_OLLAMA_MODEL} — {texto}")
+        self.ollama_status.configure(text=f"Baixando {DEFAULT_OLLAMA_MODEL}: {texto}")
+        self._set_ollama_state("baixando")
 
     def _on_pull_done(self, payload: tuple[bool, str]) -> None:
         ok, mensagem = payload
         self._pulling = False
         self.ollama_progress.grid_remove()
         self.button_ollama_pull.configure(
-            state="normal", text=f"Baixar {DEFAULT_OLLAMA_MODEL}"
+            state="normal", text="Baixar modelo"
         )
         log.info("Download do modelo: %s", mensagem)
         if ok:
             self.check_ollama()
         else:
             self.ollama_status.configure(text=f"Não deu certo: {mensagem}")
+            self._set_ollama_state("erro")
 
     def _build_sidebar_footer(self) -> None:
         """Versão e estado atual, no pé da barra lateral."""
@@ -888,6 +1067,8 @@ class LaudaApp:
     def _set_state(self, text: str, color: str) -> None:
         """Atualiza o indicador do rodapé da barra lateral."""
         self.state_label.configure(text=text)
+        if hasattr(self, "log_view"):
+            self.log_view.set_stage(None)   # _on_progress põe de volta
         self._paint_state_dot(color)
 
     # ------------------------------------------------------ página do trabalho --
@@ -918,16 +1099,13 @@ class LaudaApp:
             command=self.pick_file,
             title="Solte seu arquivo de mídia aqui" if soltar
             else "Clique para escolher seu arquivo",
-            subtitle="ou clique para escolher." if soltar else "áudio ou vídeo.",
-            hint="MP4, MKV, MOV, AVI, MP3, WAV, M4A e outros",
+            subtitle="ou clique para procurar no computador" if soltar
+            else "áudio ou vídeo",
+            formats=["MP4", "MKV", "MOV", "AVI", "MP3", "WAV", "M4A", "+ outros"],
             font_title=self.font_drop,
             font_body=self.font_body,
-            font_small=self.font_small,
-            fill=self.theme.surface,
+            font_mono=self.font_mono_small,
             parent_bg=self.theme.paper,
-            accent=self.theme.accent,
-            ink=self.theme.ink,
-            ink_soft=self.theme.ink_soft,
         )
         self.drop.grid(row=0, column=0, sticky="nsew")
         self._enable_drop(self.drop)
@@ -975,7 +1153,36 @@ class LaudaApp:
         card = RoundedCard(page, padding=18, radius=16)
         card.grid(row=0, column=1, sticky="nsew")
         self._cards.append(card)
-        body = card.body
+        # O conteúdo passa da altura da janela inicial (a pasta de saída ficava
+        # escondida): mora num Canvas que rola com a roda e com a barra.
+        card.body.rowconfigure(0, weight=1)
+        card.body.columnconfigure(0, weight=1)
+        self.options_canvas = tk.Canvas(card.body, highlightthickness=0, borderwidth=0,
+                                        background=self.theme.paper)
+        self.options_canvas.grid(row=0, column=0, sticky="nsew")
+        self._panels.append(self.options_canvas)
+        self.options_scrollbar = RoundedScrollbar(
+            card.body, orient="vertical", command=self.options_canvas.yview,
+            background=self.theme.paper,
+        )
+        self.options_scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+        self._scrollbars.append(self.options_scrollbar)
+        # Unidade de rolagem = 1 px (o padrão é 1/10 da altura: pulava demais).
+        self.options_canvas.configure(yscrollcommand=self.options_scrollbar.set,
+                                      yscrollincrement=1)
+        self._options_scroll_pending = 0
+        body = self.options_body = tk.Frame(self.options_canvas, background=self.theme.paper)
+        self._panels.append(body)
+        janela = self.options_canvas.create_window(0, 0, window=body, anchor="nw")
+        body.bind("<Configure>", lambda _e: self.options_canvas.configure(
+            scrollregion=self.options_canvas.bbox("all")), add="+")
+        self.options_canvas.bind("<Configure>", lambda e: self.options_canvas.itemconfigure(
+            janela, width=e.width), add="+")
+        # Roda ligada uma vez para o app todo; `_on_wheel` decide pelo widget sob
+        # o mouse. (Ligar no <Enter> e desligar no <Leave> parava a roda em cima
+        # de botões: entrar num filho dispara <Leave> no painel.)
+        for evento in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.root.bind_all(evento, self._on_wheel)
         body.columnconfigure(0, weight=1)
         row = 0
 
@@ -984,18 +1191,13 @@ class LaudaApp:
         )
         row += 1
         self.language_var = tk.StringVar(value=LANGUAGES[0][0])
-        campo_idioma = RoundedField(
-            body, height=38, parent_bg=self.theme.paper, icon="globe",
-            icon_color=self.theme.ink_soft,
+        self.language_select = CustomSelect(
+            body, variable=self.language_var,
+            items=[(rotulo, rotulo, None) for rotulo, _ in LANGUAGES], icon="globe",
+            font=self.font_body, font_bold=self.font_bold, font_mono=self.font_mono_small,
+            parent_bg=self.theme.paper,
         )
-        campo_idioma.grid(row=row, column=0, sticky="ew", pady=(4, 12))
-        campo_idioma.attach(
-            ttk.Combobox(
-                campo_idioma, textvariable=self.language_var, state="readonly",
-                values=[label for label, _ in LANGUAGES], font=self.font_body,
-            )
-        )
-        self._fields.append(campo_idioma)
+        self.language_select.grid(row=row, column=0, sticky="ew", pady=(4, 12))
         row += 1
 
         ttk.Label(body, text="Qualidade", style="Card.TLabel").grid(
@@ -1003,23 +1205,13 @@ class LaudaApp:
         )
         row += 1
         self.model_var = tk.StringVar(value=MODEL_LABELS[2][0])
-        campo_modelo = RoundedField(
-            body, height=38, parent_bg=self.theme.paper, icon="sliders",
-            icon_color=self.theme.ink_soft,
+        self.model_select = CustomSelect(
+            body, variable=self.model_var,
+            items=[(rotulo, *MODEL_DISPLAY[valor]) for rotulo, valor in MODEL_LABELS],
+            icon="sliders", font=self.font_body, font_bold=self.font_bold,
+            font_mono=self.font_mono_small, parent_bg=self.theme.paper,
         )
-        campo_modelo.grid(row=row, column=0, sticky="ew", pady=(4, 14))
-        campo_modelo.attach(
-            ttk.Combobox(
-                campo_modelo, textvariable=self.model_var, state="readonly",
-                values=[label for label, _ in MODEL_LABELS], font=self.font_body,
-            )
-        )
-        self._fields.append(campo_modelo)
-        row += 1
-
-        ttk.Label(body, text="Recursos", style="Section.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(0, 4)
-        )
+        self.model_select.grid(row=row, column=0, sticky="ew", pady=(4, 14))
         row += 1
 
         self.var_diarize = tk.BooleanVar(value=False)
@@ -1028,66 +1220,114 @@ class LaudaApp:
         self.var_vtt = tk.BooleanVar(value=False)
         self.var_visual = tk.BooleanVar(value=False)
         self.var_summarize = tk.BooleanVar(value=False)
+        # Leva o original para Lauda-Transcrições/<assunto>_<data>/ no fim.
+        self.var_move_original = tk.BooleanVar(value=True)
         # Preferências de depois do trabalho. Ficam em Configurações, não aqui:
         # não mudam o que é processado, só o que acontece quando termina.
         self.var_open_folder = tk.BooleanVar(value=True)
         self.var_subs_beside = tk.BooleanVar(value=True)
 
+        # Recursos em dois grupos: os formatos de legenda como chips lado a
+        # lado, e o resto como linhas inteiras clicáveis com chave compacta.
+        ttk.Label(body, text="Formatos de legenda", style="Section.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(0, 6)
+        )
+        row += 1
+        chips = tk.Frame(body, background=self.theme.paper)
+        chips.grid(row=row, column=0, sticky="w")
+        self._panels.append(chips)
+        for texto, variavel in (
+            ("Legenda .srt", self.var_srt),
+            ("Legenda .vtt", self.var_vtt),
+        ):
+            chip = FormatChip(chips, text=texto, variable=variavel, font=self.font_body,
+                              parent_bg=self.theme.paper)
+            chip.pack(side="left", padx=(0, 8))
+            self._chips.append(chip)
+        row += 1
+
+        # O tamanho da legenda era acidente de como o modelo cortou os trechos:
+        # em qualidade baixa saía uma legenda para o vídeo inteiro. Agora é
+        # escolha, e ela fica junto dos formatos de legenda.
+        ttk.Label(body, text="Tamanho das legendas", style="Section.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(12, 6)
+        )
+        row += 1
+        self.density_var = tk.StringVar(value=DENSITY_LABELS[1][0])
+        self.density_segments = SegmentedPill(
+            body, options=["Curta", "Equilibrada", "Longa"],
+            values=[label for label, _ in DENSITY_LABELS], variable=self.density_var,
+            font=self.font_bold, parent_bg=self.theme.paper,
+        )
+        self.density_segments.grid(row=row, column=0, sticky="ew")
+        row += 1
+        self.density_hint = ttk.Label(body, style="Hint.TLabel", justify="left")
+        self.density_hint.grid(row=row, column=0, sticky="w", pady=(6, 4))
+        row += 1
+        self.density_var.trace_add("write", lambda *_a: self._update_density_hint())
+        self._update_density_hint()
+        # Sem formato de legenda ligado, o tamanho não vale para nada.
+        for variavel in (self.var_srt, self.var_vtt):
+            variavel.trace_add("write", lambda *_a: self.density_segments.set_enabled(
+                bool(self.var_srt.get() or self.var_vtt.get())
+            ))
+
+        ttk.Label(body, text="Processamento e arquivo", style="Section.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(10, 4)
+        )
+        row += 1
         for texto, variavel in (
             ("Diarização de falantes", self.var_diarize),
             ("Marcar o tempo das palavras", self.var_words),
-            ("Gerar legenda .srt", self.var_srt),
-            ("Gerar legenda .vtt", self.var_vtt),
             ("Extrair miniaturas (só vídeo)", self.var_visual),
+            ("Mover o original para a pasta do trabalho", self.var_move_original),
         ):
             self._switch(body, row, texto, variavel)
             row += 1
 
-        # O tamanho da legenda era acidente de como o modelo cortou os trechos:
-        # em qualidade baixa saía uma legenda para o vídeo inteiro. Agora é
-        # escolha, e ela fica junto das legendas, não numa aba distante.
-        ttk.Label(body, text="Tamanho das legendas", style="Card.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(8, 0)
-        )
-        row += 1
-        self.density_var = tk.StringVar(value=DENSITY_LABELS[1][0])
-        campo_densidade = RoundedField(
-            body, height=38, parent_bg=self.theme.paper, icon="transcript",
-            icon_color=self.theme.ink_soft,
-        )
-        campo_densidade.grid(row=row, column=0, sticky="ew", pady=(4, 2))
-        campo_densidade.attach(
-            ttk.Combobox(
-                campo_densidade, textvariable=self.density_var, state="readonly",
-                values=[label for label, _ in DENSITY_LABELS], font=self.font_body,
-            )
-        )
-        self._fields.append(campo_densidade)
-        row += 1
-        ttk.Label(
-            body,
-            text="Vale para .srt e .vtt. As curtas ficam bem sincronizadas com "
-            "\"marcar o tempo das palavras\" ligado.",
-            style="Hint.TLabel", wraplength=300, justify="left",
-        ).grid(row=row, column=0, sticky="w", pady=(0, 4))
-        row += 1
-
         row = self._divider(body, row)
-        self._switch(body, row, "Integrar com Ollama", self.var_summarize)
+        # Ollama num subcartão: desligado, uma linha só; ligado, o que ele faz e
+        # o modelo que vai usar.
+        self.ollama_card = OptionCard(body, parent_bg=self.theme.paper,
+                                      fill=self.theme.surface, outline=self.theme.line)
+        self.ollama_card.grid(row=row, column=0, sticky="ew")
         row += 1
-        # A pergunta que ninguém conseguia responder olhando o interruptor:
-        # "quando eu desligo isso?". A resposta é curta e cabe aqui embaixo.
-        ttk.Label(
-            body,
-            text=(
-                "Ollama é a IA de texto: acrescenta resumo, tópicos e itens de ação.\n"
-                "A transcrição da fala NÃO usa Ollama — desligar não atrapalha a\n"
-                f"legenda. Modelo padrão: {DEFAULT_OLLAMA_MODEL}."
-            ),
-            style="Hint.TLabel",
-            justify="left",
-        ).grid(row=row, column=0, sticky="w", pady=(2, 0))
-        row += 1
+        corpo = self.ollama_card.body
+        corpo.columnconfigure(0, weight=1)
+        self.ollama_header = ToggleSwitch(
+            corpo, text="Integrar com Ollama", variable=self.var_summarize,
+            font=self.font_bold, background=self.theme.surface, pad=(0, 2),
+        )
+        self.ollama_header.grid(row=0, column=0, sticky="ew")
+        self._switches.append(self.ollama_header)
+        self.ollama_off_hint = ttk.Label(
+            corpo, text="Desligado - gera transcrição e legenda sem IA de texto.",
+            style="SurfaceHint.TLabel", justify="left",
+        )
+        self.ollama_off_hint.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        _bind_dynamic_wrap(self.ollama_off_hint, corpo, padding=0)
+        self.ollama_body = tk.Frame(corpo, background=self.theme.surface)
+        self.ollama_body.grid(row=2, column=0, sticky="ew")
+        self.ollama_body.columnconfigure(0, weight=1)
+        self._surface_frames.append(self.ollama_body)
+        divisor = tk.Frame(self.ollama_body, height=1, background=self.theme.line)
+        divisor.grid(row=0, column=0, sticky="ew", pady=10)
+        self._dividers.append(divisor)
+        self.ollama_hint = ttk.Label(
+            self.ollama_body,
+            text="Acrescenta resumo, tópicos e itens de ação ao laudo. "
+            "Não interfere na legenda.",
+            style="SurfaceHint.TLabel", justify="left", wraplength=300,
+        )
+        self.ollama_hint.grid(row=1, column=0, sticky="w")
+        _bind_dynamic_wrap(self.ollama_hint, self.ollama_body, padding=0)
+        self.ollama_model_pill = TextPill(
+            self.ollama_body, text=f"Modelo: {DEFAULT_OLLAMA_MODEL}", font=self.font_mono,
+            parent_bg=self.theme.surface, fill=self.theme.nav_active, outline=self.theme.line,
+        )
+        self.ollama_model_pill.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.var_summarize.trace_add("write", lambda *_a: self._paint_ollama_card())
+        self._paint_ollama_card()
         row = self._divider(body, row)
 
         ttk.Label(body, text="Pasta de saída", style="Card.TLabel").grid(
@@ -1095,25 +1335,93 @@ class LaudaApp:
         )
         row += 1
         self.folder_var = tk.StringVar(value=str(self.output_dir))
-        pasta = tk.Frame(body, background=self.theme.paper)
-        pasta.grid(row=row, column=0, sticky="ew", pady=(4, 0))
-        pasta.columnconfigure(0, weight=1)
-        self._panels.append(pasta)
+        self.folder_field = UnifiedPathField(
+            body, variable=self.folder_var, command=self.pick_folder,
+            font=self.font_mono_small, font_button=self.font_bold, parent_bg=self.theme.paper,
+        )
+        self.folder_field.grid(row=row, column=0, sticky="ew", pady=(4, 0))
 
-        campo_pasta = RoundedField(
-            pasta, height=38, parent_bg=self.theme.paper, icon="folder",
-            icon_color=self.theme.ink_soft,
+    @staticmethod
+    def _wheel_delta(event: Any) -> int:
+        """Unidades a rolar: positivo desce. Linux manda botões 4/5; Windows, `delta`."""
+        if getattr(event, "num", 0) == 5:
+            return 3
+        if getattr(event, "num", 0) == 4:
+            return -3
+        delta = getattr(event, "delta", 0)
+        return -3 if delta > 0 else 3 if delta < 0 else 0
+
+    #: Pixels por "unidade" da roda (cada clique manda 3): ~48 px por clique.
+    OPTIONS_SCROLL_STEP = 16
+
+    def _scroll_options(self, unidades: int) -> None:
+        """Soma o pedido da roda e desce aos poucos (animado), sem pular."""
+        topo, fundo = self.options_canvas.yview()
+        if not unidades or (topo <= 0.0 and fundo >= 1.0):  # só rola se não couber
+            return
+        parado = self._options_scroll_pending == 0
+        self._options_scroll_pending += unidades * self.OPTIONS_SCROLL_STEP
+        if parado:
+            self._animate_options_scroll()
+
+    def _animate_options_scroll(self) -> None:
+        """Um quadro da rolagem: anda ~30% do que falta (desacelera no fim)."""
+        falta = self._options_scroll_pending
+        if not falta:
+            return
+        passo = falta if abs(falta) <= 2 else int(falta * 0.3) or (1 if falta > 0 else -1)
+        self.options_canvas.yview_scroll(passo, "units")
+        self._options_scroll_pending -= passo
+        if self._options_scroll_pending:
+            self.root.after(15, self._animate_options_scroll)
+
+    def _on_wheel(self, event: Any) -> None:
+        """Rola o painel se o mouse está em qualquer coisa dentro dele.
+
+        Fica de fora o menu aberto de um seletor (outra janela): rolar o painel
+        por baixo deixaria o menu solto, longe do campo.
+        """
+        widget = getattr(event, "widget", None)
+        if not isinstance(widget, tk.Misc):
+            return
+        try:
+            if widget.winfo_toplevel() is not self.root:
+                return
+            caminho = str(widget)
+        except tk.TclError:
+            return
+        tela = str(self.options_canvas)
+        if caminho == tela or caminho.startswith(tela + "."):
+            self._scroll_options(self._wheel_delta(event))
+            return
+        for pagina in (getattr(self, "page_files", None), getattr(self, "page_help", None)):
+            if pagina is None:
+                continue
+            alvo = str(pagina.canvas)
+            if caminho == alvo or caminho.startswith(alvo + "."):
+                pagina.scroll_wheel(self._wheel_delta(event))
+                return
+
+    def _update_density_hint(self) -> None:
+        self.density_hint.configure(text=DENSITY_HINTS[self.density_segments.index])
+
+    def _paint_ollama_card(self) -> None:
+        """Expande ou recolhe o subcartão do Ollama e acerta a borda."""
+        if not hasattr(self, "ollama_card"):
+            return
+        ligado = bool(self.var_summarize.get())
+        t = self.theme
+        self.ollama_card.apply_theme(
+            fill=t.surface, outline=mix(t.line, t.accent, 0.45) if ligado else t.line,
+            parent_bg=t.paper,
         )
-        campo_pasta.grid(row=0, column=0, sticky="ew")
-        campo_pasta.attach(
-            ttk.Entry(campo_pasta, textvariable=self.folder_var, font=self.font_small)
-        )
-        self._fields.append(campo_pasta)
-        botao_pasta = RoundedButton(
-            pasta, text="Alterar", command=self.pick_folder, font=self.font_body
-        )
-        botao_pasta.grid(row=0, column=1, padx=(8, 0))
-        self._buttons.append(botao_pasta)
+        if ligado:
+            self.ollama_off_hint.grid_remove()
+            self.ollama_body.grid()
+        else:
+            self.ollama_body.grid_remove()
+            self.ollama_off_hint.grid()
+        self.ollama_card._fit_height()
 
     def _switch(
         self, parent: tk.Misc, row: int, text: str, variable: tk.BooleanVar,
@@ -1126,7 +1434,7 @@ class LaudaApp:
             on_color=self.theme.accent, off_color=self.theme.muted,
             knob=self.theme.primary_text, foreground=self.theme.ink,
         )
-        switch.grid(row=row, column=0, sticky="ew")
+        switch.grid(row=row, column=0, sticky="ew", pady=(0, 2))
         self._switches.append(switch)
         return switch
 
@@ -1143,22 +1451,31 @@ class LaudaApp:
 
         self.go_button = RoundedButton(
             bar, text="Processar", command=self.start, font=self.font_bold,
-            radius=13, padding=(22, 12), icon="play",
+            # Pílula (raio maior que a altura): os dois botões de ação se
+            # destacam dos demais, que mantêm cantos de raio 11.
+            radius=999, padding=(22, 12), icon="play",
         )
-        self.go_button.grid(row=0, column=0, sticky="w")
+        self.go_button.grid(row=0, column=0, sticky="nw")
         self._buttons.append(self.go_button)
         self._primary_buttons.add(self.go_button)
 
         # So aparece com trabalho em andamento: botao morto na tela e ruido.
         self.pause_button = RoundedButton(
             bar, text="Pausar", command=self.toggle_pause, font=self.font_body,
-            radius=13, padding=(16, 12), state="disabled",
+            radius=999, padding=(18, 12), state="disabled",
         )
-        self.pause_button.grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.pause_button.grid(row=0, column=1, sticky="nw", padx=(10, 0))
         self._buttons.append(self.pause_button)
+        # A barra tem a cor da janela, não a dos painéis: sem isso os cantos da
+        # pílula saem pintados num retângulo da cor errada.
+        self._canvas_buttons.update((self.go_button, self.pause_button))
 
+        # Botões no topo da linha e os círculos das etapas na altura do centro
+        # deles: os três ficam alinhados pelo meio.
+        meio = max(self.go_button.winfo_reqheight(), self.pause_button.winfo_reqheight()) / 2
         self.stepper = Stepper(
-            bar, steps=PIPELINE_STEPS, font=self.font_small, height=62,
+            bar, steps=PIPELINE_STEPS, font=self.font_small, height=round(meio + 46),
+            track_y=meio,
             background=self.theme.canvas, accent=self.theme.accent,
             muted=self.theme.muted, ink=self.theme.ink, ink_soft=self.theme.ink_soft,
             on_check=self.theme.primary_text,
@@ -1222,30 +1539,11 @@ class LaudaApp:
         self._cards.append(card)
         self.tab_log = card
 
-        ttk.Label(
-            card.body,
-            text="O que está acontecendo agora. Durante um trabalho, cada etapa "
-                 "aparece aqui na hora em que acontece.",
-            style="Hint.TLabel", justify="left", wraplength=760,
-        ).pack(fill="x", pady=(0, 8))
-
-        _, self.text_log = self._text_area(card.body)
-
-        fileira = tk.Frame(card.body, background=self.theme.paper)
-        fileira.pack(fill="x", pady=(10, 2))
-        self._panels.append(fileira)
-
-        self.button_log_folder = RoundedButton(
-            fileira, text="Abrir a pasta dos logs", command=self.open_log_folder,
-            font=self.font_body, icon="folder",
-        )
-        self.button_log_folder.pack(side="left")
-        self.button_log_copy = RoundedButton(
-            fileira, text="Copiar o registro", command=self.copy_log,
-            font=self.font_body,
-        )
-        self.button_log_copy.pack(side="left", padx=(10, 0))
-        self._buttons += [self.button_log_folder, self.button_log_copy]
+        self.log_view = LogView(self, card.body)
+        self.text_log = self.log_view.text
+        self.log_filter_var = self.log_view.filter_var
+        self.button_log_folder = self.log_view.button_folder
+        self.button_log_copy = self.log_view.button_copy
 
         self.nav.add(card, "Registro", "sliders")
 
@@ -1254,11 +1552,14 @@ class LaudaApp:
         if LOG_DIR.exists():
             self._reveal(LOG_DIR)
         else:  # pragma: no cover - só antes da primeira execução
-            messagebox.showinfo(APP_NAME, f"Ainda não há logs em:\n{LOG_DIR}")
+            messagebox.showinfo(
+                APP_NAME, "Os logs aparecem depois do primeiro trabalho.",
+                heading="Ainda não há registro salvo", detail=str(LOG_DIR),
+            )
 
     def copy_log(self) -> None:
         self.root.clipboard_clear()
-        self.root.clipboard_append(self.text_log.get("1.0", "end-1c"))
+        self.root.clipboard_append("\n".join(self._log_lines))
         self.status_label.configure(text="Registro copiado para a área de transferência.")
 
     def _on_page_changed(self, page: tk.Widget) -> None:
@@ -1277,61 +1578,79 @@ class LaudaApp:
         fechar a janela. Agora guarda o que dá para comparar entre trabalhos:
         velocidade, cobertura, avisos e confiança.
         """
-        card = RoundedCard(self.content, padding=12, radius=16)
-        self._cards.append(card)
-        _, self.text_files = self._text_area(card.body)
-
-        fileira = tk.Frame(card.body, background=self.theme.paper)
-        fileira.pack(fill="x", pady=(10, 2))
-        self._panels.append(fileira)
-
-        self.button_history_open = RoundedButton(
-            fileira, text="Abrir o laudo", command=self.open_history_report,
-            font=self.font_body, icon="doc",
-        )
-        self.button_history_open.pack(side="left")
-        self.button_history_clear = RoundedButton(
-            fileira, text="Limpar o histórico", command=self.clear_history,
-            font=self.font_body,
-        )
-        self.button_history_clear.pack(side="left", padx=(10, 0))
-        self._buttons += [self.button_history_open, self.button_history_clear]
-
+        self.page_files = FilesPage(self)
+        self.button_history_open = self.page_files.button_open
+        self.button_history_clear = self.page_files.button_clear
+        card = self.page_files.card
         self.tab_files = card
         self.nav.add(card, "Arquivos", "folder")
 
     def _refresh_files_page(self) -> None:
-        """Redesenha a página: bloco do último trabalho + tabela do histórico."""
-        partes = [parte for parte in (self._last_job_block, history.format_history(history.load()))
-                  if parte]
-        self._set_text(self.text_files, "\n\n\n".join(partes))
+        """Redesenha a página: números, tabela e detalhes do selecionado."""
+        self.page_files.refresh()
+
+    # Atalhos da página Arquivos (os testes e o resto do app falam com o app).
+    @property
+    def files_rows(self) -> list[Any]:
+        return self.page_files.rows
+
+    @property
+    def files_selected(self) -> history.HistoryEntry | None:
+        return self.page_files.selected
+
+    @property
+    def files_filter_var(self) -> tk.StringVar:
+        return self.page_files.filter_var
+
+    @property
+    def files_search_var(self) -> tk.StringVar:
+        return self.page_files.search_var
+
+    @property
+    def files_detail_name(self) -> tk.Label:
+        return self.page_files.detail_name
+
+    @property
+    def files_detail_pills(self) -> list[Any]:
+        return self.page_files.detail_pills
+
+    def files_tiles(self) -> list[tuple[str, str]]:
+        return self.page_files.tile_values()
 
     def clear_history(self) -> None:
         if not messagebox.askokcancel(
             APP_NAME,
-            "Apagar o histórico de trabalhos?\n\n"
-            "Os relatórios e as legendas já gerados continuam onde estão — some "
+            "Os relatórios e as legendas já gerados continuam onde estão; some "
             "só a lista desta página.",
+            heading="Apagar o histórico?", ok="Apagar o histórico", cancel="Cancelar",
+            danger=True,
         ):
             return
         history.clear()
-        self._last_job_block = ""
         self._refresh_files_page()
         log.info("Histórico apagado a pedido do usuário.")
 
     def open_history_report(self) -> None:
-        """Abre o laudo do trabalho mais recente que ainda existe em disco."""
+        """Abre o laudo do selecionado; sem ele, o mais recente que existe."""
+        escolhido = self.page_files.selected
+        if escolhido is not None and escolhido.report_path \
+                and Path(escolhido.report_path).exists():
+            self._reveal(Path(escolhido.report_path))
+            return
         for entrada in reversed(history.load()):
             if entrada.report_path and Path(entrada.report_path).exists():
                 self._reveal(Path(entrada.report_path))
                 return
         messagebox.showinfo(
             APP_NAME,
-            "Nenhum laudo do histórico foi encontrado em disco. Talvez a pasta de "
-            "saída tenha sido movida ou apagada.",
+            "Nenhum laudo do histórico está no disco. Talvez a pasta de saída "
+            "tenha sido movida ou apagada.",
+            heading="Nenhum laudo encontrado",
         )
 
-    def _text_area(self, parent: tk.Misc) -> tuple[tk.Frame, tk.Text]:
+    def _text_area(
+        self, parent: tk.Misc, *, font: Any = None, wrap: Literal["none", "char", "word"] = "none"
+    ) -> tuple[tk.Frame, tk.Text]:
         frame = tk.Frame(parent, background=self.theme.paper, highlightthickness=0)
         frame.pack(fill="both", expand=True)
         self._panels.append(frame)
@@ -1340,8 +1659,8 @@ class LaudaApp:
 
         text = tk.Text(
             frame,
-            wrap="none",
-            font=self.font_mono,
+            wrap=wrap,
+            font=font or self.font_mono,
             background=self.theme.preview_bg,
             foreground=self.theme.preview_fg,
             relief="flat",
@@ -1381,90 +1700,122 @@ class LaudaApp:
             row=0, column=0, sticky="w"
         )
         linha = tk.Frame(body, background=self.theme.paper)
-        linha.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        linha.grid(row=1, column=0, sticky="w", pady=(8, 0))
         self._panels.append(linha)
-        self.theme_button = RoundedButton(
-            linha, text="Modo escuro", command=self.toggle_theme,
-            font=self.font_body, radius=11, width=140,
+        self.theme_var = tk.StringVar(value="Escuro" if self.theme.dark else "Claro")
+        self.theme_segments = SegmentedPill(
+            linha, options=["Claro", "Escuro"], values=["Claro", "Escuro"],
+            variable=self.theme_var, font=self.font_bold, height=36,
+            parent_bg=self.theme.paper,
         )
-        self.theme_button.pack(side="left")
-        self._buttons.append(self.theme_button)
+        # Segmentos do tamanho do texto (padding 14 de cada lado), como no protótipo.
+        segmento = max(self.font_bold.measure(r) for r in ("Claro", "Escuro")) + 28
+        self.theme_segments.configure(
+            width=2 * segmento + SegmentedPill.GAP + 2 * SegmentedPill.PAD)
+        self.theme_segments.pack(side="left")
+        self._segmented.append(self.theme_segments)
+        self.theme_var.trace_add("write", lambda *_a: self._on_theme_segment())
         ttk.Label(
             linha,
             text="A escolha fica salva para as próximas vezes.",
             style="Hint.TLabel",
         ).pack(side="left", padx=(12, 0))
 
-        self._divider(body, 2)
+        self._divider(body, 2, pady=12)
 
         ttk.Label(body, text="Quando o trabalho termina", style="Section.TLabel").grid(
             row=3, column=0, sticky="w"
         )
         depois = tk.Frame(body, background=self.theme.paper)
-        depois.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        depois.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         depois.columnconfigure(0, weight=1)
         self._panels.append(depois)
-        self._switch(depois, 0, "Abrir a pasta de saída", self.var_open_folder)
-        self._switch(
-            depois, 1, "Deixar a legenda junto do vídeo", self.var_subs_beside
-        )
+        # Linhas de 38 px com 8 entre elas, como .row do protótipo.
+        for linha_sw in (
+            self._switch(depois, 0, "Abrir a pasta de saída", self.var_open_folder),
+            self._switch(depois, 1, "Deixar a legenda junto do vídeo",
+                         self.var_subs_beside),
+        ):
+            linha_sw.configure(height=38)
+            linha_sw.grid_configure(pady=(0, 8))
         ttk.Label(
             depois,
-            text="A legenda ao lado do arquivo é o que faz o player achá-la sozinho. "
+            text="Com a legenda ao lado do vídeo, o player acha sozinho. "
             "A cópia na pasta de saída continua lá.",
             style="Hint.TLabel",
             justify="left",
             wraplength=620,
-        ).grid(row=2, column=0, sticky="w", pady=(2, 0))
+        ).grid(row=2, column=0, sticky="w", padx=12, pady=(0, 0))
 
-        self._divider(body, 5)
+        self._divider(body, 5, pady=12)
 
-        ttk.Label(body, text="Ollama (a IA de texto)", style="Section.TLabel").grid(
-            row=6, column=0, sticky="w"
-        )
-        ollama = tk.Frame(body, background=self.theme.paper)
-        ollama.grid(row=7, column=0, sticky="ew", pady=(4, 0))
+        # Ollama num subcartão, com o estado numa pílula.
+        sub = RoundedCard(body, padding=12, radius=12, fit=True)
+        sub.grid(row=6, column=0, rowspan=2, sticky="ew")
+        self.ollama_settings_card = sub
+        ollama = sub.body
         ollama.columnconfigure(0, weight=1)
-        self._panels.append(ollama)
-        self.ollama_status = ttk.Label(
-            ollama, text="Verificando…", style="Hint.TLabel", justify="left",
-            wraplength=620,
+        self._surface_frames.append(ollama)
+        topo = tk.Frame(ollama, background=self.theme.surface)
+        topo.grid(row=0, column=0, sticky="ew")
+        self._surface_frames.append(topo)
+        self.ollama_title = tk.Label(topo, text="Ollama (IA de texto)", font=self.font_step,
+                                     anchor="w")
+        self.ollama_title.pack(side="left")
+        self.ollama_pill = TextPill(topo, text="Verificando", font=self.font_small,
+                                    parent_bg=self.theme.surface, dot=True)
+        self.ollama_pill.pack(side="right")
+        self._ollama_kind = "neutro"
+        self.ollama_status = tk.Label(
+            ollama, text="Verificando...", font=self.font_body, justify="left",
+            anchor="w", wraplength=600,
         )
-        self.ollama_status.grid(row=0, column=0, sticky="w")
-        botoes_ollama = tk.Frame(ollama, background=self.theme.paper)
-        botoes_ollama.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        self._panels.append(botoes_ollama)
+        self.ollama_status.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.ollama_status.grid_remove()  # só aparece quando explica algo
+        botoes_ollama = tk.Frame(ollama, background=self.theme.surface)
+        botoes_ollama.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self._surface_frames.append(botoes_ollama)
+        # O modelo em uso, numa pílula mono (só quando há um).
+        self.ollama_settings_model_pill = TextPill(botoes_ollama, text="", font=self.font_mono_small,
+                                          parent_bg=self.theme.surface)
+        # Botões pequenos (.btn.peq do protótipo: 28 px de altura, sem ícone).
         self.button_ollama_check = RoundedButton(
-            botoes_ollama, text="Verificar", command=self.check_ollama,
-            font=self.font_body,
+            botoes_ollama, text="Verificar de novo", command=self.check_ollama,
+            font=self.font_bold, radius=999, padding=(11, 5),
         )
         self.button_ollama_check.pack(side="left")
         self.button_ollama_pull = RoundedButton(
-            botoes_ollama, text=f"Baixar {DEFAULT_OLLAMA_MODEL}",
-            command=self.download_ollama_model, font=self.font_body, state="disabled",
+            botoes_ollama, text="Baixar modelo",
+            command=self.download_ollama_model, font=self.font_bold, state="disabled",
+            radius=999, padding=(11, 5),
         )
-        self.button_ollama_pull.pack(side="left", padx=(10, 0))
+        self.button_ollama_pull.pack(side="left", padx=(8, 0))
         self._buttons += [self.button_ollama_check, self.button_ollama_pull]
+        self._surface_buttons += [self.button_ollama_check, self.button_ollama_pull]
         self.ollama_progress = RoundedProgress(ollama, height=5, maximum=100)
-        self.ollama_progress.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.ollama_progress.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         self.ollama_progress.grid_remove()
 
-        self._divider(body, 8)
+        self._divider(body, 8, pady=12)
 
-        ttk.Label(body, text="Opções de processamento", style="Section.TLabel").grid(
-            row=9, column=0, sticky="w"
+        ttk.Label(body, text="Opções salvas do \"Novo trabalho\"",
+                  style="Section.TLabel").grid(row=9, column=0, sticky="w")
+        self.prefs_pills_frame = tk.Frame(body, background=self.theme.paper)
+        self.prefs_pills_frame.grid(row=10, column=0, sticky="ew", pady=(8, 0))
+        self._panels.append(self.prefs_pills_frame)
+        self.prefs_pills: list[TextPill] = []
+        self.prefs_summary = tk.Label(
+            body, text="", font=self.font_mono_small, justify="left", anchor="w",
+            wraplength=620,
         )
-        self.prefs_summary = ttk.Label(
-            body, text="", style="Hint.TLabel", justify="left", wraplength=620
-        )
-        self.prefs_summary.grid(row=10, column=0, sticky="w", pady=(4, 0))
+        self.prefs_summary.grid(row=11, column=0, sticky="w", pady=(2, 0))
 
         acoes = tk.Frame(body, background=self.theme.paper)
-        acoes.grid(row=11, column=0, sticky="w", pady=(10, 0))
+        acoes.grid(row=12, column=0, sticky="w", pady=(12, 0))
         self._panels.append(acoes)
         botao_reset = RoundedButton(
             acoes, text="Restaurar padrões", command=self.reset_job_prefs,
-            font=self.font_body,
+            font=self.font_bold, radius=999,
         )
         botao_reset.pack(side="left")
         self._buttons.append(botao_reset)
@@ -1477,11 +1828,8 @@ class LaudaApp:
         Manual de uso não é preferência: quem abre Configurações quer mudar
         alguma coisa, não ler um tutorial.
         """
-        card = RoundedCard(self.content, padding=12, radius=16)
-        self._cards.append(card)
-        self.tab_help = card
-        _, self.text_help = self._text_area(card.body)
-        self.nav.add(card, "Ajuda", "help")
+        self.page_help = HelpPage(self)
+        self.tab_help = self.page_help.card
 
     def reset_job_prefs(self) -> None:
         """Devolve as opções de processamento ao estado de fábrica.
@@ -1502,35 +1850,61 @@ class LaudaApp:
         self._refresh_prefs_summary()
 
     def _refresh_prefs_summary(self) -> None:
-        """Uma linha dizendo o que está guardado, para não precisar caçar."""
+        """O que está guardado, em pílulas, para não precisar caçar."""
         if not hasattr(self, "prefs_summary"):  # pragma: no cover - antes do layout
             return
-        ligados = [
-            rotulo
-            for rotulo, variavel in (
-                ("identificar quem fala", self.var_diarize),
-                ("tempo das palavras", self.var_words),
-                (".srt", self.var_srt),
-                (".vtt", self.var_vtt),
-                ("miniaturas", self.var_visual),
-                ("Ollama", self.var_summarize),
-                ("lotes", self.var_fast),
-            )
-            if variavel.get()
+        idioma = self.language_var.get().split(" (")[0]
+        textos = [
+            f"Idioma: {idioma[:1].upper()}{idioma[1:]}",
+            self.model_var.get().split(" — ")[0].split(" - ")[0],
         ]
-        self.prefs_summary.configure(
-            text=(
-                f"Idioma: {self.language_var.get()}   |   "
-                f"Qualidade: {self.model_var.get()}\n"
-                f"Recursos ligados: {', '.join(ligados) if ligados else 'nenhum'}\n"
-                f"Pasta de saída: {self.folder_var.get()}\n"
-                f"Ficam guardadas em {PREFS_PATH}."
-            )
+        # As duas legendas numa pílula só (".srt + .vtt"), como no protótipo.
+        legendas = " + ".join(
+            fmt for fmt, var in ((".srt", self.var_srt), (".vtt", self.var_vtt)) if var.get()
         )
+        textos += [
+            rotulo
+            for rotulo, ligado in (
+                ("Falantes", self.var_diarize.get()),
+                ("Tempo das palavras", self.var_words.get()),
+                (legendas, bool(legendas)),
+                ("Miniaturas", self.var_visual.get()),
+                ("Ollama", self.var_summarize.get()),
+                ("Lotes", self.var_fast.get()),
+            )
+            if ligado
+        ]
+        for pilula in self.prefs_pills:
+            pilula.destroy()
+        self.prefs_pills = []
+        t = self.theme
+        for texto in textos:
+            pilula = TextPill(self.prefs_pills_frame, text=texto, font=self.font_small,
+                              parent_bg=t.paper)
+            pilula.pack(side="left", padx=(0, 8), pady=(0, 8))
+            self.prefs_pills.append(pilula)
+        self._paint_prefs_pills()
+        # Como no protótipo: só onde ficam salvas, com ~ no lugar da pasta pessoal.
+        caminho = str(PREFS_PATH)
+        casa = str(Path.home())
+        if caminho.startswith(casa + os.sep):
+            caminho = "~" + caminho[len(casa):]
+        self.prefs_summary.configure(text=f"Salvas em {caminho}")
 
-    def _divider(self, parent: tk.Misc, row: int) -> int:
+    def prefs_pill_texts(self) -> list[str]:
+        return [p._text for p in self.prefs_pills]
+
+    def _paint_prefs_pills(self) -> None:
+        t = self.theme
+        for pilula in getattr(self, "prefs_pills", ()):
+            pilula.apply_theme(fill=t.surface, outline=t.line, foreground=t.ink_soft,
+                               parent_bg=t.paper)
+        if hasattr(self, "prefs_summary"):
+            self.prefs_summary.configure(background=t.paper, foreground=t.ink_soft)
+
+    def _divider(self, parent: tk.Misc, row: int, pady: int = 10) -> int:
         divisor = tk.Frame(parent, height=1, background=self.theme.line)
-        divisor.grid(row=row, column=0, sticky="ew", pady=10)
+        divisor.grid(row=row, column=0, sticky="ew", pady=pady)
         self._dividers.append(divisor)
         return row + 1
 
@@ -1552,73 +1926,107 @@ class LaudaApp:
         com quatro opções de nome comum. Os sliders continuam existindo, na aba
         do lado, para quem quiser afinar.
         """
-        card = RoundedCard(self.content, padding=18, radius=16)
+        card = RoundedCard(self.content, padding=16, radius=16)
         self._cards.append(card)
         self.tab_limits = card
 
-        self.perf_tabs = RoundedTabs(
-            card.body, font=self.font_body, background=self.theme.paper
+        # Medidas do protótipo 0.20 (t5), em pixels: rótulo 12 px negrito,
+        # opções do tamanho do texto, texto de apoio 12,5 px, número 18 px.
+        familia = self.font_body.cget("family")
+        self.font_perf_seg = tkfont.Font(family=familia, size=-12, weight="bold")
+        self.font_perf_number = tkfont.Font(family=familia, size=-18, weight="bold")
+        self.perf_var = tk.StringVar(value="Resumo")
+        self.perf_segments = SegmentedPill(
+            card.body, options=["Resumo", "Limites", "Diagnóstico"],
+            values=["Resumo", "Limites", "Diagnóstico"], variable=self.perf_var,
+            font=self.font_perf_seg, height=36, parent_bg=self.theme.paper, item_padx=14,
         )
-        self.perf_tabs.pack(fill="both", expand=True)
+        self.perf_segments.pack(anchor="w", pady=(0, 16))
+        self._segmented.append(self.perf_segments)
 
         resumo = tk.Frame(card.body, background=self.theme.paper)
         limites = tk.Frame(card.body, background=self.theme.paper)
         diagnostico = tk.Frame(card.body, background=self.theme.paper)
         self._panels += [resumo, limites, diagnostico]
+        self.perf_pages = [resumo, limites, diagnostico]
 
         self._build_perf_summary(resumo)
         self._build_perf_limits(limites)
         self._build_perf_diagnostics(diagnostico)
 
-        self.perf_tabs.add(resumo, "Resumo")
-        self.perf_tabs.add(limites, "Limites")
-        self.perf_tabs.add(diagnostico, "Diagnóstico")
-        self.perf_tabs.select(resumo)
+        self.perf_var.trace_add("write", lambda *_a: self._show_perf_page())
+        self._show_perf_page()
 
         self._refresh_limits_summary()
         self.nav.add(card, "Desempenho", "chart")
+
+    def _show_perf_page(self) -> None:
+        """Mostra só a página da aba escolhida no seletor."""
+        indice = self.perf_segments.index
+        for i, pagina in enumerate(self.perf_pages):
+            if i == indice:
+                pagina.pack(fill="both", expand=True)
+            else:
+                pagina.pack_forget()
 
     # ---------------------------------------------------------- Desempenho --
     def _build_perf_summary(self, page: tk.Frame) -> None:
         """A aba que responde "isso vai travar meu computador?"."""
         page.columnconfigure(0, weight=1)
         ttk.Label(
-            page, text="Como o Lauda Local vai usar este computador", style="Section.TLabel"
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            page,
-            text="Escolha um jeito de trabalhar. Cada controle continua ajustável na "
-            "aba Limites.",
-            style="Hint.TLabel", justify="left",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 12))
+            page, text="Como o Lauda vai usar este computador", style="Section.TLabel"
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
 
         fileira = tk.Frame(page, background=self.theme.paper)
-        fileira.grid(row=2, column=0, sticky="w")
+        fileira.grid(row=1, column=0, sticky="ew")
         self._panels.append(fileira)
-        self.preset_buttons: dict[str, RoundedButton] = {}
-        for preset in PRESETS:
-            botao = RoundedButton(
-                fileira, text=preset.label, font=self.font_body,
-                command=self._preset_command(preset.key),
+        self.preset_buttons: dict[str, PresetCard] = {}
+        for coluna, preset in enumerate(PRESETS):
+            fileira.columnconfigure(coluna, weight=1, uniform="preset")
+            cartao = PresetCard(
+                fileira, title=preset.label, tagline=PRESET_TAGLINES.get(preset.key, ""),
+                command=self._preset_command(preset.key), title_font=self.font_step,
+                font=self.font_small, tagline_gap=6,
             )
-            botao.pack(side="left", padx=(0, 8))
-            self._buttons.append(botao)
-            self.preset_buttons[preset.key] = botao
+            cartao.grid(row=0, column=coluna, sticky="nsew", padx=_gap_igual(coluna, len(PRESETS)))
+            self.preset_buttons[preset.key] = cartao
 
+        # Com um jeito aceso, o próprio cartão já explica; a frase só aparece
+        # no ajuste manual (nenhum cartão aceso), para dizer por quê.
         self.preset_blurb = ttk.Label(
             page, text="", style="Hint.TLabel", wraplength=560, justify="left"
         )
-        self.preset_blurb.grid(row=3, column=0, sticky="w", pady=(12, 0))
+        self.preset_blurb.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self.preset_blurb.grid_remove()
 
-        row = self._divider(page, 4)
+        row = 3
         ttk.Label(page, text="O que isso quer dizer agora", style="Section.TLabel").grid(
-            row=row, column=0, sticky="w"
+            row=row, column=0, sticky="w", pady=(16, 8)
         )
+        row += 1
+        blocos = tk.Frame(page, background=self.theme.paper)
+        blocos.grid(row=row, column=0, sticky="ew")
+        self._panels.append(blocos)
+        self.perf_tiles: list[tuple[OptionCard, tk.Label, tk.Label, RoundedProgress]] = []
+        for coluna, rotulo in enumerate(PERF_TILE_LABELS):
+            blocos.columnconfigure(coluna, weight=1, uniform="perf")
+            bloco = OptionCard(blocos, padding=(12, 10), radius=12)
+            bloco.grid(row=0, column=coluna, sticky="ew",
+                       padx=_gap_igual(coluna, len(PERF_TILE_LABELS)))
+            titulo = tk.Label(bloco.body, text=rotulo, font=self.font_small, anchor="w",
+                              bd=0, padx=0, pady=0)
+            titulo.pack(fill="x")
+            valor = tk.Label(bloco.body, text="-", font=self.font_perf_number, anchor="w",
+                             bd=0, padx=0, pady=0)
+            valor.pack(fill="x", pady=(2, 0))
+            barra = RoundedProgress(bloco.body, height=8, maximum=100)
+            barra.pack(fill="x", pady=(6, 0))
+            self.perf_tiles.append((bloco, titulo, valor, barra))
         row += 1
         self.perf_plan = ttk.Label(
             page, text="", style="Hint.TLabel", wraplength=560, justify="left"
         )
-        self.perf_plan.grid(row=row, column=0, sticky="w", pady=(4, 0))
+        self.perf_plan.grid(row=row, column=0, sticky="w", pady=(12, 0))
         row += 1
         self.perf_need = ttk.Label(
             page, text="", style="Hint.TLabel", wraplength=560, justify="left"
@@ -1854,7 +2262,16 @@ class LaudaApp:
             "Ajuste manual: os controles da aba Limites não batem com nenhuma das "
             "quatro opções acima."
         )
+        if preset is None:
+            self.preset_blurb.grid()
+        else:
+            self.preset_blurb.grid_remove()
 
+        for (_b, _t, valor, barra), (_r, texto, fracao) in zip(
+            self.perf_tiles, self.perf_tile_values(), strict=True
+        ):
+            valor.configure(text=texto)
+            barra.configure(value=round(fracao * 100))
         plano, alerta = self._perf_plan_text()
         self.perf_plan.configure(text=plano)
         necessidade, aviso = self._perf_need_text()
@@ -1868,19 +2285,58 @@ class LaudaApp:
     def _paint_presets(self) -> None:
         """Destaca o preset em vigor. Nenhum aceso significa ajuste manual."""
         atual = preset_for(self.limits)
-        for chave, botao in self.preset_buttons.items():
-            ativo = atual is not None and atual.key == chave
-            if ativo:
-                self._primary_buttons.add(botao)
-            else:
-                self._primary_buttons.discard(botao)
-            botao.apply_theme(
-                fill=self.theme.primary if ativo else self.theme.button,
-                hover=self.theme.primary_active if ativo else self.theme.button_active,
-                foreground=self.theme.primary_text if ativo else self.theme.button_text,
-                disabled_fg=self.theme.ink_soft,
-                parent_bg=self.theme.paper,
+        t = self.theme
+        for chave, cartao in self.preset_buttons.items():
+            cartao.apply_theme(
+                fill_on=mix(t.paper, t.accent, 0.14 if t.dark else 0.11), fill_off=t.surface,
+                border_on=t.accent, border_off=t.line,
+                border_hover=mix(t.line, t.accent, 0.5), title=t.ink, title_on=t.accent,
+                tagline=t.ink_soft, parent_bg=t.paper,
             )
+            cartao.set_selected(atual is not None and atual.key == chave)
+        for bloco, titulo, valor, barra in getattr(self, "perf_tiles", ()):
+            bloco.apply_theme(fill=t.surface, outline=t.line, parent_bg=t.paper)
+            titulo.configure(background=t.surface, foreground=t.ink_soft)
+            valor.configure(background=t.surface, foreground=t.ink)
+            barra.apply_theme(track=t.line, bar=t.accent, parent_bg=t.surface)
+
+    def perf_tile_values(self) -> list[tuple[str, str, float]]:
+        """(rótulo, valor, fração da barra) dos 3 blocos do Resumo."""
+        hardware = self.machine.hardware if self.machine else None
+        modelo = self._selected(self.model_var, MODEL_LABELS)
+        nucleos = hardware.cores if hardware else (os.cpu_count() or 1)
+        threads = self.limits.cpu_threads(nucleos)
+        pedido = recommended_for(modelo, diarize=self.var_diarize.get(),
+                                 summarize=self.var_summarize.get())
+
+        def fracao(parte: float | None, todo: float | None) -> float:
+            if not parte or not todo:
+                return 0.0
+            return max(0.0, min(1.0, parte / todo))
+
+        orcamento_ram = self.limits.ram_budget_gb(hardware.ram_gb if hardware else None)
+        memoria = (PERF_TILE_LABELS[1], f"{_num(pedido.ram_gb)} GB",
+                   fracao(pedido.ram_gb, orcamento_ram))
+        if hardware is None:
+            placa = (PERF_TILE_LABELS[2], "-", 0.0)
+        else:
+            escolha = select_runtime(requested_model=modelo, hardware=hardware,
+                                     limits=self.limits)
+            if escolha.device == "cuda":
+                placa = (PERF_TILE_LABELS[2], escolha.device_name or hardware.gpu_name or "GPU",
+                         fracao(pedido.vram_gb,
+                                self.limits.vram_budget_gb(hardware.gpu_vram_gb)))
+            elif hardware.has_cuda and not self.limits.use_gpu:
+                placa = (PERF_TILE_LABELS[2], "Desligada", 0.0)
+            elif hardware.has_cuda or hardware.gpus:
+                placa = (PERF_TILE_LABELS[2], "Não usada", 0.0)
+            else:
+                placa = (PERF_TILE_LABELS[2], "Sem placa", 0.0)
+        return [
+            (PERF_TILE_LABELS[0], f"{threads} de {nucleos}", fracao(threads, nucleos)),
+            memoria,
+            placa,
+        ]
 
     def _perf_plan_text(self) -> tuple[str, str]:
         """Onde o trabalho vai rodar, em português. Devolve (resumo, detalhe)."""
@@ -2084,7 +2540,10 @@ class LaudaApp:
         """
         arquivos = [caminho for caminho in paths if caminho.is_file()]
         if not arquivos:
-            messagebox.showwarning(APP_NAME, "Solte um arquivo de áudio ou vídeo.")
+            messagebox.showwarning(
+                APP_NAME, "Solte um arquivo de áudio ou vídeo (uma pasta não serve).",
+                heading="Isso não é um arquivo de mídia",
+            )
             return
         if self.worker and self.worker.is_alive():
             self.pending.extend(arquivos)
@@ -2281,6 +2740,9 @@ class LaudaApp:
             "summarize": self.var_summarize.get(),
             "limits": self.limits,
             "batch_size": BATCH_SIZE if self.var_fast.get() else 0,
+            # A pasta de cada trabalho leva o assunto no nome (Ollama local).
+            "auto_title": True,
+            "move_original": self.var_move_original.get(),
         }
 
     def start(self) -> None:
@@ -2288,7 +2750,10 @@ class LaudaApp:
             return
         if not self.input_path or not self.input_path.exists():
             messagebox.showwarning(
-                APP_NAME, "Escolha primeiro um arquivo de áudio ou vídeo."
+                APP_NAME,
+                "Escolha primeiro um arquivo de áudio ou vídeo: solte na área de "
+                "\"Novo trabalho\" ou clique nela para procurar.",
+                heading="Falta escolher o arquivo",
             )
             return
 
@@ -2305,7 +2770,8 @@ class LaudaApp:
             destination.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             messagebox.showerror(
-                APP_NAME, f"Não consegui usar essa pasta:\n{destination}\n\n{exc}"
+                APP_NAME, f"Confira se ela existe e se você pode gravar nela. ({exc})",
+                heading="Não consegui usar essa pasta", detail=str(destination),
             )
             self._batch_options = None
             return
@@ -2318,7 +2784,7 @@ class LaudaApp:
                 **escolhas,
             )
         except ValueError as exc:
-            messagebox.showerror(APP_NAME, str(exc))
+            messagebox.showerror(APP_NAME, str(exc), heading="Não deu para começar")
             self._batch_options = None
             return
 
@@ -2445,6 +2911,7 @@ class LaudaApp:
         )
         self.stepper.set_note(f"{progress.fraction * 100:.0f}%{restante}")
         self._set_state(f"{label}  {progress.fraction * 100:.0f}%", self.theme.accent)
+        self.log_view.set_stage(f"{label} {progress.fraction * 100:.0f}%")
 
     def _estimate_remaining(self, fraction: float) -> float | None:
         """Quanto ainda falta, em segundos, pelo ritmo medido até agora.
@@ -2493,10 +2960,12 @@ class LaudaApp:
         janela ficaria congelada logo ao abrir.
         """
         self._set_state("Verificando", self.theme.accent)
+        # Lida aqui: variável do Tk lida na thread espera a interface folgar.
+        modelos = Path(self.folder_var.get()).parent
 
         def trabalho() -> None:
             try:
-                resultado = assess_machine(models_dir=Path(self.folder_var.get()).parent)
+                resultado = assess_machine(models_dir=modelos)
             except Exception as exc:  # pragma: no cover - detecção nunca deve derrubar
                 log.warning("Nao consegui avaliar a maquina: %s", exc)
                 return
@@ -2519,9 +2988,10 @@ class LaudaApp:
         if self.input_path is None:
             messagebox.showinfo(
                 APP_NAME,
-                "Escolha um arquivo em \"Novo trabalho\" primeiro. A medição usa "
-                "um trecho do seu próprio áudio — sotaque e ruído mudam o tempo, "
-                "e um trecho inventado mediria outra coisa.",
+                "A medição usa um trecho do seu próprio áudio: sotaque e ruído mudam "
+                "o tempo, e um trecho inventado mediria outra coisa. Escolha um "
+                "arquivo em \"Novo trabalho\" primeiro.",
+                heading="Escolha um arquivo primeiro",
             )
             return
         placa = self.machine.hardware.graphics if (self.machine and self.machine.hardware) else None
@@ -2657,75 +3127,114 @@ class LaudaApp:
         check = self.machine
         theme = self.theme
 
-        janela = tk.Toplevel(self.root, background=theme.canvas)
+        janela: Any = tk.Toplevel(self.root, background=theme.canvas)
         self._machine_dialog = janela
-        janela.title(f"{APP_NAME} — seu computador")
+        janela.title(f"{APP_NAME}: seu computador")
         janela.transient(self.root)
         janela.resizable(False, False)
         apply_titlebar(janela, theme.dark)
 
-        cartao = RoundedCard(janela, padding=22, radius=16, fill=theme.paper,
+        cartao = RoundedCard(janela, padding=18, radius=16, fill=theme.paper,
                              outline=theme.line, parent_bg=theme.canvas)
-        cartao.pack(fill="both", expand=True, padx=16, pady=16)
+        cartao.pack(fill="both", expand=True, padx=12, pady=12)
         corpo = cartao.body
         corpo.columnconfigure(0, weight=1)
 
+        # Mesmo padrão dos avisos: selo na cor do veredito, título e subtítulo.
         cores = {
-            "boa": theme.success, "ok": theme.ink_soft,
+            "boa": theme.accent, "ok": theme.accent,
             "apertada": theme.accent_warm, "ruim": theme.danger,
         }
         cor = cores.get(check.level, theme.ink_soft)
-        linha = 0
+        # Medidas do protótipo 0.20 (t5): título 14 px, texto 12,5 px, pílula 22 px
+        # com texto 11,5 px, botões de 32 px.
+        familia = self.font_body.cget("family")
+        fonte_pilula = tkfont.Font(family=familia, size=-11)
+        fonte_botao = tkfont.Font(family=familia, size=-13, weight="bold")
+        fonte_titulo = tkfont.Font(family=familia, size=-14, weight="bold")
+        janela.fonts = (fonte_pilula, fonte_botao, fonte_titulo)  # o Tk não guarda a referência
+        veu = 0.14 if theme.dark else {"apertada": 0.12, "ruim": 0.10}.get(check.level, 0.11)
+        topo = tk.Frame(corpo, background=theme.paper)
+        topo.grid(row=0, column=0, sticky="ew")
+        janela.badge = IconBadge(topo, icon="chart", color=cor, paper=theme.paper,
+                                 line=theme.line, parent_bg=theme.paper, veil=veu)
+        janela.badge_color = cor
+        janela.badge.pack(side="left", anchor="n", padx=(0, 12))
+        textos = tk.Frame(topo, background=theme.paper)
+        textos.pack(side="left", fill="x", expand=True)
         tk.Label(
-            corpo, text=check.headline, font=self.font_title_small, wraplength=470,
-            background=theme.paper, foreground=cor, anchor="w", justify="left",
-        ).grid(row=linha, column=0, sticky="w")
-        linha += 1
+            textos, text=check.headline, font=fonte_titulo, wraplength=420,
+            background=theme.paper, foreground=theme.ink, anchor="w", justify="left",
+            bd=0, padx=0, pady=0,
+        ).pack(fill="x")
+        n = len(check.findings)
+        janela.subtitle = tk.Label(
+            textos, text=f"{n} {'item conferido' if n == 1 else 'itens conferidos'} agora.",
+            font=self.font_small, background=theme.paper, foreground=theme.ink_soft,
+            anchor="w", bd=0, padx=0, pady=0,
+        )
+        janela.subtitle.pack(fill="x", pady=(2, 0))
 
-        tabela = tk.Frame(corpo, background=theme.paper)
-        tabela.grid(row=linha, column=0, sticky="ew", pady=(14, 4))
-        tabela.columnconfigure(1, weight=1)
-        linha += 1
-        for indice, achado in enumerate(check.findings):
-            ponto = tk.Canvas(
-                tabela, width=10, height=10, highlightthickness=0, borderwidth=0,
-                background=theme.paper,
-            )
-            ponto.grid(row=indice * 2, column=0, sticky="w", pady=(4, 0))
-            cor_item = cores.get(achado.level, theme.ink_soft)
-            ponto.create_oval(1, 1, 9, 9, fill=cor_item, outline=cor_item)
-            tk.Label(
-                tabela, text=f"{achado.item}: {achado.value}", font=self.font_body,
-                background=theme.paper, foreground=theme.ink, anchor="w",
-            ).grid(row=indice * 2, column=1, sticky="w", padx=(8, 0), pady=(4, 0))
+        # Cada item numa linha, com o nível em pílula.
+        janela.level_pills = []
+        linha = 1
+        for achado in check.findings:
+            caixa = OptionCard(corpo, padding=(12, 9), radius=11, fill=theme.surface,
+                               outline=theme.line, parent_bg=theme.paper)
+            caixa.grid(row=linha, column=0, sticky="ew", pady=(8 if linha > 1 else 12, 0))
+            linha += 1
+            dentro = caixa.body
+            dentro.configure(background=theme.surface)
+            dentro.columnconfigure(0, weight=1)
+            nome = tk.Frame(dentro, background=theme.surface)
+            nome.grid(row=0, column=0, sticky="w")
+            tk.Label(nome, text=achado.item, font=self.font_small, background=theme.surface,
+                     foreground=theme.ink, bd=0, padx=0, pady=0).pack(side="left")
+            tk.Label(nome, text=achado.value, font=self.font_mono_small,
+                     background=theme.surface, foreground=theme.ink_soft, bd=0, padx=0,
+                     pady=0).pack(side="left", padx=(4, 0))
             if achado.note:
-                tk.Label(
-                    tabela, text=achado.note, font=self.font_small, wraplength=440,
-                    background=theme.paper, foreground=theme.ink_soft, anchor="w",
-                    justify="left",
-                ).grid(row=indice * 2 + 1, column=1, sticky="w", padx=(8, 0))
+                tk.Label(dentro, text=achado.note, font=self.font_small, wraplength=380,
+                         background=theme.surface, foreground=theme.ink_soft, anchor="w",
+                         justify="left", bd=0, padx=0, pady=0).grid(
+                    row=1, column=0, sticky="w")
+            cor_item = cores.get(achado.level, theme.ink_soft)
+            veu_item = 0.14 if theme.dark else {"apertada": 0.12, "ruim": 0.10}.get(
+                achado.level, 0.11)
+            pilula = TextPill(dentro, text=MACHINE_LEVELS.get(achado.level, achado.level),
+                              font=fonte_pilula, parent_bg=theme.surface)
+            pilula.configure(height=22)
+            pilula.apply_theme(fill=mix(theme.paper, cor_item, veu_item),
+                               outline=mix(theme.line, cor_item, 0.5), foreground=cor_item,
+                               parent_bg=theme.surface)
+            pilula.grid(row=0, column=1, rowspan=2 if achado.note else 1, sticky="e",
+                        padx=(10, 0))
+            janela.level_pills.append(pilula)
+            caixa.update_idletasks()
+            caixa._fit_height()
 
         for conselho in check.advice:
             tk.Label(
-                corpo, text=f"•  {conselho}", font=self.font_body, wraplength=470,
+                corpo, text=conselho, font=self.font_small, wraplength=470,
                 background=theme.paper, foreground=theme.ink_soft, anchor="w",
                 justify="left",
-            ).grid(row=linha, column=0, sticky="w", pady=(8, 0))
+            ).grid(row=linha, column=0, sticky="w", pady=(12, 0))
             linha += 1
 
         self.var_skip_warning = tk.BooleanVar(value=False)
         if allow_quit:
             silenciar = ToggleSwitch(
                 corpo, text="Não avisar de novo neste computador",
-                variable=self.var_skip_warning, font=self.font_body,
+                variable=self.var_skip_warning, font=self.font_small,
                 background=theme.paper, on_color=theme.accent, off_color=theme.muted,
                 knob=theme.primary_text, foreground=theme.ink,
+                row_on=theme.surface, row_border=theme.line,
             )
             silenciar.grid(row=linha, column=0, sticky="ew", pady=(16, 0))
             linha += 1
 
         botoes = tk.Frame(corpo, background=theme.paper)
-        botoes.grid(row=linha, column=0, sticky="e", pady=(18, 0))
+        botoes.grid(row=linha, column=0, sticky="e", pady=(16, 0))
 
         def fechar_dialogo(sair: bool) -> None:
             if allow_quit:
@@ -2739,17 +3248,18 @@ class LaudaApp:
         if allow_quit:
             sair_btn = RoundedButton(
                 botoes, text="Fechar o aplicativo", command=lambda: fechar_dialogo(True),
-                font=self.font_body, fill=theme.button, hover=theme.button_active,
-                foreground=theme.button_text, parent_bg=theme.paper,
+                font=fonte_botao, padding=(14, 7), fill=theme.button, hover=theme.button_active,
+                foreground=theme.button_text, parent_bg=theme.paper, radius=999,
+                border=theme.line,
             )
-            sair_btn.pack(side="left", padx=(0, 10))
+            sair_btn.pack(side="left", padx=(0, 8))
 
         seguir = RoundedButton(
             botoes,
             text="Continuar mesmo assim" if allow_quit else "Entendi",
-            command=lambda: fechar_dialogo(False), font=self.font_bold,
+            command=lambda: fechar_dialogo(False), font=fonte_botao, padding=(14, 7),
             fill=theme.primary, hover=theme.primary_active,
-            foreground=theme.primary_text, parent_bg=theme.paper,
+            foreground=theme.primary_text, parent_bg=theme.paper, radius=999,
         )
         seguir.pack(side="left")
 
@@ -2758,7 +3268,7 @@ class LaudaApp:
         # O cartão é um Canvas, e Canvas não herda o tamanho do que está dentro:
         # sem medir o conteúdo, a janela abriria minúscula e cortaria o texto.
         janela.update_idletasks()
-        margem_cartao, margem_janela = 22, 16
+        margem_cartao, margem_janela = 18, 12  # o cartão tem padding 18
         largura = max(470, corpo.winfo_reqwidth()) + 2 * margem_cartao
         altura = corpo.winfo_reqheight() + 2 * margem_cartao
         cartao.configure(width=largura, height=altura)
@@ -2813,12 +3323,8 @@ class LaudaApp:
         self.go_button.configure(state="normal", text="Processar")
         self._clear_pause()
 
-        # Antes do bloco da página "Arquivos": é aqui que a cópia da legenda
-        # ao lado do vídeo acontece, e ela precisa aparecer na lista deste
-        # trabalho — não na do próximo.
         self._after_job(result)
 
-        self._last_job_block = self._job_block(result)
         history.record(history.entry_from_result(result, self.folder_var.get()))
         self._refresh_files_page()
 
@@ -2858,42 +3364,6 @@ class LaudaApp:
                         (result.coverage.ratio or 0) * 100, len(result.coverage.gaps))
         self._advance_queue()
 
-    def _job_block(self, result: JobResult) -> str:
-        """O resumo do trabalho recém-terminado, no topo da página "Arquivos"."""
-        lines = ["ARQUIVOS GERADOS", ""]
-        for kind in sorted(result.outputs):
-            lines.append(f"  {kind:<16} {result.outputs[kind]}")
-        for extra in self._extra_outputs:
-            lines.append(f"  {'cópia':<16} {extra}")
-        lines += ["", "RESUMO DO PROCESSAMENTO", ""]
-        lines += [
-            f"  Duração do arquivo   {_num(result.probe.duration or 0)} s",
-            f"  Tempo de trabalho    {_num(result.processing.elapsed_seconds)} s "
-            f"({_num(result.processing.realtime_factor or 0, 2)}x tempo real)",
-            f"  Modelo               {result.processing.model} em {result.processing.device}",
-            f"  Idioma               {result.language.code or '-'}",
-            f"  Palavras             {result.stats.words}",
-            f"  Trechos              {len(result.segments)}",
-        ]
-        if result.diarization.available:
-            lines.append(f"  Falantes             {result.diarization.speaker_count}")
-        if result.coverage.analyzed and result.coverage.ratio is not None:
-            buracos = len(result.coverage.gaps)
-            detalhe = (
-                "nenhum trecho fora do silêncio" if not buracos
-                else f"{buracos} trecho(s) sem texto, {result.coverage.gap_seconds:.0f} s"
-            )
-            lines.append(
-                f"  Cobertura            {result.coverage.ratio * 100:.1f}%  ({detalhe})"
-            )
-        if result.partial_failures:
-            lines += ["", "AVISOS", ""]
-            lines += [f"  - {failure}" for failure in result.partial_failures]
-        if self.recovery_messages:
-            lines += ["", "RECUPERACAO", ""]
-            lines += [f"  - {message}" for message in self.recovery_messages]
-        return "\n".join(lines)
-
     def _copy_subtitles_beside_source(self, result: JobResult) -> list[str]:
         """Copia .srt/.vtt para a pasta do arquivo de origem.
 
@@ -2924,7 +3394,9 @@ class LaudaApp:
 
     def _after_job(self, result: JobResult) -> None:
         """As preferências de pós-trabalho, todas em um lugar só."""
-        if self.var_subs_beside.get():
+        # Original movido: a legenda já está no zip, junto dele; copiar para a
+        # pasta de onde ele saiu só deixaria lixo para trás.
+        if self.var_subs_beside.get() and "original" not in result.outputs:
             self._extra_outputs = self._copy_subtitles_beside_source(result)
         else:
             self._extra_outputs = []
@@ -2933,6 +3405,8 @@ class LaudaApp:
         # Explorador. Abre uma vez, quando o último termina.
         if self.var_open_folder.get() and not self.pending:
             destino = Path(self.folder_var.get().strip() or str(PROJECT_ROOT / "saida"))
+            if result.outputs.get("zip"):
+                destino = Path(result.outputs["zip"]).parent
             if destino.exists():
                 self._reveal(destino)
 
@@ -2950,7 +3424,7 @@ class LaudaApp:
         if self.input_path is not None:
             history.record(history.entry_from_failure(self.input_path, message))
             self._refresh_files_page()
-        messagebox.showerror(APP_NAME, message)
+        messagebox.showerror(APP_NAME, message, heading="O trabalho não terminou")
         # Um arquivo ruim no meio de dez não pode parar os outros nove.
         self._advance_queue()
 
@@ -2964,7 +3438,10 @@ class LaudaApp:
             else:
                 subprocess.Popen(["xdg-open", str(path)])
         except Exception as exc:  # pragma: no cover - ambiente sem shell gráfico
-            messagebox.showerror(APP_NAME, f"Não consegui abrir:\n{path}\n\n{exc}")
+            messagebox.showerror(
+                APP_NAME, f"O arquivo pode ter sido movido ou apagado. ({exc})",
+                heading="Não consegui abrir", detail=str(path),
+            )
 
     # ------------------------------------------------------------- pausar --
     def _clear_pause(self) -> None:
@@ -3042,7 +3519,8 @@ class LaudaApp:
                 subprocess.Popen(["xdg-open", str(path.parent)])
         except Exception as exc:  # pragma: no cover - ambiente sem shell gráfico
             messagebox.showerror(
-                APP_NAME, f"Não consegui abrir a pasta de:\n{path}\n\n{exc}"
+                APP_NAME, f"A pasta pode ter sido movida ou apagada. ({exc})",
+                heading="Não consegui abrir a pasta", detail=str(path.parent),
             )
 
     def open_folder(self) -> None:
@@ -3071,7 +3549,11 @@ class LaudaApp:
     def _on_close(self) -> None:
         if self.worker and self.worker.is_alive():
             if not messagebox.askokcancel(
-                APP_NAME, "O processamento ainda está rodando. Fechar mesmo assim?"
+                APP_NAME,
+                "O processamento ainda está rodando. Se fechar agora, este trabalho "
+                "para no meio.",
+                heading="Fechar o Lauda agora?", ok="Fechar mesmo assim",
+                cancel="Continuar processando", danger=True,
             ):
                 return
             # Avisa o supervisor para encerrar o processo filho antes de sair.

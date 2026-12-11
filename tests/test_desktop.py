@@ -50,6 +50,9 @@ def app(tk_root, tmp_path: Path, monkeypatch):
     instance.folder_var.set(str(tmp_path))
     # Teste não pode abrir janela do Explorador na máquina de quem roda a suíte.
     instance.var_open_folder.set(False)
+    # Os vídeos de teste são compartilhados: mover o original só onde o teste
+    # trabalha numa cópia.
+    instance.var_move_original.set(False)
     try:
         yield instance
     finally:
@@ -84,9 +87,10 @@ def _pump(app, seconds: float = 120.0) -> None:
 
 def test_janela_abre_com_o_passo_a_passo(app):
     assert app.root.title().startswith("Lauda Local")
-    ajuda = app.text_help.get("1.0", "end-1c")
-    assert "COMO USAR" in ajuda
-    assert "1." in ajuda and "4." in ajuda
+    ajuda = app.page_help
+    assert ajuda.title_label.cget("text") == "Como usar em 4 passos"
+    assert [c.title for c in ajuda.steps] == [
+        "Escolher o arquivo", "Conferir a pasta", "Ligar recursos", "Processar"]
     # Os botões de cada página só liberam quando há arquivo para mostrar.
     assert str(app.page_report.button_folder["state"]) == "disabled"
 
@@ -99,7 +103,7 @@ def test_processar_sem_arquivo_avisa_e_nao_roda(app, monkeypatch):
     avisos: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showwarning",
-        lambda title, message: avisos.append(message),
+        lambda title, message, **k: avisos.append(message),
     )
     app.start()
     assert avisos and "Escolha primeiro um arquivo" in avisos[0]
@@ -118,23 +122,35 @@ def test_selecao_de_modelo_e_idioma_viram_valores_reais(app):
 @ffmpeg_required
 def test_processa_e_mostra_a_previa_na_janela(app, silent_video: Path, tmp_path: Path):
     """Fluxo completo: escolher arquivo, processar, ver o relatório na aba."""
-    app.input_path = silent_video
+    import shutil
+
+    from lauda.organize import JOB_ROOT_DIRNAME, job_folder_name
+
+    origem = tmp_path / "entrada" / silent_video.name
+    origem.parent.mkdir()
+    shutil.copy(silent_video, origem)
+    nome = job_folder_name(None, origem, None)
+    app.var_move_original.set(True)
+    app.input_path = origem
     app.start()
     _pump(app)
 
     assert app.result is not None, "o resultado não chegou à interface"
 
     previa = app.page_report.text.get("1.0", "end-1c")
-    assert "LAUDA LOCAL" in previa, "o relatório não foi carregado na prévia"
-    assert "1. IDENTIDADE DO ARQUIVO" in previa
+    # Na tela o laudo começa direto nas seções (o topo repete o cabeçalho).
+    assert "1. Identidade do arquivo" in previa, "o relatório não foi carregado na prévia"
     assert silent_video.name in previa
 
-    arquivos = app.text_files.get("1.0", "end-1c")
-    assert "ARQUIVOS GERADOS" in arquivos
-    assert "report.txt" in arquivos
+    # 0.20: os arquivos gerados ficam no laudo; a página Arquivos mostra o trabalho na tabela.
+    assert len(app.files_rows) == 1 and app.files_selected is app.files_rows[0].entry
 
-    # Os arquivos existem mesmo, na pasta escolhida no passo 2.
-    gerado = tmp_path / f"{silent_video.stem}.report.txt"
+    # Os arquivos existem mesmo, na pasta do trabalho dentro da escolhida.
+    raiz = tmp_path / JOB_ROOT_DIRNAME
+    assert (raiz / nome / f"{nome}.zip").exists()
+    assert (raiz / nome / origem.name).exists(), "o original foi para a pasta"
+    assert not origem.exists()
+    gerado = raiz / ".arquivos" / f"{silent_video.stem}.report.txt"
     assert gerado.exists()
 
     for button in (app.page_report.button_folder, app.page_report.button_copy,
@@ -149,7 +165,7 @@ def test_erro_do_pipeline_vira_mensagem_amigavel(app, invalid_file: Path, monkey
     erros: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showerror",
-        lambda title, message: erros.append(message),
+        lambda title, message, **k: erros.append(message),
     )
     app.input_path = invalid_file
     app.start()
@@ -169,12 +185,16 @@ def test_alterna_para_o_modo_escuro(app):
 
     app.set_theme("claro")
     assert app.theme is LIGHT
-    assert app.theme_button["text"] == "Modo escuro"
+    assert app.theme_segments.labels == ["Claro", "Escuro"]
+    assert app.theme_segments.index == 0
 
-    app.toggle_theme()
+    app.theme_segments.select(1)
     assert app.theme is DARK
     assert app.theme_choice == "escuro"
-    assert app.theme_button["text"] == "Modo claro", "o botão precisa oferecer a volta"
+    assert app.theme_segments.index == 1
+
+    app.toggle_theme()
+    assert app.theme is LIGHT and app.theme_segments.index == 0
 
 
 def test_o_modo_escuro_repinta_a_previa(app):
@@ -186,12 +206,14 @@ def test_o_modo_escuro_repinta_a_previa(app):
     app.set_theme("escuro")
     escuro = app.page_report.text.cget("background")
 
-    assert claro.lower() == LIGHT.preview_bg.lower()
-    assert escuro.lower() == DARK.preview_bg.lower()
-    assert app.page_report.text.cget("foreground").lower() == DARK.preview_fg.lower()
+    # As páginas de resultado leem no papel, como no protótipo da 0.20.
+    assert claro.lower() == LIGHT.paper.lower()
+    assert escuro.lower() == DARK.paper.lower()
+    assert app.page_report.text.cget("foreground").lower() == DARK.ink.lower()
     # Todas as abas, não só a que estava visível.
+    escuros = {DARK.paper.lower(), DARK.preview_bg.lower()}
     for widget in app._texts:
-        assert widget.cget("background").lower() == DARK.preview_bg.lower()
+        assert widget.cget("background").lower() in escuros
 
 
 def test_a_escolha_de_tema_fica_guardada(app, tmp_path: Path):
@@ -293,7 +315,7 @@ def test_os_limites_chegam_ao_processamento(app, silent_video: Path, monkeypatch
 
     monkeypatch.setattr(runner, "run_with_recovery", fake_run)
     monkeypatch.setattr(
-        "lauda.desktop.messagebox.showerror", lambda title, message: None
+        "lauda.desktop.messagebox.showerror", lambda title, message, **k: None
     )
 
     app._on_slider("cpu_percent", "40")
@@ -338,7 +360,7 @@ def test_o_modo_rapido_chega_ao_processamento(app, silent_video, monkeypatch):
 
     monkeypatch.setattr(runner, "run_with_recovery", fake_run)
     monkeypatch.setattr(
-        "lauda.desktop.messagebox.showerror", lambda title, message: None
+        "lauda.desktop.messagebox.showerror", lambda title, message, **k: None
     )
 
     app.var_fast.set(True)
@@ -403,14 +425,14 @@ def test_o_interruptor_liga_e_desliga_no_clique(app):
     """O interruptor é desenhado no Canvas: o clique tem de continuar valendo."""
     from lauda.widgets import ToggleSwitch
 
-    switch = next(s for s in app._switches if s._variable is app.var_vtt)
+    switch = next(s for s in app._switches if s._variable is app.var_diarize)
     assert isinstance(switch, ToggleSwitch)
 
-    assert app.var_vtt.get() is False
+    assert app.var_diarize.get() is False
     _clique(switch)
-    assert app.var_vtt.get() is True, "clicar tem de ligar"
+    assert app.var_diarize.get() is True, "clicar tem de ligar"
     _clique(switch)
-    assert app.var_vtt.get() is False, "clicar de novo tem de desligar"
+    assert app.var_diarize.get() is False, "clicar de novo tem de desligar"
 
 
 def test_o_interruptor_acompanha_a_variavel(app, monkeypatch):
@@ -517,7 +539,7 @@ def test_soltar_uma_pasta_avisa_em_vez_de_aceitar(app, tmp_path: Path, monkeypat
     avisos: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showwarning",
-        lambda title, message: avisos.append(message),
+        lambda title, message, **k: avisos.append(message),
     )
     evento = types.SimpleNamespace(data="{" + str(tmp_path) + "}")
     app._on_drop(evento)
@@ -550,7 +572,7 @@ def test_o_estado_na_lateral_segue_o_progresso(app):
 
 def test_erro_pinta_o_estado_de_vermelho(app, monkeypatch):
     monkeypatch.setattr(
-        "lauda.desktop.messagebox.showerror", lambda title, message: None
+        "lauda.desktop.messagebox.showerror", lambda title, message, **k: None
     )
     app._on_error("deu ruim")
 
@@ -821,13 +843,13 @@ def test_o_passo_a_passo_saiu_de_configuracoes(app):
 
     em_configuracoes = " ".join(textos(app.tab_settings))
     assert "Como usar" not in em_configuracoes
-    assert "Opções de processamento" in em_configuracoes
+    assert "Opções salvas do \"Novo trabalho\"" in em_configuracoes
 
 
 def test_a_ajuda_tem_a_sua_propria_pagina(app):
     app.nav.select(app.tab_help)
     assert app.nav.select() == str(app.tab_help)
-    assert "COMO USAR" in app.text_help.get("1.0", "end")
+    assert app.page_help.card is app.tab_help
 
 
 def test_configuracoes_resume_o_que_esta_guardado(app):
@@ -835,10 +857,12 @@ def test_configuracoes_resume_o_que_esta_guardado(app):
     app.var_srt.set(True)
     app._save_prefs()
 
-    resumo = app.prefs_summary.cget("text")
-    assert "identificar quem fala" in resumo
-    assert ".srt" in resumo
-    assert "Pasta de saída" in resumo
+    pilulas = app.prefs_pill_texts()
+    assert "Falantes" in pilulas
+    assert ".srt" in pilulas
+    assert all(p[0].isupper() or p.startswith(".") for p in pilulas), pilulas
+    # 0.20: como no protótipo, embaixo das pílulas só onde as opções ficam salvas.
+    assert app.prefs_summary.cget("text").startswith("Salvas em ")
 
 
 def test_restaurar_padroes_volta_ao_padrao(app):
@@ -862,8 +886,9 @@ def test_restaurar_padroes_volta_ao_padrao(app):
     assert app.model_var.get() == "Recomendado — equilibrado (small)"
     assert load_value("job", {})["diarize"] is False
     assert load_value("job", {})["srt"] is True
-    assert app.prefs_summary.cget("text").count(".srt") == 1
-    assert ".vtt" not in app.prefs_summary.cget("text")
+    assert app.prefs_pill_texts().count(".srt") == 1
+    assert ".vtt" not in app.prefs_pill_texts()
+    assert "Recomendado" in app.prefs_pill_texts()
 
 
 # --------------------------------------------------------------------------- #
@@ -921,7 +946,7 @@ def test_o_fim_do_trabalho_volta_para_o_laudo(app, silent_video: Path, tmp_path:
 
     assert app.result is not None, "o trabalho precisa terminar para este teste valer"
     assert app.nav.select() == str(app.page_report.card), "ao terminar, o laudo na frente"
-    assert "RELATÓRIO DE MÍDIA" in app.page_report.text.get("1.0", "end")
+    assert "1. Identidade do arquivo" in app.page_report.text.get("1.0", "end")
     assert app._log_lines, "e o registro do que aconteceu continua guardado"
 
 
@@ -1034,9 +1059,8 @@ def test_as_copias_aparecem_na_lista_de_arquivos(app, tmp_path: Path):
     app._after_job(resultado)
     app._on_done(resultado)
 
-    lista = app.text_files.get("1.0", "end")
-    assert "cópia" in lista
-    assert str(origem / "video.srt") in lista
+    # A cópia fica registrada (e no Registro); a página Arquivos mostra só o histórico (0.20).
+    assert str(origem / "video.srt") in app._extra_outputs
 
 
 # --------------------------------------------------------------------------- #
@@ -1052,8 +1076,7 @@ def test_a_cobertura_aparece_no_resumo(app, tmp_path: Path):
     app.var_open_folder.set(False)
     app._on_done(resultado)
 
-    assert "Cobertura" in app.text_files.get("1.0", "end")
-    assert "100.0%" in app.text_files.get("1.0", "end")
+    assert "Cobertura 100%" in [p._text for p in app.files_detail_pills]
 
 
 def test_cobertura_baixa_vira_aviso_na_tela(app, tmp_path: Path):
@@ -1093,8 +1116,9 @@ def test_o_interruptor_do_ollama_explica_o_que_faz(app):
     assert "Integrar com Ollama" in rotulos
 
     tela = " ".join(textos(app.tab_job))
-    assert "NÃO usa Ollama" in tela, "precisa dizer que a transcrição não depende dele"
-    assert "qwen3:14b" in tela, "e qual modelo ele vai querer"
+    assert "Não interfere na legenda" in tela, "a transcrição não depende dele"
+    assert "sem IA de texto" in tela, "e o que acontece desligado"
+    assert app.ollama_model_pill._text == "Modelo: qwen3:14b", "e qual modelo ele quer"
 
 
 # --------------------------------------------------------------------------- #
@@ -1307,7 +1331,7 @@ def test_a_fila_desiste_se_a_anterior_nunca_encerra(app):
 
 
 def test_a_pagina_arquivos_comeca_com_o_convite(app):
-    conteudo = app.text_files.get("1.0", "end-1c")
+    conteudo = app.page_files.message.cget("text")
 
     assert "Nenhum trabalho ainda" in conteudo
 
@@ -1322,15 +1346,14 @@ def test_o_trabalho_terminado_entra_no_historico(app, tmp_path: Path):
     entradas = history.load()
     assert len(entradas) == 1
     assert entradas[0].file_name == "entrada.wav"
-    conteudo = app.text_files.get("1.0", "end-1c")
-    assert "RESUMO DO PROCESSAMENTO" in conteudo, "o trabalho recém-feito continua no topo"
-    assert "HISTÓRICO" in conteudo
+    assert app.files_detail_name.cget("text") == "entrada.wav", "o recém-feito nos detalhes"
+    assert [r.entry.file_name for r in app.files_rows] == ["entrada.wav"]
 
 
 def test_o_erro_tambem_entra_no_historico(app, silent_video: Path, monkeypatch):
     from lauda import history
 
-    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a: None)
+    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a, **k: None)
     app._accept_file(silent_video)
 
     app._on_error("ffprobe não encontrado")
@@ -1344,7 +1367,7 @@ def test_o_erro_tambem_entra_no_historico(app, silent_video: Path, monkeypatch):
 def test_erro_no_meio_da_fila_nao_para_os_outros(
     app, silent_video: Path, tone_wav: Path, monkeypatch
 ):
-    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a: None)
+    monkeypatch.setattr("lauda.desktop.messagebox.showerror", lambda *a, **k: None)
     chamadas: list[Path] = []
     app._accept_files([silent_video, tone_wav])
     app.start = lambda: chamadas.append(app.input_path)  # type: ignore[method-assign]
@@ -1360,14 +1383,13 @@ def test_limpar_o_historico_esvazia_a_pagina(app, monkeypatch):
     from lauda import history
 
     app._on_done(make_result())
-    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a: True)
+    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a, **k: True)
 
     app.clear_history()
 
     assert history.load() == []
-    conteudo = app.text_files.get("1.0", "end-1c")
-    assert "Nenhum trabalho ainda" in conteudo
-    assert "RESUMO DO PROCESSAMENTO" not in conteudo
+    assert "Nenhum trabalho ainda" in app.page_files.message.cget("text")
+    assert app.files_detail_pills == []
 
 
 def test_limpar_o_historico_respeita_o_cancelar(app, monkeypatch):
@@ -1376,7 +1398,7 @@ def test_limpar_o_historico_respeita_o_cancelar(app, monkeypatch):
     from lauda import history
 
     app._on_done(make_result())
-    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a: False)
+    monkeypatch.setattr("lauda.desktop.messagebox.askokcancel", lambda *a, **k: False)
 
     app.clear_history()
 
@@ -1387,7 +1409,7 @@ def test_abrir_o_laudo_do_historico_avisa_quando_nao_ha(app, monkeypatch):
     avisos: list[str] = []
     monkeypatch.setattr(
         "lauda.desktop.messagebox.showinfo",
-        lambda title, message: avisos.append(message),
+        lambda title, message, **k: avisos.append(message),
     )
     app.open_history_report()
 
@@ -1492,9 +1514,10 @@ def _maquina(app, *, cuda: bool, vram=4.0, ram=16.0, nucleos=16, placas=None):
 
 
 def test_desempenho_tem_tres_abas(app):
-    assert [botao._text for botao, _ in app.perf_tabs._tabs] == [
-        "Resumo", "Limites", "Diagnóstico"
-    ]
+    assert app.perf_segments.labels == ["Resumo", "Limites", "Diagnóstico"]
+    assert [p.winfo_manager() for p in app.perf_pages] == ["pack", "", ""]
+    app.perf_segments.select(2)
+    assert [p.winfo_manager() for p in app.perf_pages] == ["", "", "pack"]
 
 
 def test_o_preset_muda_os_quatro_controles(app):
@@ -1511,7 +1534,7 @@ def test_o_preset_muda_os_quatro_controles(app):
 def test_o_preset_em_vigor_fica_aceso(app):
     app.apply_preset("equilibrado")
 
-    acesos = [k for k, b in app.preset_buttons.items() if b in app._primary_buttons]
+    acesos = [k for k, c in app.preset_buttons.items() if c.selected]
     assert acesos == ["equilibrado"]
 
 
@@ -1519,7 +1542,7 @@ def test_mexer_no_slider_apaga_os_presets(app):
     app.apply_preset("equilibrado")
     app._on_slider("cpu_percent", "35")
 
-    assert not [k for k, b in app.preset_buttons.items() if b in app._primary_buttons]
+    assert not [k for k, c in app.preset_buttons.items() if c.selected]
     assert "Ajuste manual" in app.preset_blurb.cget("text")
 
 
@@ -1619,8 +1642,9 @@ def test_o_modo_escuro_repinta_os_presets(app):
     app.set_theme("escuro")
 
     aceso = app.preset_buttons["leve"]
-    assert aceso in app._primary_buttons
-    assert aceso._fill == app.theme.primary
+    assert aceso.selected
+    assert aceso._outline == app.theme.accent
+    assert app.preset_buttons["rapido"]._outline == app.theme.line
 
 
 # --------------------------------------------- tamanho das legendas (034) --
@@ -1720,9 +1744,9 @@ def test_clicar_na_aba_troca_o_texto(app, tmp_path: Path):
 def test_a_aba_diz_o_nome_do_arquivo_e_onde_ele_esta(app, tmp_path: Path):
     caminho = _trabalho(app, tmp_path, "entrevista_do_diretor.mp4", "texto")
 
-    legenda = app.page_transcript.label.cget("text")
-    assert "entrevista_do_diretor.mp4" in legenda
-    assert str(caminho) in legenda, "o caminho completo evita ter de caçar na pasta"
+    pagina = app.page_transcript
+    assert pagina.name_label.cget("text") == "entrevista_do_diretor.mp4"
+    assert pagina.path_label.cget("text") == str(caminho), "o caminho completo evita caçar na pasta"
 
 
 def test_nenhuma_transcricao_fica_escondida(app, tmp_path: Path):
@@ -1990,7 +2014,8 @@ def test_com_abas_demais_a_barra_aparece_e_a_altura_para_no_teto(app, tmp_path: 
     from lauda.pages import MAX_ROWS as TAB_MAX_ROWS
     from lauda.pages import ROW_HEIGHT as TAB_ROW_HEIGHT
 
-    for indice in range(14):
+    # Os chips correm lado a lado: 24 nomes passam de 3 linhas em qualquer largura.
+    for indice in range(24):
         _trabalho(app, tmp_path, f"arquivo{indice}.mp4", "texto")
     app.root.update_idletasks()
 
@@ -2054,11 +2079,15 @@ def test_legenda_mostra_srt_e_vtt_do_mesmo_trabalho(app, tmp_path: Path):
     _saida(app, "aula", ".srt", "1\n00:00:01,000 --> 00:00:02,000\nolá\n")
     _saida(app, "aula", ".vtt", "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nolá\n")
 
-    app.page_subtitles.rebuild()
+    pagina = app.page_subtitles
+    pagina.rebuild()
 
-    rotulos = sorted(b._text for b in app.page_subtitles.buttons.values())
-    assert len(rotulos) == 2
-    assert any(".srt" in r for r in rotulos) and any(".vtt" in r for r in rotulos)
+    assert [b._text for b in pagina.buttons.values()] == ["aula"], "um chip por trabalho"
+    assert pagina.format_var.get() == ".srt"
+    assert pagina.current.endswith("aula.srt")
+    pagina.format_var.set(".vtt")
+    assert pagina.current.endswith("aula.vtt"), "o seletor troca o arquivo mostrado"
+    assert "00:00:01.000 --> 00:00:02.000" in pagina.text.get("1.0", "end")
 
 
 def test_legenda_sozinha_nao_carrega_o_formato_no_rotulo(app, tmp_path: Path):
@@ -2070,7 +2099,7 @@ def test_legenda_sozinha_nao_carrega_o_formato_no_rotulo(app, tmp_path: Path):
     rotulo = next(iter(app.page_subtitles.buttons.values()))._text
     assert ".srt" not in rotulo
     # O corte é pelo meio, para manter as duas pontas do nome.
-    assert rotulo.startswith("aula-de-quin") and rotulo.endswith("turma-B")
+    assert rotulo.startswith("aula-de-qui") and rotulo.endswith("turma-B")
 
 
 def test_a_legenda_mantem_os_tempos_como_no_arquivo(app, tmp_path: Path):
@@ -2079,7 +2108,11 @@ def test_a_legenda_mantem_os_tempos_como_no_arquivo(app, tmp_path: Path):
 
     app.page_subtitles.rebuild()
 
-    assert app.page_subtitles.text.get("1.0", "end-1c").strip() == conteudo.strip()
+    mostrado = app.page_subtitles.text.get("1.0", "end-1c")
+    assert "00:00:03,120 --> 00:00:05,900" in mostrado
+    assert "Falante 1 Boa noite." in mostrado, "na tela o SPEAKER_00 vira Falante 1"
+    app.page_subtitles.copy()
+    assert app.root.clipboard_get() == conteudo, "copiar leva o arquivo como está"
 
 
 def test_o_nome_do_trabalho_vem_do_historico(app, tmp_path: Path):
@@ -2094,8 +2127,10 @@ def test_o_nome_do_trabalho_vem_do_historico(app, tmp_path: Path):
     app.page_report.rebuild()
 
     assert any("13-48-07.mp4" in b._text for b in app.page_report.buttons.values())
-    legenda = app.page_report.label.cget("text")
-    assert "1:00:00" in legenda and "large-v3" in legenda
+    pilulas = [p._text for p in app.page_report.header_pills]
+    assert pilulas == ["1:00:00", "large-v3"]
+    assert app.page_report.tile_values()[0] == ("Duração", "1:00:00")
+    assert app.page_report.tile_values()[1] == ("Qualidade", "Máxima")
 
 
 def test_o_registro_tem_pagina_e_botoes_proprios(app):
@@ -2222,7 +2257,7 @@ def test_gerar_as_que_faltam_faz_o_vtt_quando_ele_esta_ligado(app):
     pasta = Path(app.folder_var.get())
     assert (pasta / "podcast.srt").exists()
     assert (pasta / "podcast.vtt").read_text(encoding="utf-8").startswith("WEBVTT")
-    assert len(app.page_subtitles.buttons) == 2
+    assert len(app.page_subtitles.buttons) == 1, "um chip; o seletor escolhe o formato"
 
 
 def test_gerar_as_que_faltam_usa_o_tamanho_escolhido(app):
@@ -2308,3 +2343,1750 @@ def test_depois_da_virada_desligar_a_legenda_continua_valendo(app, tk_root):
     finally:
         outra.shutdown()
         janela.destroy()
+
+
+# --- saída em .zip: os arquivos de trabalho ficam em `.arquivos` -------------
+
+def _saida_zipada(app, nome: str, sufixo: str, texto: str) -> Path:
+    pasta = Path(app.folder_var.get()) / ".arquivos"
+    pasta.mkdir(parents=True, exist_ok=True)
+    arquivo = pasta / f"{nome}{sufixo}"
+    arquivo.write_text(texto, encoding="utf-8")
+    return arquivo
+
+
+def test_abas_leem_os_arquivos_de_trabalho_e_os_antigos_soltos(app):
+    novo = _saida_zipada(app, "novo", ".transcript.txt", "texto novo")
+    antigo = _saida(app, "antigo", ".transcript.txt", "texto antigo")
+
+    caminhos = {entrada.path for entrada in app.page_transcript.entries()}
+
+    assert caminhos == {novo, antigo}
+
+
+def test_botao_da_pasta_mostra_o_zip_e_nao_a_pasta_oculta(app, monkeypatch):
+    revelados: list[Path] = []
+    monkeypatch.setattr(app, "_reveal_in_folder", revelados.append)
+    _saida_zipada(app, "aula", ".transcript.txt", "texto")
+    pacote = Path(app.folder_var.get()) / "aula.zip"
+    pacote.write_bytes(b"zip")
+    app.page_transcript.rebuild()
+
+    app.page_transcript.open_folder()
+
+    assert revelados == [pacote]
+
+
+def test_gerar_legenda_que_faltava_atualiza_o_zip(app):
+    import zipfile
+
+    from tests_helpers import make_result
+
+    from lauda.serialize import write_json
+    from lauda.types import SegmentInfo
+
+    pasta = Path(app.folder_var.get()) / ".arquivos"
+    pasta.mkdir(parents=True, exist_ok=True)
+    resultado = make_result("Boa noite.")
+    resultado.segments = [SegmentInfo(id=0, start=0.0, end=2.0, text="Boa noite.")]
+    write_json(pasta / "aula.data.json", resultado)
+
+    app.page_subtitles.backfill()
+
+    assert (pasta / "aula.srt").exists()
+    with zipfile.ZipFile(pasta.parent / "aula.zip") as pacote:
+        assert "aula/aula.srt" in pacote.namelist()
+
+
+# --- pasta por trabalho em Lauda-Transcrições -------------------------------
+
+def _trabalho_novo(app, stem: str, nome: str) -> tuple[Path, Path]:
+    """Um trabalho no formato novo: soltos em .arquivos, zip na pasta dele."""
+    import json
+
+    raiz = Path(app.folder_var.get()) / "Lauda-Transcrições"
+    soltos = raiz / ".arquivos"
+    soltos.mkdir(parents=True, exist_ok=True)
+    pacote = raiz / nome / f"{nome}.zip"
+    pacote.parent.mkdir()
+    pacote.write_bytes(b"zip")
+    (soltos / f"{stem}.transcript.txt").write_text("texto", encoding="utf-8")
+    (soltos / f"{stem}.data.json").write_text(
+        json.dumps({"outputs": {"zip": str(pacote)}}), encoding="utf-8"
+    )
+    return soltos, pacote
+
+
+def test_abas_leem_a_pasta_lauda_transcricoes(app):
+    soltos, _ = _trabalho_novo(app, "aula", "aula-de-tom_03-12-2026")
+    caminhos = {entrada.path for entrada in app.page_transcript.entries()}
+    assert soltos / "aula.transcript.txt" in caminhos
+
+
+def test_botao_da_pasta_mostra_o_zip_da_pasta_do_trabalho(app, monkeypatch):
+    revelados: list[Path] = []
+    monkeypatch.setattr(app, "_reveal_in_folder", revelados.append)
+    _, pacote = _trabalho_novo(app, "aula", "aula-de-tom_03-12-2026")
+    app.page_transcript.rebuild()
+
+    app.page_transcript.open_folder()
+
+    assert revelados == [pacote]
+
+
+def test_opcoes_do_app_ligam_titulo_e_mover_original(app):
+    app.var_move_original.set(True)
+    opcoes = app._options_snapshot()
+    assert opcoes["auto_title"] is True
+    assert opcoes["move_original"] is True
+    app.var_move_original.set(False)
+    assert app._options_snapshot()["move_original"] is False
+    assert "move_original" in app._prefs_vars
+
+
+def test_original_movido_nao_deixa_legenda_para_tras(app, tmp_path: Path):
+    from tests_helpers import make_result
+
+    legenda = tmp_path / "x.srt"
+    legenda.write_text("1", encoding="utf-8")
+    resultado = make_result("Oi.")
+    resultado.outputs = {"srt": str(legenda), "original": str(tmp_path / "p" / "v.mp4")}
+    app.input_path = tmp_path / "fora" / "v.mp4"
+    app.var_subs_beside.set(True)
+
+    app._after_job(resultado)
+
+    assert app._extra_outputs == []
+    assert not (tmp_path / "fora").exists()
+
+
+def test_cli_tem_as_opcoes_novas():
+    from typer.testing import CliRunner
+
+    from lauda.cli import app as cli_app
+
+    ajuda = CliRunner().invoke(cli_app, ["run", "--help"], env={"COLUMNS": "200"}).output
+    assert "--mover-original" in ajuda
+    assert "--titulo-auto" in ajuda
+
+
+# --- guia de UX/UI ------------------------------------------------------------
+
+def test_fonte_escolhe_a_primeira_familia_instalada():
+    from lauda.desktop import _resolve_family
+
+    assert _resolve_family({"Cantarell", "Noto Sans"}, ("Segoe UI", "Noto Sans"), "x") == "Noto Sans"
+    assert _resolve_family(set(), ("Segoe UI",), "sans-serif") == "sans-serif"
+
+
+def test_fonte_do_app_e_uma_familia_que_existe(app):
+    from tkinter import font as tkfont
+
+    familias = set(tkfont.families(app.root))
+    if familias <= {"fixed"}:
+        pytest.skip("este Tk não tem Xft: só enxerga a fonte bitmap 'fixed'")
+    assert app.font_body.cget("family") in familias
+    assert app.font_mono.cget("family") in familias
+
+
+def test_aviso_do_ollama_quebra_pela_largura_do_painel(app):
+    assert "\n" not in str(app.ollama_hint.cget("text"))
+    assert int(str(app.ollama_hint.cget("wraplength"))) > 0
+
+
+def test_faixa_de_abas_acompanha_a_troca_de_tema(app):
+    app.set_theme("escuro")
+    for pagina in app.file_pages:
+        assert str(pagina.canvas.cget("background")).lower() == app.theme.paper.lower()
+    app.set_theme("claro")
+    for pagina in app.file_pages:
+        assert str(pagina.canvas.cget("background")).lower() == app.theme.paper.lower()
+
+
+def test_aba_mostra_o_assunto_da_pasta(app):
+    _trabalho_novo(app, "aula", "aula-de-tom_03-12-2026")
+    rotulos = [entrada.label for entrada in app.page_transcript.entries()]
+    assert rotulos == ["aula de tom"]
+
+
+def test_item_parado_do_menu_nao_desenha_cantos(app):
+    app.root.update()
+    parados = [item for item, _f in app.nav._items if not item._selected]
+    assert parados
+    for item in parados:
+        # Janela escondida: o item mede 1 px e nem desenharia. Simula o real.
+        item.winfo_width = lambda: 132  # type: ignore[method-assign]
+        item.winfo_height = lambda: 74  # type: ignore[method-assign]
+        item.redraw()
+        assert item.find_withtag("surface") == ()
+    selecionado = next(item for item, _f in app.nav._items if item._selected)
+    selecionado.winfo_width = lambda: 132  # type: ignore[method-assign]
+    selecionado.winfo_height = lambda: 74  # type: ignore[method-assign]
+    selecionado.redraw()
+    assert selecionado.find_withtag("surface") != (), "o item ativo continua com fundo"
+
+
+def test_botao_desligado_tem_contorno(tk_root):
+    from lauda.widgets import RoundedButton
+
+    janela = tkinter.Toplevel(tk_root)
+    try:
+        botao = RoundedButton(janela, text="Pausar", state="disabled")
+        botao.redraw()
+        assert botao._outline is not None
+        botao.configure(state="normal")
+        botao.redraw()
+        assert botao._outline is None
+    finally:
+        janela.destroy()
+
+
+def test_botoes_de_acao_sao_pilulas(app):
+    # Processar e Pausar com pontas totalmente redondas (btn-*-pill.svg);
+    # os demais botões mantêm os cantos de raio 11.
+    for botao in (app.go_button, app.pause_button):
+        assert botao._radius * 2 >= botao.winfo_reqheight()
+    assert app.button_clear._radius < app.button_clear.winfo_reqheight() / 2
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_botoes_de_acao_pintam_os_cantos_na_cor_da_barra(app, tema):
+    # A barra de baixo tem a cor da janela (canvas), não a dos painéis: com o
+    # fundo errado aparecia um retângulo atrás da pílula.
+    app.set_theme(tema)
+    for botao in (app.go_button, app.pause_button):
+        assert botao._parent_bg == app.theme.canvas
+
+
+def test_botoes_de_acao_alinhados_com_os_circulos_das_etapas(app):
+    app.root.update()
+    for botao in (app.go_button, app.pause_button):
+        centro_botao = botao.winfo_y() + botao.winfo_height() / 2
+        centro_circulos = app.stepper.winfo_y() + app.stepper.track_y
+        assert abs(centro_botao - centro_circulos) <= 1
+
+
+# --------------------------------------------- Recursos: chips + linhas (op. 4)
+def test_formatos_de_legenda_sao_chips(app):
+    from lauda.widgets import FormatChip
+
+    assert [(c._text, c._variable) for c in app._chips] == [
+        ("Legenda .srt", app.var_srt), ("Legenda .vtt", app.var_vtt),
+    ]
+    assert all(isinstance(c, FormatChip) for c in app._chips)
+    assert all(s._variable not in (app.var_srt, app.var_vtt) for s in app._switches)
+
+    vtt = app._chips[1]
+    _clique(vtt)
+    assert app.var_vtt.get() is True
+    _clique(vtt)
+    assert app.var_vtt.get() is False
+
+
+def test_linhas_de_processamento_na_ordem(app):
+    no_trabalho = [s for s in app._switches if str(s).startswith(str(app.tab_job))]
+    assert [s._text for s in no_trabalho] == [
+        "Diarização de falantes",
+        "Marcar o tempo das palavras",
+        "Extrair miniaturas (só vídeo)",
+        "Mover o original para a pasta do trabalho",
+        "Integrar com Ollama",
+    ]
+
+
+def test_titulos_dos_subgrupos(app):
+    def textos(widget):
+        for filho in widget.winfo_children():
+            opcoes = filho.keys()  # opções do widget Tk (lista), não um dict
+            if "text" in opcoes:
+                yield str(filho.cget("text"))
+            yield from textos(filho)
+
+    tela = list(textos(app.tab_job))
+    assert "Formatos de legenda" in tela and "Processamento e arquivo" in tela
+    assert tela.index("Formatos de legenda") < tela.index("Processamento e arquivo")
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_chip_seguem_o_tema(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t = app.theme
+    srt = next(c for c in app._chips if c._variable is app.var_srt)
+    app.var_srt.set(False)
+    assert (srt._fill, srt._outline, srt._fg) == (t.surface, t.line, t.ink_soft)
+    app.var_srt.set(True)
+    quanto = 0.14 if t.dark else 0.12
+    assert (srt._fill, srt._outline, srt._fg) == (mix(t.paper, t.accent, quanto), t.accent, t.accent)
+    assert srt._parent_bg == t.paper
+    srt._enter(None)
+    assert srt._outline == mix(t.line, t.accent, 0.5)
+    srt._leave(None)
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_da_linha_seguem_o_tema(app, tema):
+    app.set_theme(tema)
+    t = app.theme
+    linha = next(s for s in app._switches if s._variable is app.var_diarize)
+    app.var_diarize.set(False)
+    assert linha._row_colors() == (t.paper, None)
+    app.var_diarize.set(True)
+    assert linha._row_colors() == (t.surface, t.line)
+    linha._enter(None)
+    assert linha._row_colors()[0] == linha._row_hover != t.paper
+    linha._leave(None)
+
+
+def test_linha_e_desenhada_lisa_com_chave_compacta(app, monkeypatch):
+    linha = next(s for s in app._switches if s._variable is app.var_diarize)
+    _com_tamanho(linha, 320, 36, monkeypatch)
+    linha.redraw()
+    tipos = {linha.type(i) for i in linha.find_all()}
+    assert tipos == {"image", "text"}, "fundo e chave vêm do Pillow, sem ovais serrilhadas"
+    assert linha.TRACK == (36, 20) and linha.THUMB == 14
+
+
+@pytest.mark.parametrize("qual", ["chip", "linha"])
+def test_teclado_foca_e_alterna(app, qual):
+    widget = (app._chips[0] if qual == "chip" else app._switches[0])
+    variavel = widget._variable
+    assert str(widget.cget("takefocus")) == "1"
+    antes = variavel.get()
+    for tecla in ("<Key-space>", "<Key-Return>"):
+        assert tecla in widget.bind()
+    widget._toggle(None)
+    assert variavel.get() is (not antes)
+
+
+# ------------------------------ tamanho das legendas (segmentado) + Ollama
+DICAS_TAMANHO = [
+    "Curta (1-2 s) - ideal com tempo das palavras ligado.",
+    "Equilibrada (5-8 s) - padrão para .srt e .vtt.",
+    "Longa (até 1 min) - menos quebras de linha na tela.",
+]
+
+
+def test_tamanho_das_legendas_e_um_segmentado(app):
+    from lauda.cues import DENSITY_LABELS
+    from lauda.widgets import SegmentedPill
+
+    seg = app.density_segments
+    assert isinstance(seg, SegmentedPill)
+    assert seg.labels == ["Curta", "Equilibrada", "Longa"]
+    assert seg.index == 1 and app.density_var.get() == DENSITY_LABELS[1][0]
+    assert app.density_hint.cget("text") == DICAS_TAMANHO[1]
+
+
+def test_clicar_no_segmento_troca_tamanho_e_dica(app):
+    from lauda.cues import DENSITY_LABELS
+
+    for i in (0, 2, 1):
+        app.density_segments.select(i)
+        assert app.density_var.get() == DENSITY_LABELS[i][0]
+        assert app.density_hint.cget("text") == DICAS_TAMANHO[i]
+
+
+def test_preferencia_salva_move_o_segmento(app):
+    from lauda.cues import DENSITY_LABELS
+
+    app.density_var.set(DENSITY_LABELS[2][0])
+    assert app.density_segments.index == 2
+    assert app.density_hint.cget("text") == DICAS_TAMANHO[2]
+
+
+def test_dicas_sem_caracteres_que_a_fonte_bitmap_nao_tem():
+    for dica in [*DICAS_TAMANHO, "Desligado - gera transcrição e legenda sem IA de texto."]:
+        assert "—" not in dica and "–" not in dica and "…" not in dica
+
+
+def test_teclado_move_o_segmento(app):
+    seg = app.density_segments
+    assert str(seg.cget("takefocus")) == "1"
+    assert "<Key-Left>" in seg.bind() and "<Key-Right>" in seg.bind()
+    seg._step(-1)
+    assert seg.index == 0
+    seg._step(-1)
+    assert seg.index == 0, "não dá a volta"
+    seg._step(1)
+    assert seg.index == 1
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_segmentado(app, tema):
+    app.set_theme(tema)
+    t, seg = app.theme, app.density_segments
+    assert seg._colors["track"] == t.surface and seg._colors["border"] == t.line
+    assert seg._colors["active"] == t.accent
+    assert seg._colors["active_fg"] == (t.canvas if t.dark else t.primary_text)
+    assert seg._colors["fg"] == t.ink_soft and seg._parent_bg == t.paper
+
+
+def test_segmentado_desliga_sem_formato_de_legenda(app):
+    seg = app.density_segments
+    app.var_srt.set(False)
+    app.var_vtt.set(False)
+    assert seg.enabled is False
+    seg._click_index(0)
+    assert seg.index == 1, "desligado não troca"
+    app.var_vtt.set(True)
+    assert seg.enabled is True
+
+
+def test_cartao_do_ollama_recolhe_e_expande(app):
+    from lauda.widgets import ToggleSwitch
+
+    cab = app.ollama_header
+    assert isinstance(cab, ToggleSwitch) and cab._text == "Integrar com Ollama"
+    app.var_summarize.set(False)
+    assert app.ollama_off_hint.winfo_manager() and not app.ollama_body.winfo_manager()
+    assert app.ollama_off_hint.cget("text") == (
+        "Desligado - gera transcrição e legenda sem IA de texto."
+    )
+    _clique(cab)
+    assert app.var_summarize.get() is True
+    assert app.ollama_body.winfo_manager() and not app.ollama_off_hint.winfo_manager()
+    assert app.ollama_hint.cget("text") == (
+        "Acrescenta resumo, tópicos e itens de ação ao laudo. Não interfere na legenda."
+    )
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_cartao_do_ollama(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t, card = app.theme, app.ollama_card
+    app.var_summarize.set(False)
+    assert (card._fill, card._outline, card._parent_bg) == (t.surface, t.line, t.paper)
+    app.var_summarize.set(True)
+    assert card._outline == mix(t.line, t.accent, 0.45)
+    assert app.ollama_header._background == t.surface
+    pill = app.ollama_model_pill
+    assert (pill._fill, pill._outline, pill._parent_bg) == (t.nav_active, t.line, t.surface)
+
+
+# ----------------------------------------- zona de soltar (opção 3, pílulas)
+FORMATOS_ZONA = ["MP4", "MKV", "MOV", "AVI", "MP3", "WAV", "M4A", "+ outros"]
+
+
+def test_zona_de_soltar_textos_e_formatos(app):
+    from lauda import desktop
+
+    assert app.drop._formats == FORMATOS_ZONA
+    if desktop._HAS_DND:
+        assert app.drop._title == "Solte seu arquivo de mídia aqui"
+        assert app.drop._subtitle == "ou clique para procurar no computador"
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_zona_de_soltar_cores_parada_e_com_mouse(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t, zona = app.theme, app.drop
+    zona._leave(None)
+    assert zona._state_colors() == {
+        "zone": t.surface, "dash": mix(t.line, t.accent, 0.35), "badge": t.paper,
+        "badge_border": t.line, "icon": t.accent, "pill": t.paper,
+        "pill_border": t.line, "pill_fg": t.ink_soft,
+    }
+    assert zona._parent_bg == t.paper
+    zona._enter(None)
+    assert zona._state_colors() == {
+        "zone": mix(t.paper, t.accent, 0.14 if t.dark else 0.11), "dash": t.accent,
+        "badge": t.paper, "badge_border": t.accent, "icon": t.accent, "pill": t.paper,
+        "pill_border": mix(t.line, t.accent, 0.45), "pill_fg": t.ink,
+    }
+    zona._leave(None)
+
+
+def test_arrastar_por_cima_realca_e_levanta_o_selo(app):
+    zona = app.drop
+    zona.set_active(True)
+    assert zona._state_colors()["dash"] == app.theme.accent
+    assert zona._badge_lift == 2
+    zona.set_active(False)
+    assert zona._badge_lift == 0
+    assert zona._state_colors()["dash"] != app.theme.accent
+
+
+def test_zona_de_soltar_desenhada_lisa(app, monkeypatch):
+    _com_tamanho(app.drop, 520, 420, monkeypatch)
+    app.drop.redraw()
+    tipos = {app.drop.type(i) for i in app.drop.find_all()}
+    assert tipos == {"image", "text"}, "tracejado, selo e pílulas vêm do Pillow"
+    textos = {app.drop.itemcget(i, "text") for i in app.drop.find_all()
+              if app.drop.type(i) == "text"}
+    assert set(FORMATOS_ZONA) <= textos
+
+
+def test_pilulas_de_formato_quebram_linha_quando_estreita(app):
+    zona = app.drop
+    assert len(zona._pill_rows(900)) == 1
+    estreita = zona._pill_rows(180)
+    assert len(estreita) > 1
+    assert [p for linha in estreita for p in linha] == FORMATOS_ZONA
+
+
+def test_clicar_em_qualquer_ponto_da_zona_abre_o_seletor(app):
+    chamadas = []
+    app.drop._command = lambda: chamadas.append(1)
+    assert "<Button-1>" in app.drop.bind()
+    app.drop.event_generate("<Button-1>", x=5, y=5)
+    app.drop._on_click(None)
+    assert chamadas
+
+
+# ---------------------- painel com rolagem, seletores próprios e pasta unificada
+def _todos(widget):
+    for filho in widget.winfo_children():
+        yield filho
+        yield from _todos(filho)
+
+
+def test_painel_de_opcoes_rola_ate_a_pasta_de_saida(app, monkeypatch):
+    # Janela escondida (withdraw): o Tk não dá altura real ao painel, então a
+    # rolagem de verdade é conferida por foto; aqui, a ligação e a lógica.
+    from lauda.widgets import RoundedScrollbar
+
+    app.root.update_idletasks()
+    tela = app.options_canvas
+    assert app.options_body.winfo_parent() == str(tela), "conteúdo mora num Canvas rolável"
+    assert isinstance(app.options_scrollbar, RoundedScrollbar)
+    assert app.options_scrollbar in app._scrollbars
+    assert str(tela.cget("yscrollcommand"))
+    fundo_da_pasta = app.folder_field.winfo_y() + app.folder_field.winfo_reqheight()
+    assert float(tela.bbox("all")[3]) >= fundo_da_pasta > 600, "não cabe em 800 px de janela"
+
+    pedidos = []
+    monkeypatch.setattr(tela, "yview_scroll", lambda n, what: pedidos.append((n, what)))
+    monkeypatch.setattr(app.root, "after", lambda _ms, _fn: None)  # passos chamados à mão
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 1.0))
+    app._scroll_options(3)
+    assert pedidos == [] and app._options_scroll_pending == 0, "se tudo cabe, não rola"
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
+    app._scroll_options(3)
+    while app._options_scroll_pending:
+        app._animate_options_scroll()
+    assert all(what == "units" for _n, what in pedidos)
+    assert int(float(tela.cget("yscrollincrement"))) == 1, "unidade = 1 px, não 1/10 da tela"
+    passos = [n for n, _w in pedidos]
+    assert sum(passos) == 3 * app.OPTIONS_SCROLL_STEP, "um clique da roda desce um pouco"
+    assert app.OPTIONS_SCROLL_STEP * 3 <= 72
+    assert len(passos) > 3 and max(passos) < sum(passos), "desce em vários quadros (suave)"
+
+
+def test_roda_do_painel_nao_acumula_ligacoes(app):
+    linhas = [ln for ln in app.root.bind_all("<Button-5>").splitlines() if ln.strip()]
+    assert len(linhas) == 1, "uma ligação só, feita na abertura, sem depender de <Enter>"
+
+
+def _roda(widget, num=5):
+    return type("E", (), {"num": num, "delta": 0, "widget": widget})()
+
+
+def test_roda_rola_o_painel_mesmo_em_cima_de_botoes(app, monkeypatch):
+    tela = app.options_canvas
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
+    monkeypatch.setattr(app.root, "after", lambda _ms, _fn: None)
+    monkeypatch.setattr(tela, "yview_scroll", lambda n, what: None)
+    alvos = [app.folder_field.button, app.folder_field.entry, app.language_select,
+             app.model_select, app.density_segments, app.ollama_header, app.options_body, tela]
+    alvos += list(_todos(app.options_body))[:40]
+    for alvo in alvos:
+        app._options_scroll_pending = 0
+        app._on_wheel(_roda(alvo))
+        assert app._options_scroll_pending > 0, f"a roda parou sobre {alvo}"
+
+
+def test_roda_fora_do_painel_ou_no_menu_aberto_nao_rola_o_painel(app, monkeypatch):
+    tela = app.options_canvas
+    monkeypatch.setattr(tela, "yview", lambda *a: (0.0, 0.6))
+    monkeypatch.setattr(app.root, "after", lambda _ms, _fn: None)
+    app._options_scroll_pending = 0
+    app._on_wheel(_roda(app.go_button))
+    app._on_wheel(_roda(app.root))
+    assert app._options_scroll_pending == 0
+    app.language_select.open()
+    app._on_wheel(_roda(app.language_select._menu_canvas))
+    assert app._options_scroll_pending == 0, "rolar o painel com o menu aberto o deixaria solto"
+    app.language_select.close()
+
+
+def test_painel_rola_com_a_roda_em_qualquer_controle(app):
+    assert app._wheel_delta(type("E", (), {"num": 5, "delta": 0})()) > 0
+    assert app._wheel_delta(type("E", (), {"num": 4, "delta": 0})()) < 0
+    assert app._wheel_delta(type("E", (), {"num": 0, "delta": -120})()) > 0
+
+
+def test_idioma_e_qualidade_sao_seletores_proprios(app):
+    from tkinter import ttk
+
+    from lauda.widgets import CustomSelect
+
+    assert isinstance(app.language_select, CustomSelect)
+    assert isinstance(app.model_select, CustomSelect)
+    assert not [w for w in _todos(app.options_body) if isinstance(w, ttk.Combobox)]
+    assert not [w for w in _todos(app.options_body) if isinstance(w, ttk.Entry)]
+
+
+def test_menu_do_idioma_abre_escolhe_e_fecha(app):
+    from lauda.desktop import LANGUAGES
+
+    sel = app.language_select
+    sel.open()
+    assert sel.is_open and len(sel._menu_items) == len(LANGUAGES)
+    sel._choose(1)
+    assert not sel.is_open
+    assert app.language_var.get() == "Português"
+    sel.open()
+    sel._on_key_escape(None)
+    assert not sel.is_open
+
+
+def test_menu_anda_com_as_setas_e_confirma_com_enter(app):
+    sel = app.language_select
+    app.language_var.set("Detectar automaticamente")
+    sel.open()
+    sel._move(1)
+    sel._move(1)
+    sel._confirm()
+    assert app.language_var.get() == "Inglês"
+    assert not sel.is_open
+
+
+def test_qualidade_separa_nome_e_selo_tecnico(app):
+    app.model_var.set("Máxima qualidade — lento (large-v3)")
+    sel = app.model_select
+    assert sel.display() == ("Máxima qualidade", "large-v3 · lento")
+    for _rotulo, nome, selo in sel._items:
+        assert "  " not in nome and "—" not in nome and "–" not in nome
+        assert selo and "—" not in selo
+    sel.open()
+    assert all(item["badge"] for item in sel._menu_items)
+    sel.close()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_cores_do_seletor(app, tema):
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    t, sel = app.theme, app.language_select
+    assert sel._field_colors() == (t.surface, t.line, t.ink_soft)
+    sel._enter(None)
+    assert sel._field_colors() == (t.surface, mix(t.line, t.accent, 0.45), t.ink_soft)
+    sel._leave(None)
+    sel.open()
+    assert sel._field_colors() == (t.surface, t.accent, t.accent)
+    selecionado = next(i for i in sel._menu_items if i["selected"])
+    cores = sel._item_colors(selecionado, hover=False)
+    assert cores["fill"] == mix(t.paper, t.accent, 0.14 if t.dark else 0.11)
+    assert cores["fg"] == t.accent
+    outro = next(i for i in sel._menu_items if not i["selected"])
+    assert sel._item_colors(outro, hover=True)["fill"] == t.nav_active
+    assert sel._item_colors(outro, hover=False) == {"fill": t.paper, "fg": t.ink}
+    sel.close()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_pasta_de_saida_e_uma_barra_unica(app, tema):
+    from lauda.widgets import UnifiedPathField
+
+    app.set_theme(tema)
+    t, campo = app.theme, app.folder_field
+    assert isinstance(campo, UnifiedPathField)
+    e = campo.entry
+    assert (int(e.cget("bd")), int(e.cget("highlightthickness")), e.cget("relief")) == (0, 0, "flat")
+    assert (e.cget("bg"), e.cget("fg"), e.cget("insertbackground")) == (t.surface, t.ink, t.accent)
+    assert e.cget("textvariable") == str(app.folder_var)
+    assert (campo._fill, campo._outline) == (t.surface, t.line)
+    campo._set_focus(True)
+    assert campo._outline == t.accent
+    campo._set_focus(False)
+    botao = campo.button
+    assert botao._text == "Alterar" and botao._radius == 9 and botao._border == t.line
+    assert botao._parent_bg == t.surface
+
+
+# ------------------------------------------------- avisos no visual da 0.20 --
+def test_avisos_usam_a_janela_propria_do_lauda():
+    from lauda import desktop, dialogs, pages
+
+    assert desktop.messagebox is dialogs
+    assert pages.messagebox is dialogs
+
+
+def _dialogo(app, **kw):
+    from lauda import dialogs
+
+    padrao = {"kind": "question", "message": "O processamento ainda está rodando.",
+              "heading": "Fechar o Lauda agora?"}
+    padrao.update(kw)
+    return dialogs.create(app, **padrao)
+
+
+def test_dialogo_nasce_escondido_e_confirma(app):
+    d = _dialogo(app, ok="Fechar mesmo assim", cancel="Continuar processando")
+    try:
+        assert d.state() == "withdrawn", "teste nunca mostra janela; run() é quem mostra"
+        assert d.heading_label.cget("text") == "Fechar o Lauda agora?"
+        assert d.ok_button.cget("text") == "Fechar mesmo assim"
+        assert d.cancel_button.cget("text") == "Continuar processando"
+        assert d.ok_button._radius >= 999 and d.cancel_button._radius >= 999, "botões em pílula"
+        d._press(True)
+        assert d.result is True
+        assert not d.winfo_exists()
+    finally:
+        if d.winfo_exists():
+            d.destroy()
+
+
+def test_dialogo_esc_cancela_e_enter_confirma(app):
+    d = _dialogo(app, ok="Sim", cancel="Não")
+    d._on_escape(None)
+    assert d.result is False
+    d = _dialogo(app, ok="Sim", cancel="Não")
+    d._on_return(None)
+    assert d.result is True
+
+
+def test_aviso_sem_pergunta_tem_um_botao_so(app):
+    d = _dialogo(app, kind="warning", heading="Falta escolher o arquivo",
+                 message="Solte um áudio ou vídeo.")
+    try:
+        assert d.cancel_button is None
+        assert d.ok_button.cget("text") == "Entendi"
+    finally:
+        d.destroy()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+@pytest.mark.parametrize(("tipo", "icone", "cor"), [
+    ("question", "help", "accent"), ("info", "info", "accent"),
+    ("warning", "alert", "accent_warm"), ("error", "close", "danger"),
+])
+def test_selo_do_dialogo_tem_a_cor_do_tipo(app, tema, tipo, icone, cor):
+    app.set_theme(tema)
+    d = _dialogo(app, kind=tipo)
+    try:
+        assert d.badge_icon == icone
+        assert d.badge_color == getattr(app.theme, cor)
+        assert d.card._fill == app.theme.paper
+        assert d.heading_label.cget("foreground") == app.theme.ink
+        assert d.message_label.cget("foreground") == app.theme.ink_soft
+    finally:
+        d.destroy()
+
+
+def test_acao_perigosa_tem_botao_vermelho(app):
+    d = _dialogo(app, ok="Apagar o histórico", cancel="Cancelar", danger=True)
+    try:
+        assert d.ok_button._fill_rest == app.theme.danger
+    finally:
+        d.destroy()
+    d = _dialogo(app, ok="Fechar", cancel="Cancelar")
+    try:
+        assert d.ok_button._fill_rest == app.theme.primary
+    finally:
+        d.destroy()
+
+
+def test_dialogo_mostra_o_caminho_em_mono(app):
+    caminho = "/home/voce/Documentos/Lauda-Transcrições/reuniao"
+    d = _dialogo(app, kind="error", heading="Não consegui abrir a pasta",
+                 message="A pasta pode ter sido movida.", detail=caminho)
+    try:
+        assert d.detail_label.cget("text") == caminho
+        assert str(d.detail_label.cget("font")) == str(app.font_mono_small)
+    finally:
+        d.destroy()
+
+
+def test_sem_app_ligado_cai_no_aviso_do_sistema(monkeypatch):
+    from lauda import dialogs
+
+    chamadas = []
+    monkeypatch.setattr(dialogs, "_app", None)
+    monkeypatch.setattr(dialogs._native, "showerror", lambda t, m, **k: chamadas.append(m))
+    dialogs.showerror("Lauda Local", "falhou", heading="Algo deu errado")
+    assert chamadas == ["falhou"]
+
+
+def test_titulos_dos_avisos_comecam_com_maiuscula(app, monkeypatch):
+    from lauda import dialogs
+
+    pedidos = []
+    monkeypatch.setattr(dialogs, "_ask", lambda *a, **k: (pedidos.append(k), True)[1])
+    app.clear_history()
+    assert pedidos[-1]["heading"] == "Apagar o histórico?"
+    assert pedidos[-1]["danger"] is True
+    assert pedidos[-1]["ok"] == "Apagar o histórico"
+    app.input_path = None
+    app.start()
+    assert pedidos[-1]["heading"] == "Falta escolher o arquivo"
+    for pedido in pedidos:
+        assert pedido["heading"][0].isupper()
+
+
+def test_cartao_do_aviso_cabe_o_texto_inteiro(app):
+    d = _dialogo(app, kind="error", heading="Não consegui abrir a pasta",
+                 message="A pasta pode ter sido movida ou apagada. " * 3,
+                 detail="/home/voce/Documentos/Lauda-Transcrições/reuniao-equipe_2026-12-03")
+    try:
+        d.update_idletasks()
+        corpo = d.card.body
+        pad = d.card._padding
+        assert int(d.card.cget("width")) >= corpo.winfo_reqwidth() + 2 * pad
+        assert int(d.card.cget("height")) == corpo.winfo_reqheight() + 2 * pad, "sem sobra embaixo"
+    finally:
+        d.destroy()
+
+
+def test_erro_do_aviso_oferece_copiar_detalhes_e_fechar(app):
+    caminho = "/home/voce/Documentos/Lauda-Transcrições/reuniao"
+    d = _dialogo(app, kind="error", heading="Não consegui abrir a pasta",
+                 message="A pasta pode ter sido movida ou apagada.", detail=caminho)
+    try:
+        assert d.ok_button.cget("text") == "Fechar", "erro fecha com 'Fechar', como no protótipo"
+        assert d.copy_button is not None and d.copy_button.cget("text") == "Copiar detalhes"
+        assert d.copy_button._radius >= 999
+        d.copy_button._command()
+        copiado = app.root.clipboard_get()
+        assert "Não consegui abrir a pasta" in copiado and caminho in copiado
+        assert d.winfo_exists(), "copiar não fecha o aviso"
+        assert d.result is None
+    finally:
+        d.destroy()
+    d = _dialogo(app, kind="warning", heading="Falta escolher o arquivo", message="x")
+    try:
+        assert d.copy_button is None, "só erro tem o que copiar"
+    finally:
+        d.destroy()
+
+
+def test_cartao_do_aviso_tem_a_largura_do_prototipo(app):
+    from lauda import dialogs
+
+    d = _dialogo(app, message="O processamento ainda está rodando. " * 4)
+    try:
+        d.update_idletasks()
+        assert int(d.card.cget("width")) <= 440, "cartão de no máximo 440 px, como o protótipo"
+        assert d.message_label.cget("wraplength") == dialogs.WIDTH
+    finally:
+        d.destroy()
+    d = _dialogo(app, kind="warning", message="Curto.")
+    try:
+        d.update_idletasks()
+        assert int(d.card.cget("width")) == 440, "aviso curto tem a mesma largura (max-width)"
+    finally:
+        d.destroy()
+
+
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_aviso_flutua_sobre_o_app_escurecido(app, tema):
+    from lauda import dialogs
+    from lauda.widgets import mix
+
+    app.set_theme(tema)
+    d = _dialogo(app)
+    try:
+        palco = mix(app.theme.canvas, "#000000", 0.45 if app.theme.dark else 0.2)
+        assert d.stage.cget("background") == palco, "em volta do cartão: o app escurecido"
+        assert d.card._parent_bg == palco
+        assert d.stage.find_withtag("shadow"), "cartão com sombra"
+        assert dialogs.stage_color(app.theme) == palco
+    finally:
+        d.destroy()
+
+
+def test_aviso_escurece_o_app_e_desfaz_ao_fechar(app, monkeypatch):
+    from PIL import Image
+
+    from lauda import dialogs
+
+    monkeypatch.setattr(dialogs, "_grab_window", lambda w: Image.new("RGB", (60, 40), "#FFFFFF"))
+    d = _dialogo(app, ok="Sim", cancel="Não")
+    assert d._dim_app() is True
+    veu = d._veil
+    assert veu is not None and veu.winfo_exists()
+    d._press(False)
+    assert not veu.winfo_exists(), "ao fechar, o app volta ao normal"
+
+
+def test_sem_captura_da_tela_o_aviso_abre_sem_escurecer(app, monkeypatch):
+    from lauda import dialogs
+
+    monkeypatch.setattr(dialogs, "_grab_window", lambda w: None)
+    d = _dialogo(app)
+    try:
+        assert d._dim_app() is False
+        assert d._veil is None
+    finally:
+        d._press(True)
+
+# ----------------------------------- Relatório / Transcrição / Legendas 0.20 --
+@pytest.mark.parametrize("tema", ["claro", "escuro"])
+def test_trabalhos_viram_chips_com_borda(app, tmp_path: Path, tema):
+    from lauda.widgets import mix
+
+    _trabalho(app, tmp_path, "primeiro.mp4", "um")
+    _trabalho(app, tmp_path, "segundo.mp4", "dois")
+    app.set_theme(tema)
+    t = app.theme
+    pagina = app.page_transcript
+    pagina.rebuild()
+    ligado = next(b for b in pagina.buttons.values() if b._selected)
+    desligado = next(b for b in pagina.buttons.values() if not b._selected)
+    assert (desligado._fill, desligado._outline) == (t.surface, t.line)
+    assert ligado._fill == mix(t.paper, t.accent, 0.14 if t.dark else 0.12)
+    assert ligado._outline == t.accent
+
+
+def test_busca_filtra_os_trabalhos(app, tmp_path: Path):
+    for nome in ("reuniao.mp4", "entrevista.mp4", "aula.mp4"):
+        _trabalho(app, tmp_path, nome, nome)
+    pagina = app.page_transcript
+    pagina.search_var.set("ENTRE")
+    assert [b._text for b in pagina.buttons.values()] == ["entrevista.mp4"]
+    assert pagina.current.endswith("entrevista.transcript.txt"), "mostra o que sobrou"
+    pagina.search_var.set("")
+    assert len(pagina.buttons) == 3
+
+
+def test_cabecalho_do_arquivo_tem_nome_pasta_e_pilulas(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "reuniao.mp4", "texto")
+    pagina = app.page_transcript
+    assert str(pagina.name_label.cget("font")) == str(app.font_file)
+    assert str(pagina.path_label.cget("font")) == str(app.font_mono_small)
+    textos = [p._text for p in pagina.header_pills]
+    trabalho = pagina.entries()[0].job
+    assert textos == [textos[0], trabalho.model], "duração e o nome técnico do modelo"
+    assert textos[0][0].isdigit()
+
+
+def test_rodape_com_botoes_em_pilula_e_icone(app):
+    for pagina, terceiro in ((app.page_transcript, "Abrir o laudo"),
+                             (app.page_report, "Abrir este laudo")):
+        assert pagina.button_folder.cget("text") == "Abrir a pasta"
+        assert pagina.button_copy.cget("text") == "Copiar o texto"
+        assert pagina.button_third.cget("text") == terceiro
+        assert [b._icon for b in (pagina.button_folder, pagina.button_copy, pagina.button_third)] \
+            == ["folder", "copy", "doc"]
+        assert pagina.button_folder._radius >= 999
+        assert pagina.button_refresh._icon == "refresh" and pagina.button_refresh._radius >= 999
+
+
+def test_transcricao_em_fonte_de_leitura(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "reuniao.mp4", "linha um\nlinha dois\n\noutro paragrafo\n")
+    texto = app.page_transcript.text
+    assert str(texto.cget("font")) == str(app.font_read)
+    assert texto.cget("wrap") == "word"
+    mostrado = texto.get("1.0", "end-1c")
+    assert "linha um linha dois" in mostrado, "as quebras do arquivo não picotam o parágrafo"
+    app.page_transcript.copy()
+    assert app.root.clipboard_get() == "linha um\nlinha dois\n\noutro paragrafo\n", \
+        "copiar leva o arquivo como está"
+
+
+def test_legenda_destaca_numero_e_tempo(app):
+    pagina = app.page_subtitles
+    srt = "1\n00:00:01,000 --> 00:00:02,500\nOlá a todos.\n\n2\n00:00:03,000 --> 00:00:04,000\nTudo bem?\n"
+    pagina._render(srt, ".srt")
+    texto = pagina.text
+    assert _faixas(texto, "tempo_pilula")[0].strip() == "00:00:01,000 --> 00:00:02,500"
+    assert [n.strip() for n in _faixas(texto, "numero_pilula")] == ["1", "2"]
+    assert str(texto.tag_cget("tempo_pilula", "font")) == str(app.font_mono_small)
+    assert "Olá a todos." in texto.get("1.0", "end")
+    assert len(texto.window_names()) == 4, "duas pílulas (com borda) por fala"
+
+
+def test_relatorio_mostra_quatro_numeros(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "reuniao.mp4", "texto")
+    pagina = app.page_report
+    pagina.refresh()
+    rotulos = [r for r, _v in pagina.tile_values()]
+    assert rotulos == ["Duração", "Qualidade", "Velocidade", "Confiança"]
+    for _rotulo, valor in pagina.tile_values():
+        assert valor and (valor[0].isupper() or valor[0].isdigit() or valor == "-")
+
+
+def test_titulos_do_relatorio_ganham_destaque(app):
+    pagina = app.page_report
+    pagina._render("LAUDA\n==========\n\n1. IDENTIDADE DO ARQUIVO\n----------\nNome : x\n", ".report.txt")
+    faixas = pagina.text.tag_ranges("secao")
+    trechos = [pagina.text.get(faixas[i], faixas[i + 1]) for i in range(0, len(faixas), 2)]
+    assert "1. Identidade do arquivo" in trechos, "título do cartão, sem caixa alta"
+    assert pagina.sections == ["1. IDENTIDADE DO ARQUIVO"], "o nome da seção é o do arquivo"
+    assert "Nome : x" not in trechos
+    assert "=====" not in pagina.text.get("1.0", "end"), "as réguas do .txt viram o cartão"
+
+
+def test_busca_mostra_dica_quando_vazia(app):
+    pagina = app.page_transcript
+    assert pagina.search_hint.cget("text") == "Procurar trabalho..."
+    assert pagina.search_hint.winfo_manager(), "vazia: a dica aparece"
+    pagina.search_var.set("x")
+    assert not pagina.search_hint.winfo_manager(), "com texto: some"
+    pagina.search_var.set("")
+    assert pagina.search_hint.winfo_manager()
+
+
+# -------------------------------------------------------- Arquivos 0.20 --
+def _historico(tmp_path, n=3):
+    from lauda import history
+
+    laudo = tmp_path / "a.report.txt"
+    laudo.write_text("l", encoding="utf-8")
+    for i in range(n):
+        history.record(history.HistoryEntry(
+            finished_at=f"2026-12-0{i + 1}T10:00:00", file_name=f"video{i}.mp4",
+            report_path=str(laudo), duration=600.0 + i, model="large-v3",
+            realtime_factor=5.0, failures=1 if i == 1 else 0, device="cuda",
+            coverage=1.0, confidence=-0.2,
+        ))
+    return laudo
+
+
+def test_arquivos_vira_tabela_com_o_mais_recente_no_topo(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    linhas = app.files_rows
+    assert [r.entry.file_name for r in linhas] == ["video2.mp4", "video1.mp4", "video0.mp4"]
+    assert linhas[0].cells() == ["03/12 10:00", "video2.mp4", "10:02",
+                                 "Máxima", "5,0x", "OK"]
+    assert linhas[1].cells()[-1] == "1 aviso"
+    assert app.files_selected is linhas[0].entry, "o mais recente já vem selecionado"
+
+
+def test_arquivos_tem_tres_numeros_no_topo(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    assert list(app.files_tiles()) == [
+        ("Trabalhos", "3"), ("Velocidade média", "5,0x"), ("Merecem um olhar", "1")]
+
+
+def test_filtro_com_avisos_e_busca(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    app.files_filter_var.set("Com avisos")
+    assert [r.entry.file_name for r in app.files_rows] == ["video1.mp4"]
+    app.files_filter_var.set("Todos")
+    app.files_search_var.set("VIDEO0")
+    assert [r.entry.file_name for r in app.files_rows] == ["video0.mp4"]
+
+
+def test_clicar_seleciona_e_mostra_detalhes(app, tmp_path: Path):
+    _historico(tmp_path)
+    app._refresh_files_page()
+    linha = app.files_rows[2]
+    linha.select()
+    assert app.files_selected is linha.entry
+    assert app.files_detail_name.cget("text") == "video0.mp4"
+    pilulas = [p._text for p in app.files_detail_pills]
+    assert "large-v3" in pilulas and "GPU (cuda)" in pilulas
+    assert "Cobertura 100%" in pilulas
+    assert all(p[0].isupper() or p[0].isdigit() or p == "large-v3" for p in pilulas)
+
+
+def test_abrir_o_laudo_abre_o_selecionado(app, tmp_path: Path, monkeypatch):
+    laudo = _historico(tmp_path)
+    app._refresh_files_page()
+    abertos = []
+    monkeypatch.setattr(app, "_reveal", lambda p: abertos.append(p))
+    app.files_rows[1].select()
+    app.open_history_report()
+    assert abertos == [laudo]
+
+
+def test_historico_vazio_mostra_convite_sem_tabela(app):
+    app._refresh_files_page()
+    assert app.files_rows == []
+    assert "Nenhum trabalho ainda" in app.page_files.message.cget("text")
+    assert app.page_files.message.winfo_manager(), "o convite aparece no painel"
+
+
+def test_linha_selecionada_ganha_veu_e_novo_trabalho_vira_o_selecionado(app, tmp_path: Path):
+    from lauda import history
+    from lauda.widgets import mix
+
+    _historico(tmp_path)
+    app._refresh_files_page()
+    app.files_rows[2].select()
+    app._refresh_files_page()
+    t = app.theme
+    veu = mix(t.paper, t.accent, 0.14 if t.dark else 0.10)
+    assert [r.fill for r in app.files_rows].count(veu) == 1
+    assert app.files_rows[2].fill == veu, "a escolha resiste a um refresh"
+    history.record(history.HistoryEntry(finished_at="2026-12-09T10:00:00", file_name="novo.mp4"))
+    app._refresh_files_page()
+    assert app.files_selected.file_name == "novo.mp4", "trabalho novo vem selecionado"
+    assert app.files_rows[0].fill == veu
+
+
+def test_arquivos_segue_o_prototipo(app, tmp_path: Path):
+    """0.20: painel só com pílulas (sem caixa de texto), linha de 45 px com divisória,
+    nome em negrito só no selecionado e filtro com opções do tamanho do texto."""
+    from lauda.files_page import ROW_HEIGHT
+
+    _historico(tmp_path)
+    app._refresh_files_page()
+    pagina = app.page_files
+    assert not hasattr(pagina, "text"), "o painel de detalhes não tem caixa de texto"
+    assert not pagina.message.winfo_manager(), "com selecionado, sem convite"
+    assert ROW_HEIGHT == 45
+    nomes = [r.name_label.cget("font") for r in app.files_rows]
+    assert nomes[0] == str(pagina.font_name_bold) and nomes[1] == str(pagina.font_td)
+    assert app.files_rows[0].status_pill.icon == "check", "OK leva o visto"
+    assert app.files_rows[1].status_pill.icon is None
+    pagina.filter.update_idletasks()
+    (a1, _, a2, _), (b1, _, b2, _) = pagina.filter._segments()
+    assert (a2 - a1) < (b2 - b1), "Todos é mais estreito que Com avisos"
+
+
+# ----------------------------------------------------- Configurações 0.20 --
+def test_ollama_tem_status_em_pilula(app):
+    from lauda.desktop import DEFAULT_OLLAMA_MODEL
+
+    app._on_ollama((None, "Ollama não respondeu."))
+    assert app.ollama_pill._text == "Sem Ollama"
+    app._on_ollama((["mistral:7b"], "ok"))
+    assert app.ollama_pill._text == "Falta o modelo"
+    app._on_ollama(([DEFAULT_OLLAMA_MODEL], "ok"))
+    assert app.ollama_pill._text == "Pronto"
+    assert app.ollama_pill._fg == app.theme.accent
+    app._on_pull((0.4, "40%"))
+    assert app.ollama_pill._text == "Baixando"
+
+
+def test_ollama_fica_num_subcartao(app):
+    from lauda.widgets import RoundedCard
+
+    assert isinstance(app.ollama_settings_card, RoundedCard)
+    assert app.ollama_settings_card._fill == app.theme.surface
+    assert app.button_ollama_check.cget("text") == "Verificar de novo"
+
+
+def test_status_do_ollama_tem_bolinha_na_pilula(app):
+    assert app.ollama_pill._dot is True
+
+
+def test_texto_do_ollama_some_quando_a_pilula_ja_diz_tudo(app):
+    """Pronto/verificando: a pílula basta. Sem Ollama, falta ou erro: o texto explica."""
+    from lauda.desktop import DEFAULT_OLLAMA_MODEL
+
+    app._on_ollama(([DEFAULT_OLLAMA_MODEL], "ok"))
+    assert app.ollama_status.winfo_manager() == ""
+    app._on_ollama((None, "Ollama não respondeu."))
+    assert app.ollama_status.winfo_manager() == "grid"
+    app.check_ollama()
+    assert app.ollama_status.winfo_manager() == ""
+
+
+def test_legendas_salvas_numa_pilula_so(app):
+    app.var_srt.set(True)
+    app.var_vtt.set(True)
+    app._save_prefs()
+    pilulas = app.prefs_pill_texts()
+    assert ".srt + .vtt" in pilulas
+    assert ".srt" not in pilulas and ".vtt" not in pilulas
+
+
+def test_textos_da_configuracao_sem_caracteres_que_a_fonte_nao_tem(app):
+    app._on_ollama((None, "Ollama não respondeu."))
+    app._on_pull((0.4, "40%"))
+    for texto in (app.ollama_status.cget("text"), app.button_ollama_pull.cget("text")):
+        assert not set(texto) & set("–—…"), texto
+
+
+def test_cartao_com_fit_acompanha_a_altura_do_conteudo(app):
+    import tkinter as tk
+
+    from lauda.widgets import RoundedCard
+
+    cartao = RoundedCard(app.root, padding=12, radius=12, fit=True)
+    rotulo = tk.Label(cartao.body, text="uma linha")
+    rotulo.pack()
+    cartao.pack()
+    cartao.fit_now()
+    assert int(cartao.cget("height")) == rotulo.winfo_reqheight() + 24
+    tk.Label(cartao.body, text="outra linha").pack()
+    cartao.fit_now()
+    assert int(cartao.cget("height")) == 2 * rotulo.winfo_reqheight() + 24
+    cartao.destroy()
+
+
+def test_subcartao_do_ollama_nao_sobra_espaco(app):
+    cartao = app.ollama_settings_card
+    cartao.fit_now()
+    assert int(cartao.cget("height")) == cartao.body.winfo_reqheight() + 2 * cartao._padding
+
+
+# ------------------------------------------------------- Desempenho 0.20 --
+def test_jeitos_de_trabalhar_viram_cartoes_de_opcao(app):
+    cartoes = app.preset_buttons
+    assert [c.title for c in cartoes.values()] == ["Leve", "Equilibrado", "Rápido", "Máximo"]
+    for cartao in cartoes.values():
+        assert cartao.tagline[0].isupper() and not set(cartao.tagline) & set("–—…")
+    cartoes["rapido"].invoke()
+    assert cartoes["rapido"].selected
+
+
+def test_resumo_do_desempenho_em_tres_blocos_com_barra(app):
+    _maquina(app, cuda=True, nucleos=16)
+    app.apply_preset("rapido")
+    blocos = app.perf_tile_values()
+    assert [b[0] for b in blocos] == ["Processador", "Memória deste trabalho", "Placa de vídeo"]
+    assert blocos[0][1] == f"{app.limits.cpu_threads(16)} de 16"
+    assert blocos[2][1] == "RTX 3050"
+    assert all(0.0 <= b[2] <= 1.0 for b in blocos)
+    assert blocos[0][2] > 0
+
+
+def test_desempenho_abas_do_tamanho_do_texto(app):
+    """Protótipo 0.20 (t5): cada aba do seletor tem a largura do próprio rótulo."""
+    larguras = [x2 - x1 for x1, _y1, x2, _y2 in app.perf_segments._segments()]
+    assert larguras[2] > larguras[0], "Diagnóstico é mais largo que Resumo"
+    assert int(app.perf_segments.cget("width")) == round(app.perf_segments.natural_width())
+
+
+def test_desempenho_texto_do_prototipo(app):
+    from tkinter import ttk
+
+    from lauda.desktop import PRESET_TAGLINES
+
+    assert PRESET_TAGLINES["equilibrado"] == "Metade da máquina."
+    textos = [w.cget("text") for w in app.perf_pages[0].winfo_children()
+              if isinstance(w, ttk.Label)]
+    assert "Como o Lauda vai usar este computador" in textos
+
+
+def test_desempenho_frase_do_preset_so_no_ajuste_manual(app):
+    """Com um jeito aceso, o cartão já explica; a frase só aparece no ajuste manual."""
+    app.apply_preset("rapido")
+    app.root.update_idletasks()
+    assert not app.preset_blurb.winfo_ismapped() and app.preset_blurb.winfo_manager() == ""
+    app._on_slider("cpu_percent", "35")
+    assert app.preset_blurb.winfo_manager() == "grid"
+
+
+def test_desempenho_blocos_com_barra_de_8px(app):
+    import tkinter.font as tkfont
+
+    for _bloco, _titulo, valor, barra in app.perf_tiles:
+        assert int(barra.cget("height")) == 8
+        assert abs(tkfont.Font(font=valor.cget("font")).metrics("linespace")
+                   - tkfont.Font(family=app.font_body.cget("family"), size=-18,
+                                 weight="bold").metrics("linespace")) <= 2
+
+
+def test_janela_da_maquina_pilulas_de_22px(app):
+    app.machine = _check("ruim")
+    janela = app.show_machine_dialog()
+    assert all(int(p.cget("height")) == 22 for p in janela.level_pills)
+    janela.destroy()
+    app._machine_dialog = None
+
+
+def test_sem_placa_o_bloco_diz_isso(app):
+    _maquina(app, cuda=False)
+    assert app.perf_tile_values()[2][1] == "Sem placa"
+    assert app.perf_tile_values()[2][2] == 0.0
+
+
+def test_janela_da_maquina_no_padrao_dos_avisos(app):
+    from lauda.widgets import IconBadge
+
+    app.machine = _check("ruim")
+    janela = app.show_machine_dialog()
+    assert isinstance(janela.badge, IconBadge)
+    assert janela.badge_color == app.theme.danger
+    assert [p._text for p in janela.level_pills] == ["Apertada", "Ruim", "Boa"]
+    assert "3 itens conferidos agora." in janela.subtitle.cget("text")
+    botao = _botao_por_texto(janela, "Entendi")
+    assert botao._radius >= 999
+    janela.destroy()
+    app._machine_dialog = None
+
+
+# ------------------------------------------------------------- Ajuda 0.20 --
+def test_ajuda_mostra_o_que_voce_recebe_com_extensao_em_pilula(app):
+    ajuda = app.page_help
+    assert [p._text for p in ajuda.output_pills] == [
+        ".report.txt", ".transcript.txt", ".data.json", ".srt", ".vtt"]
+    assert all(str(p._font) == str(app.font_mono_small) for p in ajuda.output_pills)
+
+
+def test_ajuda_bom_saber_com_ponto_colorido(app):
+    ajuda = app.page_help
+    cores = [d.color for d in ajuda.tip_dots]
+    assert len(cores) == 4
+    assert app.theme.accent_warm in cores and app.theme.accent in cores
+    app.set_theme("escuro")
+    assert app.theme.accent in [d.color for d in ajuda.tip_dots], "repinta com o tema"
+
+
+def test_ajuda_selo_do_passo_quadrado_e_so_a_primeira_dica_com_borda_tingida(app):
+    from lauda.widgets import mix
+    ajuda, t = app.page_help, app.theme
+    assert all(c.badge._radius == 8 for c in ajuda.steps), "selo .num: cantos 8, não círculo"
+    assert all(int(c.icon_canvas.cget("width")) == 16 for c in ajuda.steps), "ícone de 15 px"
+    bordas = [caixa._outline for caixa, _p, _r, _k in ajuda._tips]
+    assert bordas[0] == mix(t.line, t.accent, 0.5)
+    assert bordas[1:] == [t.line] * (len(bordas) - 1)
+    assert all(p._fill == t.surface for p in ajuda.output_pills), "pílula na cor da linha"
+
+
+def test_textos_da_ajuda_maiusculos_e_sem_caracteres_ausentes(app):
+    for texto in app.page_help.all_texts():
+        assert texto[0].isupper() or texto[0].isdigit(), texto
+        assert not set(texto) & set("–—…"), texto
+
+
+# ---------------------------------------------------------- Registro 0.20 --
+def _faixas(texto, tag):
+    r = texto.tag_ranges(tag)
+    return [texto.get(r[i], r[i + 1]) for i in range(0, len(r), 2)]
+
+
+def test_linha_do_registro_tem_hora_discreta_e_nivel_em_pilula(app):
+    import logging
+
+    logging.getLogger("lauda.teste").warning("trecho sem fala")
+    _drenar(app)
+    linha = app._log_lines[-1]
+    assert linha.split("  ")[1] == "Aviso" and linha.endswith("trecho sem fala")
+    texto = app.text_log
+    assert [s.strip() for s in _faixas(texto, "nivel_aviso")] == ["Aviso"]
+    assert _faixas(texto, "hora")[-1].count(":") == 2
+    # A pílula (com contorno) é uma imagem só por linha; o nome do nível fica
+    # numa tag escondida, para busca.
+    assert texto.image_names(), "a pílula arredondada do nível"
+    assert texto.tag_cget("nivel", "elide") in (True, 1, "1")
+
+
+def test_filtro_do_registro(app):
+    import logging
+
+    app._log_lines.clear()
+    registro = logging.getLogger("lauda.teste")
+    registro.info("so info")
+    registro.warning("um aviso")
+    registro.error("um erro")
+    _drenar(app)
+    texto = app.text_log
+    app.log_filter_var.set("Avisos")
+    visivel = texto.get("1.0", "end")
+    assert "um aviso" in visivel and "so info" not in visivel and "um erro" not in visivel
+    app.log_filter_var.set("Erros")
+    assert "um erro" in texto.get("1.0", "end") and "um aviso" not in texto.get("1.0", "end")
+    app.log_filter_var.set("Tudo")
+    assert "so info" in texto.get("1.0", "end")
+
+
+def test_registro_vazio_mostra_selo_e_frase(app):
+    app._log_lines.clear()
+    app.log_view.render()
+    assert app.log_view.empty_title.cget("text") == "Nada rodando agora"
+    assert app.log_view.empty.winfo_manager() == "place"
+    app._append_log("10:00:00  Info  começou")
+    assert app.log_view.empty.winfo_manager() == ""
+
+
+def test_registro_mostra_a_etapa_atual_em_pilula(app):
+    from lauda.desktop import STAGE_LABELS, Progress
+
+    app._on_progress(Progress(stage="asr", fraction=0.42, message=""))
+    pilula = app.log_view.stage_pill
+    assert pilula._text == f"{STAGE_LABELS['asr']} 42%"
+    assert pilula.winfo_manager() == "pack"
+    app._set_state("Pronto", app.theme.ink_soft)
+    assert pilula.winfo_manager() == ""
+
+
+def test_botoes_do_registro_em_pilula_com_icone(app):
+    assert app.button_log_copy._icon == "copy" and app.button_log_copy._radius >= 999
+    assert app.button_log_folder._icon == "folder"
+
+
+def test_pilula_do_nivel_e_uma_imagem_com_contorno(app):
+    """Protótipo 0.20: pílula de 20 px com contorno (meio caminho entre a linha
+    e a cor do nível). A tag não desenha borda; por isso a pílula inteira é uma
+    imagem só, reaproveitada em todas as linhas do mesmo nível."""
+    import logging
+
+    from lauda.widgets import mix
+
+    app._log_lines.clear()
+    logging.getLogger("lauda.teste").warning("x")
+    _drenar(app)
+    texto = app.text_log
+    nomes = texto.image_names()
+    assert len(nomes) == 1, "uma imagem por linha (a pílula inteira)"
+    imagem = texto.image_cget(nomes[0], "image")
+    assert int(app.root.tk.call("image", "height", imagem)) == 20
+    t = app.theme
+    borda = mix(t.line, t.accent_warm, 0.5)
+    meio = app.log_view.PILL_X + app.log_view.PILL_W // 2
+    r, g, b = (int(v) for v in app.root.tk.splitlist(app.root.tk.call(imagem, "get", meio, 0)))
+    esperado = tuple(int(borda[i:i + 2], 16) for i in (1, 3, 5))
+    assert max(abs(a - e) for a, e in zip((r, g, b), esperado, strict=True)) <= 12
+
+
+def test_linhas_do_registro_tem_28_px_de_altura(app):
+    import logging
+
+    app._log_lines.clear()
+    app.log_view.render()
+    registro = logging.getLogger("lauda.teste")
+    registro.info("um")
+    registro.info("dois")
+    _drenar(app)
+    texto = app.text_log
+    linha = max(20, app.font_mono_small.metrics("linespace"))   # a pílula manda
+    passo = int(texto.cget("spacing1")) + linha + int(texto.cget("spacing3"))
+    assert passo == 30, "28 px de linha + 2 px entre elas, como no protótipo"
+    assert "gap" not in texto.get("1.0", "end"), "sem linha fina de respiro"
+
+
+def test_registro_vazio_esconde_filtro_e_caixa(app):
+    """Vazio de verdade: só selo, frase e botões. Com linhas, filtro e caixa voltam."""
+    app._log_lines.clear()
+    app.log_view.render()
+    assert app.log_view.filter.winfo_manager() == ""
+    app._append_log("10:00:00  Info  começou")
+    assert app.log_view.filter.winfo_manager() == "pack"
+    assert app.log_view.box._outline == app.theme.line
+
+
+def test_etapa_do_registro_tem_ponto(app):
+    from lauda.desktop import Progress
+
+    app._on_progress(Progress(stage="asr", fraction=0.42, message=""))
+    assert app.log_view.stage_pill._dot is True
+
+
+# ------------------------------------- Transcrição com falante e horário --
+def _transcricao_com_dados(app, tmp_path, falantes=True):
+    from tests_helpers import make_result
+
+    from lauda.serialize import write_json
+    from lauda.types import SegmentInfo
+
+    caminho = _trabalho(app, tmp_path, "reuniao.mp4", "texto corrido do arquivo")
+    resultado = make_result("x")
+    quem = ["SPEAKER_00", "SPEAKER_00", "SPEAKER_01", None] if falantes else [None] * 4
+    resultado.segments = [
+        SegmentInfo(id=0, start=10.0, end=12.0, text="Bom dia a todos.", speaker=quem[0]),
+        SegmentInfo(id=1, start=12.5, end=14.0, text="Vamos começar.", speaker=quem[1]),
+        SegmentInfo(id=2, start=24.0, end=26.0, text="Perfeito.", speaker=quem[2]),
+        SegmentInfo(id=3, start=80.0, end=82.0, text="Fim.", speaker=quem[3]),
+    ]
+    write_json(caminho.with_name("reuniao.data.json"), resultado)
+    app.page_transcript.rebuild()
+    return caminho
+
+
+def test_transcricao_mostra_falante_e_horario(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path)
+    texto = app.page_transcript.text
+    assert _faixas(texto, "falante_0") == ["Falante 1"]
+    assert _faixas(texto, "falante_1") == ["Falante 2"]
+    horas = [h.strip() for h in _faixas(texto, "tempo_pilula")]
+    assert horas[:2] == ["00:00:10", "00:00:24"]
+    assert "Bom dia a todos. Vamos começar." in texto.get("1.0", "end")
+    assert len(texto.window_names()) >= 2, "o horário é uma pílula com borda"
+
+
+def test_transcricao_sem_falante_mostra_so_o_horario(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path, falantes=False)
+    texto = app.page_transcript.text
+    assert not _faixas(texto, "falante_0")
+    assert _faixas(texto, "tempo_pilula")[0].strip() == "00:00:10"
+    assert "01:20" in texto.get("1.0", "end"), "pausa longa abre um bloco novo"
+
+
+def test_transcricao_sem_dados_continua_em_paragrafos(app, tmp_path: Path):
+    _trabalho(app, tmp_path, "solto.mp4", "linha um\nlinha dois\n")
+    assert "linha um linha dois" in app.page_transcript.text.get("1.0", "end")
+
+
+def test_copiar_transcricao_com_dados_leva_o_arquivo(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path)
+    app.page_transcript.copy()
+    assert app.root.clipboard_get() == "texto corrido do arquivo"
+
+
+# ------------------------------------------- Relatório com seções que fecham --
+LAUDO_TESTE = (
+    "LAUDA LOCAL  RELATÓRIO DE MÍDIA\n==========\n\nArquivo : x.mp4\n\n"
+    "1. IDENTIDADE DO ARQUIVO\n----------\nNome : x.mp4\n\n"
+    "2. METADADOS TÉCNICOS\n----------\nContainer : mp4\n\n"
+    "3. QUALIDADE DO ÁUDIO\n----------\nRuído : baixo\n"
+)
+
+
+def _escondido(texto, trecho):
+    indice = texto.search(trecho, "1.0", elide=True)  # o search pula texto escondido
+    return any(texto.tag_cget(t, "elide") in (1, "1", True) for t in texto.tag_names(indice))
+
+
+def test_secoes_do_laudo_abrem_e_fecham(app):
+    pagina = app.page_report
+    pagina._render(LAUDO_TESTE, ".report.txt")
+    texto = pagina.text
+    assert pagina.sections == ["1. IDENTIDADE DO ARQUIVO", "2. METADADOS TÉCNICOS",
+                               "3. QUALIDADE DO ÁUDIO"]
+    assert not _escondido(texto, "Nome\tx.mp4"), "a primeira vem aberta"
+    assert _escondido(texto, "Container\tmp4")
+    assert "Arquivo" not in texto.get("1.0", "end"), \
+        "o topo do laudo repete o cabeçalho e a seção 1: fica só no arquivo"
+    pagina.toggle_section(1)
+    assert not _escondido(texto, "Container\tmp4")
+    pagina.toggle_section(0)
+    assert _escondido(texto, "Nome\tx.mp4")
+    assert len(texto.image_names()) >= 6, "tampa de cima e de baixo em cada cartão"
+
+
+def test_secao_fechada_diz_abrir_a_direita(app):
+    pagina = app.page_report
+    pagina._render(LAUDO_TESTE, ".report.txt")
+    texto = pagina.text
+    assert not _escondido(texto, "1. Identidade do arquivo")
+    abrir = [texto.tag_cget(f"abrir_{k}", "elide") in (1, "1", True) for k in range(3)]
+    assert abrir == [True, False, False], "a aberta não diz Abrir; as fechadas dizem"
+    pagina.toggle_section(1)
+    assert texto.tag_cget("abrir_1", "elide") in (1, "1", True)
+
+
+def test_cabecalho_conta_os_falantes_e_destaca_o_modelo(app, tmp_path: Path):
+    _transcricao_com_dados(app, tmp_path)
+    pagina = app.page_transcript
+    textos = [p._text for p in pagina.header_pills]
+    trabalho = pagina.entries()[0].job
+    assert textos[1:] == ["2 falantes", trabalho.model]
+    assert pagina.header_pills[-1]._fg == app.theme.accent, "o modelo vai em acento"
+    assert pagina.header_pills[0]._fg == app.theme.ink_soft
+
+
+def test_o_texto_nao_empurra_o_rodape_para_fora(app, tmp_path: Path):
+    """O tk.Text pede 24 linhas por padrão: numa janela de 800 px o rodapé sumia."""
+    _transcricao_com_dados(app, tmp_path)
+    for pagina in app.file_pages:
+        pagina.rebuild()
+        app.root.update_idletasks()
+        assert pagina.card.body.winfo_reqheight() < 560, pagina.spec.title
+
+
+def test_clicar_no_titulo_abre_a_secao(app):
+    pagina = app.page_report
+    pagina._render(LAUDO_TESTE, ".report.txt")
+    ligacoes = pagina.text.tk.call(pagina.text._w, "tag", "bind", "secao_2")
+    assert "<Button-1>" in str(ligacoes)
+    pagina.toggle_section(2)
+    assert not _escondido(pagina.text, "Ruído\tbaixo")
+
+
+def test_copiar_o_laudo_leva_tudo_mesmo_fechado(app, tmp_path: Path):
+    caminho = _trabalho(app, tmp_path, "reuniao.mp4", "t")
+    laudo = caminho.with_name("reuniao.report.txt")
+    laudo.write_text(LAUDO_TESTE, encoding="utf-8")
+    app.page_report.refresh()
+    app.page_report.copy()
+    assert "Ruído : baixo" in app.root.clipboard_get()
+
+
+def test_trabalho_so_com_vtt_mostra_o_vtt(app, tmp_path: Path):
+    _saida(app, "palestra", ".vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\noi\n")
+    pagina = app.page_subtitles
+    pagina.rebuild()
+    assert pagina.current.endswith("palestra.vtt")
+    assert pagina.format_var.get() == ".vtt"
+    pagina.format_var.set(".srt")
+    assert pagina.current.endswith("palestra.vtt"), "sem .srt, continua no que existe"
+    assert pagina.format_var.get() == ".vtt"
+
+
+def test_legenda_troca_speaker_por_falante_colorido(app):
+    pagina = app.page_subtitles
+    srt = ("1\n00:00:01,000 --> 00:00:02,000\n[SPEAKER_03] Oi.\n\n"
+           "2\n00:00:03,000 --> 00:00:04,000\n[SPEAKER_01] Tudo?\n\n"
+           "3\n00:00:05,000 --> 00:00:06,000\n[SPEAKER_03] Sim.\n")
+    pagina._render(srt, ".srt")
+    texto = pagina.text
+    assert "SPEAKER" not in texto.get("1.0", "end")
+    assert [f.strip() for f in _faixas(texto, "falante_0")] == ["Falante 1", "Falante 1"]
+    assert [f.strip() for f in _faixas(texto, "falante_1")] == ["Falante 2"]
+
+
+def test_ollama_mostra_o_modelo_em_pilula_mono(app):
+    from lauda.desktop import DEFAULT_OLLAMA_MODEL
+
+    app._on_ollama(([DEFAULT_OLLAMA_MODEL], "ok"))
+    pilula = app.ollama_settings_model_pill
+    assert pilula._text == DEFAULT_OLLAMA_MODEL
+    assert str(pilula._font) == str(app.font_mono_small)
+    assert pilula.winfo_manager() == "pack"
+    app._on_ollama((None, "fora do ar"))
+    assert pilula.winfo_manager() == ""
+
+
+def test_mostrar_de_novo_o_mesmo_arquivo_nao_redesenha(app, monkeypatch):
+    _saida(app, "aula", ".report.txt", LAUDO_TESTE)
+    pagina = app.page_report
+    pagina.rebuild()
+    desenhos = []
+    original = pagina._render
+    monkeypatch.setattr(pagina, "_render", lambda *a, **k: desenhos.append(1) or original(*a, **k))
+
+    pagina.rebuild()
+    assert desenhos == [], "mesmo arquivo, mesmo conteúdo, mesmo tema: nada a redesenhar"
+    app.set_theme("claro" if app.theme.dark else "escuro")
+    assert desenhos, "trocou o tema: redesenha"
+
+
+def test_chip_que_deixa_de_ser_escolhido_perde_o_icone(app):
+    _saida(app, "aula", ".transcript.txt", "Primeira.\n")
+    _saida(app, "reuniao", ".transcript.txt", "Segunda.\n")
+    pagina = app.page_transcript
+    pagina.rebuild()
+    primeiro, segundo = list(pagina.buttons)
+    pagina.show(primeiro)
+    pagina.show(segundo)
+    app.root.update_idletasks()
+    antigo = pagina.buttons[primeiro]
+    antigo.redraw()
+    assert not antigo.find_withtag("icon"), "o ícone do chip antigo fica por baixo do nome"
+    assert pagina.buttons[segundo].find_withtag("icon")
+
+
+def test_zona_de_soltar_reaproveita_o_desenho_ao_passar_o_mouse(app, monkeypatch):
+    """Entrar e sair com o mouse alterna dois desenhos: do segundo em diante, sem custo."""
+    from lauda import widgets
+
+    _com_tamanho(app.drop, 900, 320, monkeypatch)
+    app.drop._enter(None)
+    app.drop._leave(None)
+    antes = widgets._drop_zone_image.cache_info().misses
+    for _ in range(3):
+        app.drop._enter(None)
+        app.drop._leave(None)
+    assert widgets._drop_zone_image.cache_info().misses == antes
+
+
+def test_zona_de_soltar_redesenha_uma_vez_por_rajada_de_redimensionamento(app, monkeypatch):
+    """Vários <Configure> seguidos (abrir, maximizar) viram um desenho só, no tamanho final."""
+    desenhos = []
+    monkeypatch.setattr(app.drop, "redraw", lambda: desenhos.append(1))
+    monkeypatch.setattr(app.drop, "winfo_ismapped", lambda: True)
+    for _ in range(5):
+        app.drop._on_resize(None)
+    assert desenhos == []
+    app.root.update_idletasks()
+    assert desenhos == [1]
+
+
+def test_zona_de_soltar_fora_da_tela_so_desenha_quando_aparece(app, monkeypatch):
+    """Abrir o app e trocar de tema não pagam o desenho de uma zona que ninguém vê."""
+    desenhos = []
+    monkeypatch.setattr(app.drop, "redraw", lambda: desenhos.append(1))
+    app.set_theme("claro")
+    app.set_theme("escuro")
+    app.root.update_idletasks()
+    assert desenhos == [], "escondida: nada de desenho"
+    monkeypatch.setattr(app.drop, "winfo_ismapped", lambda: True)
+    app.drop.event_generate("<Map>")
+    app.root.update_idletasks()
+    assert desenhos == [1], "ao aparecer, um desenho só, já no tema certo"
+
+
+def test_avaliar_a_maquina_le_a_pasta_na_thread_da_interface(app, monkeypatch):
+    """Variável do Tk lida de outra thread trava esperando a interface (ou quebra)."""
+    import threading
+
+    from lauda import desktop
+
+    lidas = []
+    original = app.folder_var.get
+
+    def get():
+        lidas.append(threading.current_thread() is threading.main_thread())
+        return original()
+
+    monkeypatch.setattr(app.folder_var, "get", get)
+    feito = threading.Event()
+    monkeypatch.setattr(desktop, "assess_machine", lambda **_k: feito.set())
+    app.check_machine()
+    assert feito.wait(5)
+    assert lidas and all(lidas)
+
+
+def test_trocar_o_tema_repinta_os_chips_sem_recria_los(app):
+    """Recriar os chips relia a pasta e refazia tudo: só as cores mudam."""
+    from lauda.widgets import mix
+
+    _saida(app, "aula", ".transcript.txt", "Primeira.\n")
+    _saida(app, "reuniao", ".transcript.txt", "Segunda.\n")
+    pagina = app.page_transcript
+    pagina.rebuild()
+    antes = dict(pagina.buttons)
+    atual = pagina.current
+    app.set_theme("claro" if app.theme.dark else "escuro")
+    assert pagina.buttons == antes
+    assert all(b.winfo_exists() for b in pagina.buttons.values())
+    assert pagina.current == atual
+    t = app.theme
+    for botao in pagina.buttons.values():
+        assert botao._fill_off == t.surface
+        assert botao._fill_on == mix(t.paper, t.accent, 0.14 if t.dark else 0.12)
+        assert botao._parent_bg == t.paper
+
+
+def test_recolorir_um_icone_nao_le_o_png_de_novo(app, monkeypatch):
+    """Na troca de tema cada ícone muda só de cor: a forma reduzida é a mesma."""
+    from lauda import widgets
+
+    caminho = str(widgets.ICON_DIR / "folder.png")
+    widgets.tinted_icon.cache_clear()
+    widgets._icon_mask.cache_clear()
+    abertos = []
+    original = widgets.Image.open
+    monkeypatch.setattr(widgets.Image, "open", lambda *a, **k: (abertos.append(1), original(*a, **k))[1])
+    assert widgets.tinted_icon(caminho, 20, "#101010", master=app.root) is not None
+    assert widgets.tinted_icon(caminho, 20, "#F0F0F0", master=app.root) is not None
+    assert abertos == [1]
+
+
+def test_superficie_nao_refaz_o_mesmo_desenho(app, monkeypatch):
+    """Vários <Configure> no mesmo tamanho (montar a janela) não recriam a imagem."""
+    from lauda import widgets
+
+    cartao = widgets.RoundedCard(app.root, fill="#FFFFFF", outline="#D0D5DD",
+                                 parent_bg="#F0F0F0")
+    _com_tamanho(cartao, 300, 120, monkeypatch)
+    cartao.redraw()
+    criadas = []
+    original = widgets.ImageTk.PhotoImage
+    monkeypatch.setattr(widgets.ImageTk, "PhotoImage",
+                        lambda *a, **k: (criadas.append(1), original(*a, **k))[1])
+    cartao.redraw()
+    cartao.redraw()
+    assert criadas == []
+    assert cartao.find_withtag("surface")
+    cartao.set_surface(fill="#000000")
+    assert criadas == [1], "cor nova: desenha de novo"
+    cartao.destroy()
+
+
+def test_cartao_que_segue_o_conteudo_nao_forca_o_layout_a_cada_configure(app, monkeypatch):
+    """O <Configure> do corpo já traz a geometria pronta: forçar o layout ali encadeava tudo."""
+    from lauda import widgets
+
+    cartao = widgets.RoundedCard(app.root, fit=True)
+    chamadas = []
+    monkeypatch.setattr(cartao, "update_idletasks", lambda: chamadas.append(1))
+    cartao._follow_body(None)
+    assert chamadas == []
+    cartao.destroy()

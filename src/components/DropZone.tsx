@@ -30,7 +30,8 @@ export const DropZone: React.FC<DropZoneProps> = ({
     setIsDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const file = e.dataTransfer.files[0];
-      onDropPath((file as any).path || file.name);
+      const filePath = window.laudaAPI?.getPathForFile(file);
+      if (filePath) onDropPath(filePath);
     }
   };
 

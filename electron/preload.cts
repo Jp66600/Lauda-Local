@@ -1,6 +1,7 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 export interface LaudaAPI {
+  getPathForFile: (file: File) => string;
   selectFile: (filters?: { name: string; extensions: string[] }[]) => Promise<string | null>;
   selectFolder: () => Promise<string | null>;
   getHardwareInfo: () => Promise<any>;
@@ -21,6 +22,7 @@ export interface LaudaAPI {
 }
 
 const api: LaudaAPI = {
+  getPathForFile: (file) => webUtils.getPathForFile(file),
   selectFile: (filters) => ipcRenderer.invoke('select-file', filters),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   getHardwareInfo: () => ipcRenderer.invoke('get-hardware-info'),

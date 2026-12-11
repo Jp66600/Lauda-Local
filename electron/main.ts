@@ -1,320 +1,169 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import path from 'path';
-import fs from 'fs';
-import os from 'os';
-import { spawn, ChildProcess } from 'child_process';
-import readline from 'readline';
-import { fileURLToPath } from 'url';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { spawn, ChildProcess } from 'node:child_process';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { historyItems, mergePrefs, outputFiles } from './storage.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const USER_DIR = path.join(os.homedir(), '.lauda');
+const PREFS_PATH = path.join(USER_DIR, 'ui.json');
+const HISTORY_PATH = path.join(USER_DIR, 'history.json');
+const OUTPUT_DIR = path.join(os.homedir(), 'Documents', 'Lauda-Transcrições');
+const DEV_URL = process.env.VITE_DEV_SERVER_URL || (process.argv.includes('--dev') ? 'http://localhost:5173' : undefined);
 let mainWindow: BrowserWindow | null = null;
-let currentWorkerProcess: ChildProcess | null = null;
-
-const IS_DEV = process.env.NODE_ENV === 'development' || !app.isPackaged;
-const ROOT_DIR = path.resolve(__dirname, '../../');
-const USER_LAUDA_DIR = path.join(os.homedir(), '.lauda');
-const PREFS_PATH = path.join(USER_LAUDA_DIR, 'ui.json');
-const HISTORY_PATH = path.join(USER_LAUDA_DIR, 'history.json');
-const LOGS_DIR = path.join(USER_LAUDA_DIR, 'logs');
+let currentWorker: ChildProcess | null = null;
 
 function getPythonPath(): string {
-  const venvWin = path.join(ROOT_DIR, '.venv', 'Scripts', 'python.exe');
-  if (fs.existsSync(venvWin)) return venvWin;
-  const venvUnix = path.join(ROOT_DIR, '.venv', 'bin', 'python');
-  if (fs.existsSync(venvUnix)) return venvUnix;
-  return 'python';
+  for (const parts of [['Scripts', 'python.exe'], ['bin', 'python']]) {
+    const binary = path.join(ROOT_DIR, '.venv', ...parts);
+    if (fs.existsSync(binary)) return binary;
+  }
+  return process.platform === 'win32' ? 'python' : 'python3';
 }
-
+function readJson(filePath: string, fallback: any): any {
+  try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); }
+  catch { return fallback; }
+}
+function prefs() {
+  return mergePrefs({ theme: 'escuro', options: { output_dir: OUTPUT_DIR } }, readJson(PREFS_PATH, {}));
+}
+function savePrefs(patch: any): boolean {
+  const next = mergePrefs(prefs(), patch);
+  fs.mkdirSync(USER_DIR, { recursive: true });
+  fs.writeFileSync(`${PREFS_PATH}.tmp`, JSON.stringify(next, null, 2), 'utf8');
+  fs.renameSync(`${PREFS_PATH}.tmp`, PREFS_PATH);
+  return true;
+}
+function send(channel: string, value: any) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
+}
+function pythonInfo(action: string): Promise<any> {
+  return new Promise(resolve => {
+    const proc = spawn(getPythonPath(), ['-m', 'lauda.electron_bridge', action], {
+      cwd: ROOT_DIR, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' },
+    });
+    let output = '';
+    let errors = '';
+    const timer = setTimeout(() => {
+      proc.kill();
+      resolve({ error: 'O diagnóstico excedeu o tempo de espera.', models: [], available: false });
+    }, 60000);
+    proc.stdout.on('data', chunk => { output += chunk.toString('utf8'); });
+    proc.stderr.on('data', chunk => { errors += chunk.toString('utf8'); });
+    proc.on('error', err => { clearTimeout(timer); resolve({ error: err.message, models: [], available: false }); });
+    proc.on('close', () => {
+      clearTimeout(timer);
+      try { resolve(JSON.parse(output.trim())); }
+      catch { resolve({ error: errors.trim() || 'Resposta inválida do Python.', models: [], available: false }); }
+    });
+  });
+}
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    minWidth: 960,
-    minHeight: 640,
-    title: 'Lauda Local',
-    autoHideMenuBar: true,
-    backgroundColor: '#0F1218',
+    width: 1200, height: 800, minWidth: 960, minHeight: 640,
+    title: 'Lauda Local', autoHideMenuBar: true, backgroundColor: '#0F1218',
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
+      preload: path.join(ROOT_DIR, 'dist/electron/preload.cjs'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
     },
   });
-
-  if (IS_DEV && process.env.VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-  } else if (IS_DEV) {
-    mainWindow.loadURL('http://localhost:5173');
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
-  }
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+  mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  if (DEV_URL) void mainWindow.loadURL(DEV_URL);
+  else void mainWindow.loadFile(path.join(ROOT_DIR, 'dist/renderer/index.html'));
 }
-
 app.whenReady().then(() => {
   createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
-
-// IPC Handlers
+app.on('before-quit', () => { currentWorker?.stdin?.write('cancel\n'); });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
 ipcMain.handle('select-file', async (_, filters) => {
   if (!mainWindow) return null;
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],
-    filters: filters || [
-      { name: 'Arquivos de Mídia', extensions: ['mp4', 'mkv', 'avi', 'mov', 'webm', 'mp3', 'wav', 'm4a', 'flac', 'ogg'] },
-      { name: 'Todos os Arquivos', extensions: ['*'] }
-    ]
+    filters: filters || [{ name: 'Áudio e vídeo', extensions: ['mp4', 'mkv', 'avi', 'mov', 'webm', 'mp3', 'wav', 'm4a', 'flac', 'ogg'] }, { name: 'Todos', extensions: ['*'] }],
   });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  return result.filePaths[0];
+  return result.canceled ? null : result.filePaths[0];
 });
-
 ipcMain.handle('select-folder', async () => {
   if (!mainWindow) return null;
-  const result = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openDirectory']
-  });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  return result.filePaths[0];
+  const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
+  return result.canceled ? null : result.filePaths[0];
 });
-
-ipcMain.handle('get-prefs', async () => {
-  try {
-    if (fs.existsSync(PREFS_PATH)) {
-      const content = fs.readFileSync(PREFS_PATH, 'utf-8');
-      return JSON.parse(content);
-    }
-  } catch (err) {
-    console.error('Erro ao ler prefs:', err);
-  }
-  return { theme: 'auto', options: {} };
+ipcMain.handle('get-prefs', () => prefs());
+ipcMain.handle('save-prefs', (_, patch) => savePrefs(patch));
+ipcMain.handle('get-history', () => historyItems(readJson(HISTORY_PATH, [])));
+ipcMain.handle('clear-history', () => {
+  fs.mkdirSync(USER_DIR, { recursive: true });
+  fs.writeFileSync(HISTORY_PATH, '[]', 'utf8');
+  return true;
 });
-
-ipcMain.handle('save-prefs', async (_, prefs) => {
-  try {
-    if (!fs.existsSync(USER_LAUDA_DIR)) {
-      fs.mkdirSync(USER_LAUDA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(PREFS_PATH, JSON.stringify(prefs, null, 2), 'utf-8');
-    return true;
-  } catch (err) {
-    console.error('Erro ao salvar prefs:', err);
-    return false;
-  }
+ipcMain.handle('get-hardware-info', () => pythonInfo('hardware'));
+ipcMain.handle('list-ollama-models', () => pythonInfo('models'));
+ipcMain.handle('get-output-files', (_, dirPath) => outputFiles(dirPath));
+ipcMain.handle('read-file', (_, filePath) => {
+  try { return fs.readFileSync(filePath, 'utf8'); } catch { return ''; }
 });
-
-ipcMain.handle('get-history', async () => {
-  try {
-    if (fs.existsSync(HISTORY_PATH)) {
-      const content = fs.readFileSync(HISTORY_PATH, 'utf-8');
-      return JSON.parse(content);
-    }
-  } catch (err) {
-    console.error('Erro ao ler historico:', err);
-  }
-  return [];
-});
-
-ipcMain.handle('clear-history', async () => {
-  try {
-    if (fs.existsSync(HISTORY_PATH)) {
-      fs.writeFileSync(HISTORY_PATH, JSON.stringify([]), 'utf-8');
-    }
-    return true;
-  } catch (err) {
-    console.error('Erro ao limpar historico:', err);
-    return false;
-  }
-});
-
-ipcMain.handle('get-hardware-info', async () => {
-  return new Promise((resolve) => {
-    const python = getPythonPath();
-    const script = `
-import json, sys
-from lauda.hardware import detect_hardware, assess_machine
-try:
-    hw = detect_hardware()
-    assessment = assess_machine(hw)
-    res = {
-        "cpu_count": hw.cpu_count,
-        "ram_gb": round(hw.ram_gb, 1),
-        "gpus": [{"name": g.name, "vram_gb": round(g.vram_gb, 1), "vendor": g.vendor} for g in hw.gpus],
-        "primary_gpu": hw.primary_gpu.name if hw.primary_gpu else None,
-        "recommendation": assessment.recommended_preset
-    }
-    print(json.dumps(res))
-except Exception as e:
-    print(json.dumps({"error": str(e)}))
-`;
-    const proc = spawn(python, ['-c', script], { cwd: ROOT_DIR });
-    let output = '';
-    proc.stdout.on('data', (d) => { output += d.toString(); });
-    proc.on('close', () => {
-      try {
-        resolve(JSON.parse(output.trim()));
-      } catch {
-        resolve({ cpu_count: 8, ram_gb: 16, gpus: [], primary_gpu: null, recommendation: 'equilibrado' });
-      }
-    });
-  });
-});
-
-ipcMain.handle('get-output-files', async (_, dirPath) => {
-  try {
-    if (!dirPath || !fs.existsSync(dirPath)) return [];
-    const files = fs.readdirSync(dirPath);
-    return files
-      .filter((f) => f.endsWith('.txt') || f.endsWith('.srt') || f.endsWith('.vtt') || f.endsWith('.json'))
-      .map((f) => ({
-        path: path.join(dirPath, f),
-        name: f,
-        type: path.extname(f).replace('.', '')
-      }));
-  } catch (err) {
-    console.error('Erro ao ler pasta de saida:', err);
-    return [];
-  }
-});
-
-ipcMain.handle('read-file', async (_, filePath) => {
-  try {
-    if (fs.existsSync(filePath)) {
-      return fs.readFileSync(filePath, 'utf-8');
-    }
-  } catch (err) {
-    console.error('Erro ao ler arquivo:', err);
-  }
-  return '';
-});
-
-ipcMain.handle('open-path', async (_, targetPath) => {
-  try {
-    if (targetPath) {
-      await shell.openPath(targetPath);
-      return true;
-    }
-  } catch (err) {
-    console.error('Erro ao abrir caminho:', err);
-  }
-  return false;
-});
-
-ipcMain.handle('get-logs', async () => {
-  const appLogPath = path.join(LOGS_DIR, 'lauda.log');
-  const workerLogPath = path.join(LOGS_DIR, 'lauda-worker.log');
-  let appLog = '';
-  let workerLog = '';
-  try {
-    if (fs.existsSync(appLogPath)) appLog = fs.readFileSync(appLogPath, 'utf-8');
-    if (fs.existsSync(workerLogPath)) workerLog = fs.readFileSync(workerLogPath, 'utf-8');
-  } catch {}
-  return { appLog, workerLog };
-});
-
-ipcMain.handle('list-ollama-models', async () => {
-  return new Promise((resolve) => {
-    const python = getPythonPath();
-    const script = `
-import json
-from lauda.summarize import list_models
-try:
-    models = list_models()
-    print(json.dumps({"models": models, "available": True}))
-except Exception as e:
-    print(json.dumps({"models": [], "available": False}))
-`;
-    const proc = spawn(python, ['-c', script], { cwd: ROOT_DIR });
-    let output = '';
-    proc.stdout.on('data', (d) => { output += d.toString(); });
-    proc.on('close', () => {
-      try {
-        resolve(JSON.parse(output.trim()));
-      } catch {
-        resolve({ models: [], available: false });
-      }
-    });
-  });
-});
-
-ipcMain.handle('cancel-job', async () => {
-  if (currentWorkerProcess) {
-    try {
-      currentWorkerProcess.kill('SIGTERM');
-      currentWorkerProcess = null;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-});
-
-ipcMain.handle('run-job', async (_, jobOptions) => {
-  if (currentWorkerProcess) {
-    return { success: false, error: 'Um trabalho já está em andamento.' };
-  }
-
-  const tempJobFile = path.join(os.tmpdir(), `lauda_job_${Date.now()}.json`);
-  const tempResultFile = path.join(os.tmpdir(), `lauda_result_${Date.now()}.json`);
-
-  const jobPayload = {
-    options: jobOptions,
-    result_path: tempResultFile,
-    checkpoint_root: path.join(USER_LAUDA_DIR, 'checkpoints'),
-    resume: true
+ipcMain.handle('open-path', async (_, targetPath) => targetPath ? (await shell.openPath(targetPath)) === '' : false);
+ipcMain.handle('get-logs', () => {
+  const read = (name: string) => {
+    try { return fs.readFileSync(path.join(USER_DIR, 'logs', name), 'utf8'); } catch { return ''; }
   };
-
-  fs.writeFileSync(tempJobFile, JSON.stringify(jobPayload, null, 2), 'utf-8');
-
-  const python = getPythonPath();
-  const proc = spawn(python, ['-m', 'lauda.worker', tempJobFile], {
-    cwd: ROOT_DIR,
-    env: { ...process.env, PYTHONUNBUFFERED: '1' }
+  return { appLog: read('lauda.log'), workerLog: read('lauda-worker.log') };
+});
+ipcMain.handle('cancel-job', () => new Promise<boolean>(resolve => {
+  const worker = currentWorker;
+  if (!worker) { resolve(false); return; }
+  worker.once('close', () => resolve(true));
+  worker.stdin?.write('cancel\n');
+}));
+ipcMain.handle('run-job', (_, options) => {
+  if (currentWorker) return { success: false, error: 'Um trabalho já está em andamento.' };
+  const saved = prefs();
+  const jobOptions = {
+    ...options, output_dir: options.output_dir || saved.options.output_dir,
+    limits: saved.limits,
+    ollama_model: saved.ollama_model || process.env.OLLAMA_MODEL || 'qwen3:14b',
+  };
+  if (saved.ollama_think) jobOptions.ollama_think = saved.ollama_think;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lauda-job-'));
+  const jobFile = path.join(tempDir, 'job.json');
+  fs.writeFileSync(jobFile, JSON.stringify(jobOptions), 'utf8');
+  const proc = spawn(getPythonPath(), ['-m', 'lauda.electron_bridge', 'run', jobFile], {
+    cwd: ROOT_DIR, windowsHide: true,
+    env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
   });
-
-  currentWorkerProcess = proc;
-
-  const rl = readline.createInterface({ input: proc.stdout });
-
-  rl.on('line', (line) => {
+  currentWorker = proc;
+  let terminalEvent = false;
+  let errors = '';
+  const lines = readline.createInterface({ input: proc.stdout });
+  proc.stderr.on('data', chunk => { errors = (errors + chunk.toString('utf8')).slice(-8000); });
+  lines.on('line', line => {
     try {
-      const event = JSON.parse(line.trim());
-      if (event.t === 'progress') {
-        mainWindow?.webContents.send('job-progress', event);
-      } else if (event.t === 'done') {
-        mainWindow?.webContents.send('job-done', event);
-      } else if (event.t === 'error') {
-        mainWindow?.webContents.send('job-error', event);
+      const event = JSON.parse(line);
+      if (event.t === 'progress') send('job-progress', event);
+      else if (['done', 'error', 'cancelled'].includes(event.t)) {
+        terminalEvent = true;
+        if (event.t !== 'cancelled') send(`job-${event.t}`, event);
       }
-    } catch {
-      // Ignorar linhas nao JSON
-    }
+    } catch { /* Bibliotecas nativas podem imprimir fora do protocolo. */ }
   });
-
-  proc.on('close', (code) => {
-    currentWorkerProcess = null;
-    try {
-      if (fs.existsSync(tempJobFile)) fs.unlinkSync(tempJobFile);
-    } catch {}
-
-    if (code !== 0 && code !== null) {
-      mainWindow?.webContents.send('job-error', {
-        t: 'error',
-        message: `Processo finalizado com código ${code}`
-      });
-    }
+  proc.on('error', err => {
+    terminalEvent = true;
+    send('job-error', { message: `Não foi possível iniciar o Python: ${err.message}` });
   });
-
+  proc.on('close', code => {
+    if (currentWorker === proc) currentWorker = null;
+    lines.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (!terminalEvent) send('job-error', { message: errors.trim() || `Processo encerrado sem resultado (código ${code}).` });
+  });
+  savePrefs({ options: { output_dir: jobOptions.output_dir } });
   return { success: true };
 });

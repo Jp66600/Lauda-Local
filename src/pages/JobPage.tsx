@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { JobOptions, ProgressState } from '../types';
 import { DropZone } from '../components/DropZone';
 import { ProgressBar } from '../components/ProgressBar';
@@ -13,7 +13,7 @@ interface JobPageProps {
 
 const PRESETS = [
   { id: 'equilibrado', name: 'Equilibrado (Recomendado)', model: 'large-v3-turbo', desc: 'Melhor relação entre velocidade e precisão.' },
-  { id: 'rapido', name: 'Rápido', model: 'medium', desc: 'Processamento mais veloz para áudios longos.' },
+  { id: 'rapido', name: 'Rápido', model: 'small', desc: 'Modelo menor para transcrever com menos recursos.' },
   { id: 'maximo', name: 'Máximo', model: 'large-v3', desc: 'Maior precisão em termos complexos e sotaques.' },
 ];
 
@@ -33,6 +33,8 @@ export const JobPage: React.FC<JobPageProps> = ({
   const [cueDensity, setCueDensity] = useState<'curta' | 'equilibrada' | 'longa'>('equilibrada');
   const [initialPrompt, setInitialPrompt] = useState<string>('');
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
+
+  useEffect(() => { setOutputDir(defaultOutputDir); }, [defaultOutputDir]);
 
   const handleSelectFile = async () => {
     if (window.laudaAPI) {
@@ -57,7 +59,7 @@ export const JobPage: React.FC<JobPageProps> = ({
     if (!selectedFile) return;
 
     const options: JobOptions = {
-      source_path: selectedFile,
+      input_path: selectedFile,
       output_dir: outputDir,
       model: model,
       language: language === 'auto' ? null : language,
@@ -68,7 +70,7 @@ export const JobPage: React.FC<JobPageProps> = ({
       diarize: diarize,
       summarize: summarize,
       visual: false,
-      cue_density: cueDensity,
+      subtitle_density: cueDensity,
       initial_prompt: initialPrompt || undefined,
     };
 

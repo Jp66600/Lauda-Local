@@ -29,9 +29,7 @@ export const FileTabsViewer: React.FC<FileTabsViewerProps> = ({
         fileExtensions.some((ext) => f.name.endsWith(ext))
       );
       setFiles(filtered);
-      if (filtered.length > 0 && (!activeFile || !filtered.some((f) => f.path === activeFile.path))) {
-        setActiveFile(filtered[0]);
-      }
+      setActiveFile(filtered.find((file) => file.path === activeFile?.path) || filtered[0] || null);
     } catch (err) {
       console.error(err);
     } finally {

@@ -16,9 +16,12 @@ Python 3.12 puro, sem servidor e sem nuvem. Um arquivo de áudio ou vídeo entra
 saem um laudo `.txt`, o texto corrido, um `.json` e a legenda `.srt` — que é
 o `[BLOCO B]` do laudo noutro formato. O `.vtt` sai se for pedido.
 
-**Não é uma aplicação web.** A interface é uma janela nativa em Tkinter. Não há
-HTML, CSS, JavaScript, Electron nem React em lugar nenhum — quem chegar supondo
-o contrário vai propor a solução errada.
+O projeto original usa uma janela nativa Tkinter. Este fork mantém também a
+interface React/Electron em `src/*.tsx`, `src/components/`, `src/pages/` e
+`electron/`. O preload CommonJS isolado expõe apenas os métodos de IPC; o
+processo principal chama `lauda.electron_bridge`, que reutiliza `runner.py`,
+o histórico e o pipeline. Nenhuma interface envia mídia a um servidor.
+As seções abaixo detalham a janela nativa e o backend compartilhado.
 
 | | |
 |---|---|
@@ -26,7 +29,7 @@ o contrário vai propor a solução errada.
 | Leitura de mídia | ffmpeg / ffprobe, sempre por lista de argumentos, nunca por shell |
 | Quem fala | SpeechBrain ECAPA (sem token) ou pyannote (com token) |
 | Resumo opcional | Ollama local, `qwen3:14b` |
-| Interface | Tkinter, com widgets próprios desenhados em Canvas |
+| Interface | Tkinter com Canvas; alternativa React/Electron no fork IaKee |
 
 ---
 

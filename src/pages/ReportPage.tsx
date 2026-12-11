@@ -18,7 +18,7 @@ export const ReportPage: React.FC<ReportPageProps> = ({ outputDir }) => {
       <div className="flex-1 min-h-[500px]">
         <FileTabsViewer
           outputDir={outputDir}
-          fileExtensions={['.txt']}
+          fileExtensions={['.report.txt']}
           emptyMessage="Nenhum relatório (.txt) encontrado na pasta de saída."
         />
       </div>

@@ -86,6 +86,11 @@ class JobOptions:
     diarize: bool = False
     visual: bool = False
     summarize: bool = False
+    #: Nome da pasta do trabalho pelo assunto (Ollama). Desligado na biblioteca
+    #: e nos testes; o app e a CLI ligam.
+    auto_title: bool = False
+    #: Leva o original para a pasta do trabalho depois do zip pronto.
+    move_original: bool = False
 
     # Diarização
     diarize_backend: str = "auto"     # auto | pyannote | ecapa
@@ -203,12 +208,21 @@ class JobOptions:
         return None if self.language in ("auto", "", None) else self.language
 
 
+#: Subpasta da pasta de saída com os arquivos soltos que as abas do app leem. À
+#: vista do usuário fica só o .zip de cada trabalho.
+WORK_DIRNAME = ".arquivos"
+
+
 @dataclass(frozen=True)
 class OutputPaths:
-    """Caminhos derivados do arquivo de entrada, dentro da pasta de saída."""
+    """Caminhos derivados do arquivo de entrada, dentro da pasta de trabalho."""
 
     base_dir: Path
     stem: str
+    #: A pasta visível do trabalho em `Lauda-Transcrições/` e o nome dela. Sem
+    #: elas, o zip fica no formato antigo: `<saída>/<stem>.zip`.
+    job_dir: Path | None = None
+    job_name: str | None = None
 
     @property
     def report_txt(self) -> Path:
@@ -234,6 +248,13 @@ class OutputPaths:
     def sidecar_dir(self) -> Path:
         """Pasta para artefatos auxiliares (thumbnails da camada visual)."""
         return self.base_dir / f"{self.stem}.assets"
+
+    @property
+    def archive(self) -> Path:
+        """O .zip do trabalho: na pasta dele, ou (formato antigo) na de saída."""
+        if self.job_dir is not None:
+            return self.job_dir / f"{self.job_name or self.job_dir.name}.zip"
+        return self.base_dir.parent / f"{self.stem}.zip"
 
 
 def defaults_from_env() -> dict[str, str]:

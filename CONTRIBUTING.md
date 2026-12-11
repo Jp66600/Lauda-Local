@@ -132,8 +132,9 @@ regressão, não escolha de estilo. A versão longa está em
 
 - **`ARCHITECTURE.md`** — o mapa: onde fica cada coisa e como um trabalho corre
   do começo ao fim. Leia antes de propor mudança grande.
-- **`docs/Lauda-Local-Front-End.pdf`** — a interface por dentro (é Tkinter, não
-  existe HTML/CSS/React em lugar nenhum).
+- **`docs/Lauda-Local-Front-End.pdf`** — a interface nativa Tkinter por dentro.
+  A alternativa React/Electron deste fork está descrita no README; valide-a
+  também com `npm ci`, `npm run build` e `npm test`.
 - **`docs/Lauda-Local-Decisoes-Tecnicas.pdf`** — o porquê de cada escolha, incluindo
   as que foram recusadas e por quê.
 

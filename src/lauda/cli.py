@@ -126,6 +126,14 @@ def run_command(
     summarize: bool = typer.Option(
         False, "--summarize", help="Bloco de resumo via Ollama local, se disponível."
     ),
+    mover_original: bool = typer.Option(
+        True, "--mover-original/--nao-mover-original",
+        help="Levar o original para Lauda-Transcrições/<assunto>_<data>/ no fim.",
+    ),
+    titulo_auto: bool = typer.Option(
+        True, "--titulo-auto/--sem-titulo-auto",
+        help="Nomear a pasta do trabalho pelo assunto (Ollama local).",
+    ),
     cpu: int = typer.Option(
         100, "--cpu", min=10, max=100, help="Limite de CPU em % (vira nº de threads)."
     ),
@@ -199,6 +207,8 @@ def run_command(
             write_json=json_out,
             visual=visual,
             summarize=summarize,
+            auto_title=titulo_auto,
+            move_original=mover_original,
             top_words=top_words,
             keep_temp=keep_temp,
             initial_prompt=initial_prompt,
@@ -491,6 +501,76 @@ def disco_command(
             f"[dim]Pontos de retomada ocupam {format_size(pontos)}. "
             "Limpe com: lauda checkpoints --limpar[/dim]"
         )
+
+
+#: Títulos do modo de teste de `reorganizar`, para o `--aplicar` criar
+#: exatamente as pastas que foram mostradas (o modelo não repete palavra por
+#: palavra). Chave: hash do texto da transcrição.
+TITLE_CACHE = Path.home() / ".lauda" / "titulos-reorganizar.json"
+
+
+@app.command("reorganizar")
+def reorganizar_command(
+    de: Path = typer.Option(..., "--de", help="Pasta antiga de saída do Lauda."),
+    midia: list[Path] = typer.Option(
+        [], "--midia", help="Pasta onde procurar os originais (pode repetir)."
+    ),
+    para: Path = typer.Option(
+        ..., "--para", help="A pasta Lauda-Transcrições de destino."
+    ),
+    aplicar: bool = typer.Option(
+        False, "--aplicar", help="Executa. Sem isto, só mostra o que faria."
+    ),
+) -> None:
+    """Reorganiza trabalhos antigos em Lauda-Transcrições/<assunto>_<data>/."""
+    _fix_console_encoding()
+    from . import summarize
+    from .reorganize import apply, describe, plan, remove_empty_dirs
+
+    opcoes = JobOptions(input_path=Path("-"), output_dir=Path("-"))
+    # Um Ollama ligado para o lote todo, e não um por trabalho.
+    _ok, proc = summarize.ensure_ollama(opcoes)
+    motivos: list[str] = []
+
+    import hashlib
+    import json
+
+    try:
+        guardados: dict[str, str | None] = json.loads(TITLE_CACHE.read_text("utf-8"))
+    except (OSError, ValueError):
+        guardados = {}
+
+    def titulo(texto: str) -> str | None:
+        chave = hashlib.sha256(texto.encode("utf-8")).hexdigest()
+        if chave in guardados:
+            return guardados[chave]
+        valor, motivo = summarize.suggest_title(texto, opcoes)
+        if valor is None:
+            motivos.append(motivo)
+        guardados[chave] = valor
+        return valor
+
+    try:
+        trabalhos = plan(de, list(midia), para, titulo)
+    finally:
+        summarize.stop_ollama(proc)
+    try:
+        TITLE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        TITLE_CACHE.write_text(json.dumps(guardados, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        console.print(f"[yellow]Não guardei os títulos: {exc}[/yellow]")
+
+    for linha in describe(trabalhos):
+        console.print(linha, markup=False, highlight=False)
+    if motivos:
+        console.print(f"[yellow]{len(motivos)} sem assunto (nome provisório): {motivos[0]}[/yellow]")
+    if not aplicar:
+        console.print("\n[bold]Modo de teste:[/bold] nada foi mexido. Use --aplicar para executar.")
+        return
+    for linha in apply(trabalhos):
+        console.print(linha, markup=False, highlight=False)
+    if remove_empty_dirs(de):
+        console.print(f"Pasta antiga vazia foi para a lixeira: {de}", markup=False)
 
 
 @app.command("models")

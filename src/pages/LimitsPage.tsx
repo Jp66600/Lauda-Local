@@ -53,7 +53,7 @@ export const LimitsPage: React.FC = () => {
             <span>Processador (CPU)</span>
           </div>
           <div className="text-xl font-bold text-lauda-ink font-mono">
-            {hwInfo ? `${hwInfo.cpu_count} Núcleos` : 'Medindo...'}
+            {hwInfo?.cpu_count ? `${hwInfo.cpu_count} Núcleos` : loading ? 'Medindo...' : 'Indisponível'}
           </div>
           <p className="text-[11px] text-lauda-inkSoft">Suporta aceleração CTranslate2 multithread</p>
         </div>
@@ -64,9 +64,9 @@ export const LimitsPage: React.FC = () => {
             <span>Memória RAM</span>
           </div>
           <div className="text-xl font-bold text-lauda-ink font-mono">
-            {hwInfo ? `${hwInfo.ram_gb} GB` : 'Medindo...'}
+            {hwInfo?.ram_gb ? `${hwInfo.ram_gb} GB` : loading ? 'Medindo...' : 'Indisponível'}
           </div>
-          <p className="text-[11px] text-lauda-inkSoft">Disponível para carregamento de modelos</p>
+          <p className="text-[11px] text-lauda-inkSoft">Memória total instalada</p>
         </div>
 
         <div className="bg-lauda-paper rounded-xl border border-lauda-line p-4 space-y-2">
@@ -76,8 +76,8 @@ export const LimitsPage: React.FC = () => {
           </div>
           <div className="text-sm font-bold text-lauda-ink font-mono truncate">
             {hwInfo && hwInfo.gpus && hwInfo.gpus.length > 0
-              ? `${hwInfo.gpus[0].name} (${hwInfo.gpus[0].vram_gb} GB)`
-              : 'NVIDIA/AMD Acelerada'}
+              ? `${hwInfo.gpus[0].name}${hwInfo.gpus[0].vram_gb ? ` (${hwInfo.gpus[0].vram_gb} GB)` : ''}`
+              : loading ? 'Medindo...' : 'Nenhuma placa identificada'}
           </div>
           <p className="text-[11px] text-lauda-inkSoft">Execução via CUDA / DirectML</p>
         </div>
@@ -88,10 +88,10 @@ export const LimitsPage: React.FC = () => {
         <h4 className="font-bold text-xs text-lauda-ink">Recomendação Automática para este Computador</h4>
         <div className="p-4 rounded-xl bg-lauda-accent/10 border border-lauda-accent/30 text-xs text-lauda-ink space-y-1">
           <p className="font-bold text-lauda-accent">
-            Preset Sugerido: <span className="uppercase">{hwInfo?.recommendation || 'equilibrado'}</span>
+            {hwInfo?.error || hwInfo?.headline || (loading ? 'Avaliando a máquina...' : 'Diagnóstico indisponível')}
           </p>
           <p className="text-lauda-inkSoft">
-            Sua máquina tem capacidade excelente para executar modelos <code className="bg-lauda-surface px-1 py-0.5 rounded">large-v3-turbo</code> sem sobrecarregar a memória RAM ou GPU.
+            {hwInfo?.advice?.join(' ') || 'O motor escolhe CPU ou GPU e ajusta o modelo conforme os recursos disponíveis.'}
           </p>
         </div>
       </div>
