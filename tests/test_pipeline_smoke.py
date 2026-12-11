@@ -222,3 +222,21 @@ def test_resume_desligado_ignora_o_ponto(tone_wav: Path, tmp_path: Path):
         options, resume=False, checkpoint_root=tmp_path / "checkpoints"
     )
     assert not any("Retomado" in aviso for aviso in result.partial_failures)
+
+
+def test_resumo_da_sinal_de_vida_ate_terminar(monkeypatch):
+    import time
+
+    from lauda import pipeline
+
+    monkeypatch.setattr(pipeline, '_SUMMARY_HEARTBEAT', 0.01)
+    events = []
+    with pipeline._summary_progress(lambda *args: events.append(args)):
+        deadline = time.monotonic() + 2
+        while len(events) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert len(events) >= 2
+    assert all(event[0] == 'summarize' for event in events)
+    count = len(events)
+    time.sleep(0.03)
+    assert len(events) == count, 'não reporta mais depois que o resumo termina'

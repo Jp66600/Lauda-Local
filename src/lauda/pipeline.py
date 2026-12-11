@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import platform
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -62,6 +63,28 @@ log = logging.getLogger("lauda.pipeline")
 
 #: callback(stage_key, fraction_0_a_1, mensagem)
 ProgressFn = Callable[[str, float, str], None]
+_SUMMARY_HEARTBEAT = 15.0
+
+
+@contextmanager
+def _summary_progress(report: ProgressFn) -> Iterator[None]:
+    """Ollama pode pensar por minutos; o supervisor precisa distinguir isso de travar."""
+    stop = threading.Event()
+    started = time.monotonic()
+    report("summarize", 0.9, "Gerando resumo com o Ollama local...")
+
+    def heartbeat() -> None:
+        while not stop.wait(_SUMMARY_HEARTBEAT):
+            elapsed = round(time.monotonic() - started)
+            report("summarize", 0.9, f"Aguardando o resumo do Ollama ({elapsed}s)...")
+
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 STAGES: tuple[tuple[str, str], ...] = (
     ("probe", "Lendo metadados"),
@@ -399,7 +422,8 @@ def process_media(
 
     # --------------------------------------------------------------- resumo --
     if options.summarize:
-        result.summary = summarize_transcript(result.text, options)
+        with _summary_progress(report_progress):
+            result.summary = summarize_transcript(result.text, options)
         if not result.summary.available and result.summary.reason:
             partial_failures.append(f"Resumo local: {result.summary.reason}")
     else:
