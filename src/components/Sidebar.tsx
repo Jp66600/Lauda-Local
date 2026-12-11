@@ -1,4 +1,5 @@
 import React from 'react';
+import { version } from '../../package.json';
 import { PageKey } from '../types';
 import {
   FileAudio,
@@ -41,7 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) =
             <h1 className="font-bold text-sm tracking-tight text-lauda-ink leading-none">
               Lauda Local
             </h1>
-            <span className="text-[10px] text-lauda-inkSoft font-medium">v0.10.0</span>
+            <span className="text-[10px] text-lauda-inkSoft font-medium">v{version}</span>
           </div>
         </div>
 
