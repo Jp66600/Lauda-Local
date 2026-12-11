@@ -29,6 +29,8 @@ log = logging.getLogger("lauda.summarize")
 #: Checar se o servidor existe é rápido; gerar texto não é.
 _PROBE_TIMEOUT = 5.0
 _GENERATE_TIMEOUT = 600.0
+_THINK_TIMEOUT = 3600.0
+_THINK_NUM_CTX = 32768
 
 #: Acima disto a transcrição é resumida em pedaços antes do resumo final.
 _CHUNK_CHARS = 9000
@@ -205,6 +207,23 @@ def _pull_label(status: str, feito: object, total: object) -> str:
     ).replace(".", ",")
 
 
+def _think_value(level: str, model: str) -> bool | str:
+    """Traduz a preferência para os controles de raciocínio do Ollama.
+
+    Omitir `think` usa o padrão do modelo: não desliga o raciocínio.
+    gpt-oss não desliga; nele `off` usa o menor nível disponível.
+    """
+    level = (level or "off").strip().lower()
+    leveled = model.lower().split("/")[-1].startswith("gpt-oss")
+    if level in ("off", "false", "0", "no"):
+        return "low" if leveled else False
+    if level in ("max", "on", "true", "1", "yes"):
+        return "high" if leveled else True
+    if level in ("low", "medium", "high"):
+        return level if leveled else True
+    raise ValueError(f"Nível de raciocínio desconhecido: {level!r}.")
+
+
 def _chat(
     options: JobOptions,
     prompt: str,
@@ -219,8 +238,10 @@ def _chat(
     para um título curto, pensar só gasta tempo.
     """
     url = _safe_url(options.ollama_host, "/api/chat")
+    modelo = model or options.ollama_model
+    selected_think = _think_value(options.ollama_think, modelo) if think is None else think
     corpo: dict[str, Any] = {
-        "model": model or options.ollama_model,
+        "model": modelo,
         "stream": False,
         "format": "json",
         "options": {"temperature": 0.2},
@@ -229,15 +250,17 @@ def _chat(
             {"role": "user", "content": prompt},
         ],
     }
-    if think is not None:
-        corpo["think"] = think
+    corpo["think"] = selected_think
+    reasoning = selected_think is not False
+    if reasoning:
+        corpo["options"]["num_ctx"] = _THINK_NUM_CTX
     body = json.dumps(corpo).encode("utf-8")
 
     request = urllib.request.Request(
         url, data=body, headers={"Content-Type": "application/json"}, method="POST"
     )
     with urllib.request.urlopen(
-        request, timeout=timeout or _GENERATE_TIMEOUT
+        request, timeout=timeout or (_THINK_TIMEOUT if reasoning else _GENERATE_TIMEOUT)
     ) as response:
         payload = json.loads(response.read().decode("utf-8"))
     return str((payload.get("message") or {}).get("content", ""))

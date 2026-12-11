@@ -126,6 +126,11 @@ def run_command(
     summarize: bool = typer.Option(
         False, "--summarize", help="Bloco de resumo via Ollama local, se disponível."
     ),
+    think: str | None = typer.Option(
+        None, "--think",
+        help="Raciocínio do resumo: off, low, medium, high ou max "
+        "(padrão: OLLAMA_THINK ou off). Pensar deixa o resumo mais lento.",
+    ),
     mover_original: bool = typer.Option(
         True, "--mover-original/--nao-mover-original",
         help="Levar o original para Lauda-Transcrições/<assunto>_<data>/ no fim.",
@@ -207,6 +212,7 @@ def run_command(
             write_json=json_out,
             visual=visual,
             summarize=summarize,
+            ollama_think=think if think is not None else os.environ.get("OLLAMA_THINK", "off"),
             auto_title=titulo_auto,
             move_original=mover_original,
             top_words=top_words,

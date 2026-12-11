@@ -383,3 +383,42 @@ def test_titulo_tem_prazo_curto(fake_ollama: str, tmp_path: Path, monkeypatch):
     monkeypatch.setattr(summarize, "_chat", chat)
     suggest_title(_FALA, _options(fake_ollama, tmp_path))
     assert prazos and prazos[0] is not None and prazos[0] <= 120
+
+
+def test_raciocinio_desligado_manda_false(fake_ollama: str, tmp_path: Path):
+    summarize_transcript('Texto.', _options(fake_ollama, tmp_path))
+    assert _FakeOllama.last_body['think'] is False
+    assert 'num_ctx' not in _FakeOllama.last_body['options']
+
+
+def test_raciocinio_max_liga_think_no_qwen(fake_ollama: str, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(_FakeOllama, 'models', [{'name': 'qwen3:14b'}])
+    options = _options(fake_ollama, tmp_path, model='qwen3:14b')
+    options.ollama_think = 'max'
+    assert summarize_transcript('Texto.', options).available
+    assert _FakeOllama.last_body['think'] is True
+    assert _FakeOllama.last_body['options']['num_ctx'] >= 16384
+
+
+@pytest.mark.parametrize('level, expected', [('off', 'low'), ('low', 'low'), ('medium', 'medium'), ('high', 'high'), ('max', 'high')])
+def test_niveis_do_gpt_oss(fake_ollama: str, tmp_path: Path, monkeypatch, level, expected):
+    monkeypatch.setattr(_FakeOllama, 'models', [{'name': 'gpt-oss:20b'}])
+    options = _options(fake_ollama, tmp_path, model='gpt-oss:20b')
+    options.ollama_think = level
+    assert summarize_transcript('Texto.', options).available
+    assert _FakeOllama.last_body['think'] == expected
+
+
+def test_raciocinio_invalido_e_recusado(tmp_path: Path):
+    with pytest.raises(ValueError, match='Raciocinio'):
+        JobOptions(input_path=tmp_path, output_dir=tmp_path, ollama_think='turbo')
+
+
+def test_titulo_continua_rapido_com_raciocinio_maximo(fake_ollama: str, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(_FakeOllama, 'answer', {'titulo': 'Orçamento da obra'})
+    options = _options(fake_ollama, tmp_path)
+    options.ollama_think = 'max'
+    title, _reason = suggest_title(_FALA, options)
+    assert title == 'Orçamento da obra'
+    assert _FakeOllama.last_body['think'] is False
+    assert 'num_ctx' not in _FakeOllama.last_body['options']

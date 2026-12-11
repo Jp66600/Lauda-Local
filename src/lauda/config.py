@@ -9,6 +9,9 @@ from pathlib import Path
 from .cues import DEFAULT_DENSITY
 from .limits import ResourceLimits
 
+#: Niveis de raciocinio aceitos para o resumo via Ollama (campo `think`).
+THINK_CHOICES: tuple[str, ...] = ("off", "low", "medium", "high", "max")
+
 MODEL_CHOICES: tuple[str, ...] = (
     "tiny",
     "base",
@@ -129,11 +132,21 @@ class JobOptions:
     ollama_fallback_model: str = field(
         default_factory=lambda: os.environ.get("OLLAMA_FALLBACK_MODEL", "qwen3:8b")
     )
+    #: Raciocinio do modelo no resumo: off (padrao, mais rapido), max
+    #: (o maximo que o modelo aceita) ou low/medium/high (modelos com niveis,
+    #: como o gpt-oss). Pensar deixa o resumo bem mais lento.
+    ollama_think: str = field(default_factory=lambda: os.environ.get("OLLAMA_THINK", "off"))
 
     def __post_init__(self) -> None:
         self.input_path = Path(self.input_path).expanduser().resolve()
         self.output_dir = Path(self.output_dir).expanduser().resolve()
         self.models_dir = Path(self.models_dir).expanduser().resolve()
+        self.ollama_think = (self.ollama_think or "off").strip().lower()
+        if self.ollama_think not in THINK_CHOICES:
+            raise ValueError(
+                f"Raciocinio desconhecido: {self.ollama_think!r}. "
+                f"Use um destes: {', '.join(THINK_CHOICES)}."
+            )
         # Aceita caminho local para um modelo CTranslate2 já convertido.
         if self.model not in MODEL_CHOICES and not Path(self.model).exists():
             raise ValueError(
