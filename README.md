@@ -2,7 +2,7 @@
 
 Este fork IaKee integra o projeto original até `6a8deed` e usa **React,
 TypeScript e Electron como interface desktop principal**, na versão
-**0.21.0-beta** do fork. O motor de transcrição continua sendo Python e roda
+**0.22.0-beta** do fork. O motor de transcrição continua sendo Python e roda
 em um processo separado. Não é necessário abrir um navegador nem manter um
 servidor web para usar o aplicativo.
 
@@ -24,6 +24,13 @@ configuração e download de modelos Ollama, geração de legendas antigas,
 histórico, logs e reorganização com prévia. A prévia é conferida novamente ao
 aplicar; originais só são movidos se a opção for marcada, e cópias antigas são
 preservadas. Os resultados continuam compatíveis com os formatos anteriores.
+
+A fila pode ser pausada por inteiro e reordenada por arraste ou pelas setas,
+sem reiniciar o arquivo em andamento. Em **Agendar execução da fila**, escolha
+a data e hora local. A opção de abertura automática usa o Agendador do Windows;
+requer o computador ligado e a sessão do usuário iniciada. Acordar o PC é
+opcional e depende das configurações de energia. Veja [fila e agendamento](docs/FILA-AGENDAMENTO.md)
+e a [revisão de dev_iakee](docs/REVISAO-DEV-IAKEE.md).
 
 O Tkinter continua disponível por `Lauda Local Tkinter.bat`,
 `lauda app --tkinter` ou `python -m lauda.desktop`. Os PDFs abaixo descrevem

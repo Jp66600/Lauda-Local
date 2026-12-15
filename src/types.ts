@@ -1,5 +1,5 @@
 import type { LaudaAPI } from '../electron/contracts';
-export type { JobOptions, ResourceLimits, Preferences, HardwareInfo, OutputFileEntry, HistoryItem, QueueState, QueueItem, TaskAction, TaskProgress, TaskResult, Density, ThinkLevel } from '../electron/contracts';
+export type { JobOptions, ResourceLimits, Preferences, HardwareInfo, OutputFileEntry, HistoryItem, QueueState, QueueItem, QueueSchedule, TaskAction, TaskProgress, TaskResult, Density, ThinkLevel } from '../electron/contracts';
 declare global { interface Window { laudaAPI?: LaudaAPI } }
 export type PageKey = 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help';
 export interface ProgressState { isProcessing: boolean; stage: string; fraction: number; message: string; error?: string; doneResult?: string }

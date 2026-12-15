@@ -16,7 +16,7 @@ const titles: Record<PageKey, string> = { job: 'Novo Trabalho', report: 'Relató
 export const App: React.FC = () => {
   const [page, setPage] = useState<PageKey>('job');
   const [prefs, setPrefs] = useState<Preferences>(defaults);
-  const [queue, setQueue] = useState<QueueState>({ items: [], running: false, activeId: null });
+  const [queue, setQueue] = useState<QueueState>({ items: [], running: false, paused: false, activeId: null, schedule: null });
   const [task, setTask] = useState<TaskProgress | null>(null);
   const [error, setError] = useState('');
   const [systemDark, setSystemDark] = useState(matchMedia('(prefers-color-scheme: dark)').matches);
@@ -28,10 +28,11 @@ export const App: React.FC = () => {
     media.addEventListener('change', listener);
     if (!window.laudaAPI) { setError('A interface está aberta no navegador. Use o aplicativo Lauda Local para processar arquivos.'); return () => media.removeEventListener('change', listener); }
     const unsubscribe = api().onQueueChanged(setQueue);
+    const unQueueError = api().onQueueError(reportError);
     const unTask = api().onTaskProgress(setTask);
     void api().getPrefs().then(setPrefs).catch(reportError);
     void api().getQueue().then(setQueue).catch(reportError);
-    return () => { unsubscribe(); unTask(); media.removeEventListener('change', listener); };
+    return () => { unsubscribe(); unQueueError(); unTask(); media.removeEventListener('change', listener); };
   }, []);
   useEffect(() => { document.documentElement.classList.toggle('dark', darkMode); }, [darkMode]);
   async function save(patch: Partial<Preferences>) {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, clipboard } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, clipboard, powerMonitor } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -9,12 +9,14 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { historyItems, mergePrefs, outputFiles } from './storage.js';
 import { JobQueue } from './jobs.js';
-import type { JobOptions, Preferences, QueueItem, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import { WindowsQueueScheduler } from './windows-scheduler.js';
+import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 
 const SOURCE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const APP_ROOT = app.isPackaged ? app.getAppPath() : SOURCE_ROOT;
 const ROOT_DIR = app.isPackaged ? path.dirname(process.execPath) : SOURCE_ROOT;
-const USER_DIR = path.resolve(process.env.LAUDA_PROFILE_DIR || path.join(os.homedir(), '.lauda'));
+const profileArgument = process.argv.find(arg => arg.startsWith('--lauda-profile-dir='))?.slice('--lauda-profile-dir='.length);
+const USER_DIR = path.resolve(profileArgument || process.env.LAUDA_PROFILE_DIR || path.join(os.homedir(), '.lauda'));
 const PREFS_PATH = path.join(USER_DIR, 'ui.json');
 const QUEUE_PATH = path.join(USER_DIR, 'electron-queue.json');
 const HISTORY_PATH = path.join(USER_DIR, 'history.json');
@@ -29,6 +31,12 @@ const migrationPlans = new Map<string, unknown>();
 const DEFAULT_LIMITS = { cpu_percent: 60, ram_percent: 50, gpu_percent: 60, vram_percent: 80 };
 const mediaSuffixes = new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg','.opus','.wma','.aiff','.mp4','.mkv','.webm','.mov','.avi','.m4v','.mpg','.mpeg','.wmv','.ts']);
 const mediaFilters = [{ name: 'Áudio e vídeo', extensions: [...mediaSuffixes].map(ext => ext.slice(1)) }, { name: 'Todos', extensions: ['*'] }];
+const windowsScheduler = new WindowsQueueScheduler(USER_DIR, process.execPath, [...(app.isPackaged ? [] : [APP_ROOT]), `--lauda-profile-dir=${USER_DIR}`], ROOT_DIR);
+const queueFile = readJson(QUEUE_PATH, []);
+const restoredQueue: QueueItem[] | QueueStore = Array.isArray(queueFile) || queueFile?.version === 2 ? queueFile : [];
+let previousSchedule: QueueSchedule | null = !Array.isArray(restoredQueue) ? restoredQueue.schedule || null : null;
+let schedulingEdit = false;
+let backupLegacyQueue = Array.isArray(queueFile) && fs.existsSync(QUEUE_PATH);
 
 function readJson(file: string, fallback: unknown): any { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
 function writeJson(file: string, data: unknown) {
@@ -83,11 +91,19 @@ const queue = new JobQueue((options, event) => startBackend('run', options, valu
   event(value as WorkerEvent);
   if (value.t === 'done' && prefs().open_folder && value.result?.zip) void shell.openPath(path.dirname(value.result.zip));
 }), state => {
-  writeJson(QUEUE_PATH, state.items);
+  if (backupLegacyQueue) {
+    fs.copyFileSync(QUEUE_PATH, path.join(USER_DIR, `electron-queue.v1-${Date.now()}.backup.json`));
+    backupLegacyQueue = false;
+  }
+  writeJson(QUEUE_PATH, queue.persisted());
+  if (previousSchedule?.taskName && previousSchedule.id !== state.schedule?.id) {
+    void windowsScheduler.remove(previousSchedule.taskName).catch(error => send('queue-error', String(error)));
+  }
+  previousSchedule = state.schedule;
   send('queue-changed', state);
   if (quitAfterWork && !queue.busy) app.quit();
-}, readJson(QUEUE_PATH, []) as QueueItem[]);
-function idle() { if (queue.busy || queue.snapshot().running || maintenance) throw new Error('Aguarde o trabalho ou a operação em andamento.'); }
+}, restoredQueue, { canStart: () => !maintenance && !schedulingEdit && !quitAfterWork });
+function idle() { if (queue.busy || (queue.snapshot().running && !queue.snapshot().paused) || maintenance || schedulingEdit) throw new Error('Aguarde o trabalho ou a operação em andamento.'); }
 function handle(channel: string, fn: (...args: any[]) => any) {
   ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: any[]) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Origem IPC não autorizada.');
@@ -144,7 +160,7 @@ async function task(action: TaskAction, payload: Record<string, unknown>): Promi
     if (planToken) migrationPlans.delete(planToken);
     return result;
   } catch (error) { return taskWorker?.cancelled ? { ok: false, cancelled: true, message: 'Operação cancelada.' } : received ? result : { ok: false, error: String(error) }; }
-  finally { taskWorker = null; maintenance = false; send('task-progress', null); }
+  finally { taskWorker = null; maintenance = false; send('task-progress', null); queue.checkSchedule(); }
 }
 function createWindow() {
   mainWindow = new BrowserWindow({ width: 1280, height: 860, minWidth: 960, minHeight: 680, title: 'Lauda Local', autoHideMenuBar: true,
@@ -156,11 +172,11 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   mainWindow.on('close', event => {
-    if (maintenance) { event.preventDefault(); dialog.showMessageBoxSync(mainWindow!, { type: 'info', message: 'Aguarde a operação em andamento antes de fechar o Lauda.' }); return; }
+    if (maintenance || schedulingEdit) { event.preventDefault(); dialog.showMessageBoxSync(mainWindow!, { type: 'info', message: 'Aguarde a operação em andamento antes de fechar o Lauda.' }); return; }
     if (queue.busy && !quitAfterWork) {
       event.preventDefault();
       const answer = dialog.showMessageBoxSync(mainWindow!, { type: 'question', message: 'Há um arquivo em processamento.', detail: 'Fechar cancela o arquivo atual. A fila e os pontos de retomada serão preservados.', buttons: ['Continuar trabalhando', 'Cancelar e fechar'], defaultId: 0, cancelId: 0 });
-      if (answer === 1) { quitAfterWork = true; queue.stop(); }
+      if (answer === 1) { quitAfterWork = true; queue.shutdown(); }
     }
   });
   if (DEV_URL) void mainWindow.loadURL(DEV_URL); else void mainWindow.loadFile(path.join(APP_ROOT, 'dist/renderer/index.html'));
@@ -168,9 +184,14 @@ function createWindow() {
 const ownInstance = app.requestSingleInstanceLock();
 if (!ownInstance) app.quit();
 else {
-  app.on('second-instance', () => { mainWindow?.restore(); mainWindow?.show(); mainWindow?.focus(); });
-  void app.whenReady().then(createWindow);
+  app.on('second-instance', (_event, argv) => {
+    mainWindow?.restore(); mainWindow?.show(); mainWindow?.focus();
+    const token = argv.find(arg => arg.startsWith('--run-scheduled-queue='))?.split('=')[1];
+    if (token && queue.snapshot().schedule?.id === token) queue.checkSchedule();
+  });
+  void app.whenReady().then(() => { createWindow(); queue.activateScheduling(); powerMonitor.on('resume', () => queue.checkSchedule()); });
 }
+app.on('will-quit', () => queue.dispose());
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (!BrowserWindow.getAllWindows().length && ownInstance) createWindow(); });
 handle('select-file', async filters => {
@@ -205,7 +226,20 @@ handle('enqueue-jobs', (jobs: JobOptions[]) => {
   return queue.enqueue(prepared);
 });
 handle('start-queue', () => { if (maintenance) throw new Error('Aguarde a operação em andamento.'); return queue.start(); });
-handle('pause-job', paused => queue.pause(Boolean(paused))); handle('cancel-job', () => queue.cancel()); handle('stop-queue', () => queue.stop());
+handle('pause-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pauseQueue(); });
+handle('reorder-queue', ids => queue.reorderPending(ids));
+handle('cancel-queue-schedule', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.cancelSchedule(); });
+handle('schedule-queue', async (options: { startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean }) => {
+  if (maintenance || schedulingEdit) throw new Error('Aguarde a operação em andamento.');
+  let schedule = queue.planSchedule(options.startsAt, Boolean(options.launchWhenClosed), Boolean(options.wakeComputer));
+  schedulingEdit = true;
+  try {
+    if (schedule.launchWhenClosed) schedule = await windowsScheduler.register(schedule);
+    try { return queue.setSchedule(schedule); }
+    catch (error) { if (schedule.taskName) await windowsScheduler.remove(schedule.taskName); throw error; }
+  } finally { schedulingEdit = false; queue.checkSchedule(); }
+});
+handle('pause-job', paused => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pause(Boolean(paused)); }); handle('cancel-job', () => queue.cancel()); handle('stop-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.stop(); });
 handle('remove-job', id => queue.remove(String(id))); handle('clear-finished', () => queue.clearFinished());
 handle('run-task', task);
 handle('cancel-task', () => {

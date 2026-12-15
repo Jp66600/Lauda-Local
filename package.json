@@ -1,6 +1,6 @@
 {
   "name": "lauda-local-ui",
-  "version": "0.21.0-beta",
+  "version": "0.22.0-beta",
   "description": "Lauda Local — Overhaul UI React + Electron",
   "type": "module",
   "main": "dist/electron/main.js",
@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build && tsc -p tsconfig.electron.json",
     "electron:dev": "tsc -p tsconfig.electron.json && concurrently --kill-others \"vite\" \"wait-on http://localhost:5173 && electron . --dev\"",
-    "test": "tsc -p tsconfig.electron.json && node --test tests/electron.test.mjs",
+    "test": "tsc -p tsconfig.electron.json && node --test tests/electron.test.mjs tests/queue.test.mjs tests/windows-scheduler.test.mjs",
     "start": "electron ."
   },
   "dependencies": {

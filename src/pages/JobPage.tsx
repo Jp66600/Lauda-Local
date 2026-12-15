@@ -1,10 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, Square, Plus, FolderOpen, FileAudio, X, RotateCcw } from 'lucide-react';
+import { Play, Plus, FolderOpen, FileAudio, X } from 'lucide-react';
 import type { JobOptions } from '../types';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, primaryClass } from '../desktop';
-import { ProgressBar } from '../components/ProgressBar';
+import { QueuePanel } from '../components/QueuePanel';
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
-const statusLabels = { pending: 'Na fila', running: 'Processando', paused: 'Pausado', done: 'Concluído', error: 'Erro', cancelled: 'Cancelado' };
 export const JobPage: React.FC = () => {
   const desktop = useDesktop();
   const [files, setFiles] = useState<string[]>([]);
@@ -33,15 +32,9 @@ export const JobPage: React.FC = () => {
     } catch (error) { desktop.error(error); }
     finally { setAdding(false); }
   }
-  const active = desktop.queue.items.find(item => item.id === desktop.queue.activeId);
-  const pending = desktop.queue.items.filter(item => item.status === 'pending').length;
-  const action = (fn: () => Promise<unknown>) => { void fn().catch(desktop.error); };
   const disabled = Boolean(desktop.task) || adding;
   return <div className="mx-auto max-w-6xl space-y-5">
-    {active && <div className="space-y-3">
-      <ProgressBar stage={active.stage} fraction={active.fraction} message={`${active.name}: ${active.message}`} />
-      <div className="flex gap-2"><button className={buttonClass} onClick={() => action(() => api().pauseJob(active.status !== 'paused'))}><Pause size={14} />{active.status === 'paused' ? 'Retomar' : 'Pausar'}</button><button className={buttonClass} onClick={() => action(() => api().cancelJob())}><X size={14} />Cancelar atual</button><button className={buttonClass} onClick={() => action(() => api().stopQueue())}><Square size={14} />Parar fila</button></div>
-    </div>}
+    <QueuePanel />
     <div onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={event => { event.preventDefault(); setDrag(false); const paths = [...event.dataTransfer.files].map(file => api().getPathForFile(file)).filter(Boolean); void addPaths(paths); }} className={`rounded-xl border-2 border-dashed p-7 text-center ${drag ? 'border-lauda-accent bg-lauda-accent/10' : 'border-lauda-line bg-lauda-surface'}`}>
       <FileAudio className="mx-auto mb-3 text-lauda-accent" size={30} /><h2 className="font-bold">Arraste arquivos ou uma pasta de áudio e vídeo</h2><p className="mt-1 text-xs text-lauda-inkSoft">Os arquivos entram em uma fila e são processados um por vez, neste computador.</p>
       <div className="mt-4 flex justify-center gap-2"><button className={buttonClass} onClick={() => void selectFiles()}><Plus size={14} />Selecionar arquivos</button><button className={buttonClass} onClick={() => void selectFolder()}><FolderOpen size={14} />Adicionar pasta</button></div>
@@ -81,8 +74,6 @@ export const JobPage: React.FC = () => {
       </div></details>
       <div className="flex justify-end gap-2"><button type="button" className={buttonClass} disabled={!files.length || disabled} onClick={() => void enqueue(false)}><Plus size={14} />Adicionar à fila</button><button type="submit" className={primaryClass} disabled={!files.length || disabled}><Play size={14} />Processar seleção</button></div>
     </form>
-    <section className={cardClass}><div className="flex items-center justify-between"><h2 className="text-sm font-bold">Fila de processamento <span className="font-normal text-lauda-inkSoft">({pending} aguardando)</span></h2><div className="flex gap-2"><button className={buttonClass} onClick={() => action(() => api().clearFinished())}>Limpar concluídos</button><button className={primaryClass} disabled={!pending || !!active || !!desktop.task} onClick={() => action(() => api().startQueue())}><Play size={14} />Iniciar fila</button></div></div>
-      {!desktop.queue.items.length ? <p className="text-xs text-lauda-inkSoft">A fila e os pontos de retomada ficam salvos ao fechar o aplicativo.</p> : <ul className="divide-y divide-lauda-line">{desktop.queue.items.map(item => <li key={item.id} className="flex items-center gap-3 py-3 text-xs"><span className={`w-20 shrink-0 font-semibold ${item.status === 'error' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{statusLabels[item.status]}</span><div className="min-w-0 flex-1"><p className="truncate font-semibold" title={item.options.input_path}>{item.name}</p><p className="mt-1 select-text text-lauda-inkSoft">{item.message}</p></div>{item.outputs?.zip && <button className={buttonClass} onClick={() => action(() => api().revealPath(item.outputs!.zip))}>Mostrar ZIP</button>}{['error','cancelled'].includes(item.status) && <button aria-label={`Retomar ${item.name}`} className={buttonClass} onClick={() => action(async () => { await api().enqueueJobs([item.options]); await api().startQueue(); })}><RotateCcw size={14} />Retomar</button>}{item.id !== desktop.queue.activeId && <button aria-label={`Remover ${item.name} da fila`} onClick={() => action(() => api().removeJob(item.id))}><X size={15} /></button>}</li>)}</ul>}
-    </section>
+
   </div>;
 };

@@ -34,7 +34,9 @@ export interface HistoryItem {
 export interface WorkerEvent { t: string; stage?: string; fraction?: number; message?: string; kind?: string; result?: Record<string, string> }
 export type JobStatus = 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
 export interface QueueItem { id: string; name: string; options: JobOptions; status: JobStatus; stage: string; fraction: number; message: string; outputs?: Record<string, string> }
-export interface QueueState { items: QueueItem[]; running: boolean; activeId: string | null }
+export interface QueueSchedule { id: string; startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean; taskName?: string }
+export interface QueueStore { version: 2; items: QueueItem[]; paused: boolean; schedule: QueueSchedule | null }
+export interface QueueState { items: QueueItem[]; running: boolean; paused: boolean; activeId: string | null; schedule: QueueSchedule | null }
 export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
@@ -46,9 +48,13 @@ export interface LaudaAPI {
   getHistory(): Promise<HistoryItem[]>; clearHistory(): Promise<boolean>; getOutputFiles(dirPath: string): Promise<OutputFileEntry[]>;
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
   getQueue(): Promise<QueueState>; enqueueJobs(options: JobOptions[]): Promise<QueueState>; startQueue(): Promise<QueueState>;
+  pauseQueue(): Promise<QueueState>; reorderQueue(ids: string[]): Promise<QueueState>;
+  scheduleQueue(options: { startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean }): Promise<QueueState>;
+  cancelQueueSchedule(): Promise<QueueState>;
   pauseJob(paused: boolean): Promise<boolean>; cancelJob(): Promise<boolean>; stopQueue(): Promise<QueueState>;
   removeJob(id: string): Promise<QueueState>; clearFinished(): Promise<QueueState>;
   onQueueChanged(callback: (state: QueueState) => void): () => void;
+  onQueueError(callback: (message: string) => void): () => void;
   runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult>;
   cancelTask(): Promise<boolean>;
   onTaskProgress(callback: (progress: TaskProgress | null) => void): () => void;

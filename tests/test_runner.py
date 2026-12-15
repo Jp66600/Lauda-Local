@@ -400,17 +400,25 @@ def test_maquina_que_nao_deixa_congelar_avisa_em_vez_de_mentir(
     avisos: list[tuple[str, str]] = []
     pausa = threading.Event()
     pausa.set()
-    threading.Thread(
-        target=lambda: (__import__("time").sleep(0.7), pausa.clear()), daemon=True
-    ).start()
+    # O evento permanece ligado. Uma falha de suspensão não pode impedir a
+    # coleta do resultado até que alguém aperte Retomar. O limite evita que
+    # uma regressão deixe o teste preso e serve como alarme, não como retomada.
+    cancelar = threading.Event()
+    alarme = threading.Timer(10.0, cancelar.set)
+    alarme.daemon = True
+    alarme.start()
 
-    resultado, tentativas = run_with_recovery(
-        _options(entrada, tmp_path), pause=pausa,
-        on_event=lambda kind, msg: avisos.append((kind, msg)),
-        checkpoint_root=tmp_path / "cp",
-    )
+    try:
+        resultado, tentativas = run_with_recovery(
+            _options(entrada, tmp_path), pause=pausa, cancel=cancelar,
+            on_event=lambda kind, msg: avisos.append((kind, msg)),
+            checkpoint_root=tmp_path / "cp",
+        )
+    finally:
+        alarme.cancel()
 
     assert resultado.text, "o trabalho continua mesmo sem conseguir pausar"
+    assert pausa.is_set(), "o resultado foi recolhido mesmo com pausa ainda pedida"
     assert len(tentativas) == 1
     assert any(kind == "pausa_falhou" for kind, _ in avisos)
 

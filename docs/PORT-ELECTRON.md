@@ -1,4 +1,4 @@
-# Desktop Electron — fork IaKee 0.21.0-beta
+# Desktop Electron — fork IaKee 0.22.0-beta
 
 A interface principal é React + TypeScript + Electron. O Python permanece como
 motor local de mídia e modelos; não é reescrito em JavaScript. O aplicativo
@@ -21,7 +21,7 @@ O empacotamento PyInstaller/Inno existente ainda pertence à edição Tkinter.
 | Área | Comportamento |
 |---|---|
 | Novo trabalho | Múltiplos arquivos, pastas e arrastar/soltar; todas as opções usuais do motor |
-| Fila | Serial, persistente; erro isolado; cancelar atual ou parar fila; retomar por checkpoint |
+| Fila | Serial, persistente; pausa global; reordenação dos pendentes sem reiniciar o ativo; agendamento por data/hora; erro isolado; retomada por checkpoint |
 | Pausa | Confirmação após suspensão real; Windows congela a árvore do worker, incluindo o redirecionador do venv |
 | Organização | Pasta e ZIP por trabalho; título Ollama opcional; mover original é uma escolha explícita |
 | Relatório | Leitura, busca por trabalho, copiar, abrir, mostrar arquivo e ZIP |
@@ -48,7 +48,9 @@ Navegação externa e novas janelas são bloqueadas.
 e só inicia o próximo após encerrar o processo anterior. Falhas, conclusão e
 cancelamento são estados distintos. A fila é salva em
 `~/.lauda/electron-queue.json`; itens interrompidos voltam como pendentes ao
-reabrir, aguardando Iniciar fila. As opções são capturadas na entrada na fila.
+reabrir, aguardando Iniciar fila, exceto se houver agendamento vencido. As opções
+são capturadas na entrada na fila. Veja [fila e agendamento](FILA-AGENDAMENTO.md)
+para pausa global, abertura automática no Windows e limites da retomada.
 
 O processo principal inicia `lauda.electron_bridge` por argumentos, sem shell.
 O supervisor mantém checkpoints e comunica progresso, pausa e retomada por

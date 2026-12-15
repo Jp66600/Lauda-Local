@@ -2,6 +2,23 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.22.0-beta] — fork IaKee, 2026-12-15
+
+- Pausa da fila inteira: mantém o worker atual e impede o início dos próximos,
+  inclusive quando o arquivo termina ou falha enquanto a pausa é solicitada.
+- Reordenação dos arquivos aguardando por arraste, setas ou Alt + ↑ / ↓,
+  preservando o processo, o progresso e as opções do arquivo em andamento.
+- Agendamento por data e hora local, persistido com a fila. Pode iniciar com
+  o Lauda aberto ou usar o Agendador de Tarefas do Windows para abri-lo na sessão
+  do usuário, sem senha ou elevação; acordar o PC é opcional.
+- Retomada após suspensão ou horário perdido, cancelamento e alteração de
+  agendamento. Cancelar o horário mantém a fila pausada; Iniciar agora o substitui.
+- Migração da fila antiga com cópia de segurança antes da primeira gravação.
+- Uma falha de suspensão não impede mais a coleta do resultado de um worker
+  já encerrado, mesmo enquanto a pausa da fila permanece solicitada.
+- Revisão de `dev_iakee` até `8b5c84a`: todos os commits presentes no port,
+  com paridade de texto entre legenda, transcrição e laudo preservada.
+
 ## [0.21.0-beta] — fork IaKee, 2026-12-11
 
 - React/TypeScript/Electron passa a ser o desktop principal do clone; os

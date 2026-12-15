@@ -1,0 +1,75 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, CalendarClock, GripVertical, Pause, Play, RotateCcw, X } from 'lucide-react';
+import { api, useDesktop, buttonClass, primaryClass, fieldClass, cardClass, Field, Toggle } from '../desktop';
+import { ProgressBar } from './ProgressBar';
+const labels = { pending: 'Na fila', running: 'Processando', paused: 'Pausado', done: 'Concluído', error: 'Erro', cancelled: 'Cancelado' };
+function localDateTime(date: Date) { return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+export const QueuePanel: React.FC = () => {
+  const desktop = useDesktop();
+  const { queue } = desktop;
+  const active = queue.items.find(item => item.id === queue.activeId);
+  const pending = queue.items.filter(item => item.status === 'pending' && item.id !== queue.activeId);
+  const ids = pending.map(item => item.id);
+  const [date, setDate] = useState(() => localDateTime(new Date(Date.now() + 3600000)));
+  const [launchWhenClosed, setLaunch] = useState(navigator.userAgent.includes('Windows'));
+  const [wake, setWake] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [message, setMessage] = useState('');
+  useEffect(() => { if (queue.schedule) { setDate(localDateTime(new Date(queue.schedule.startsAt))); setLaunch(queue.schedule.launchWhenClosed); setWake(queue.schedule.wakeComputer); } }, [queue.schedule?.id]);
+  const action = (fn: () => Promise<unknown>) => { void fn().catch(desktop.error); };
+  async function move(id: string, direction: number) {
+    const index = ids.indexOf(id), target = index + direction;
+    if (index < 0 || target < 0 || target >= ids.length) return;
+    const order = [...ids]; [order[index], order[target]] = [order[target], order[index]];
+    await api().reorderQueue(order);
+    setMessage('Ordem atualizada. O arquivo em processamento e seus checkpoints foram preservados.');
+  }
+  async function drop(before: string, id: string) {
+    if (!ids.includes(id) || !ids.includes(before) || id === before) return;
+    const order = ids.filter(value => value !== id); order.splice(order.indexOf(before), 0, id);
+    await api().reorderQueue(order); setDragging(null);
+    setMessage('Ordem atualizada. O processamento atual continua do mesmo ponto.');
+  }
+  async function schedule(event: React.FormEvent) {
+    event.preventDefault(); setSaving(true); setMessage('');
+    try {
+      const when = new Date(date);
+      if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) throw new Error('Escolha uma data e hora no futuro.');
+      await api().scheduleQueue({ startsAt: when.toISOString(), launchWhenClosed, wakeComputer: wake });
+      setMessage('Agendamento salvo. A ordem e as opções dos arquivos permanecem na fila.');
+    } catch (error) { desktop.error(error); }
+    finally { setSaving(false); }
+  }
+  const available = !!pending.length || !!active;
+  const stateLabel = queue.schedule ? 'Agendada' : queue.paused ? active && active.status !== 'paused' ? 'Pausa solicitada' : 'Pausada' : queue.running ? 'Em execução' : 'Aguardando início';
+  return <section className={cardClass} aria-label="Fila de processamento">
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-sm font-bold">Fila de processamento <span className="font-normal text-lauda-inkSoft">({pending.length} aguardando)</span></h2><p role="status" className="mt-1 text-xs font-semibold text-lauda-accent">{stateLabel}</p></div><div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={saving || !queue.items.some(item => ['done','error','cancelled'].includes(item.status))} onClick={() => action(() => api().clearFinished())}>Limpar concluídos</button><button className={buttonClass} disabled={!available || queue.paused || saving} onClick={() => action(() => api().pauseQueue())}><Pause size={14} />Pausar fila</button><button className={primaryClass} disabled={!available || !!desktop.task || saving || (queue.running && !queue.paused)} onClick={() => action(() => api().startQueue())}><Play size={14} />{queue.schedule ? 'Iniciar agora' : queue.paused ? 'Retomar fila' : 'Iniciar fila'}</button></div></div>
+    {active && <div className="space-y-3"><ProgressBar stage={active.stage} fraction={active.fraction} message={`${active.name}: ${active.message}`} /><div className="flex flex-wrap items-center gap-3 text-xs"><span className="text-lauda-inkSoft">A pausa mantém o worker e o ponto atual em memória. Reordenar os próximos arquivos não reinicia o atual.</span><button className={buttonClass} disabled={saving} onClick={() => action(() => api().cancelJob())}>Cancelar só o atual</button><button className={buttonClass} disabled={saving} onClick={() => action(() => api().stopQueue())}>Cancelar atual e parar</button></div></div>}
+    {!!queue.items.length && <><p className="text-[11px] text-lauda-inkSoft">Arraste os itens aguardando ou use as setas. O arquivo em andamento fica fixo. Atalho: Alt + ↑ / ↓ no item.</p><ul className="divide-y divide-lauda-line">{queue.items.map(item => {
+      const index = ids.indexOf(item.id), movable = index >= 0;
+      return <li key={item.id} data-queue-id={item.id} draggable={movable && !saving} tabIndex={movable ? 0 : undefined}
+        onDragStart={event => { if (!movable) return; setDragging(item.id); event.dataTransfer.setData('application/x-lauda-queue', item.id); event.dataTransfer.effectAllowed = 'move'; }}
+        onDragEnd={() => setDragging(null)} onDragOver={event => { if (movable && dragging) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
+        onDrop={event => { event.preventDefault(); action(() => drop(item.id, event.dataTransfer.getData('application/x-lauda-queue'))); }}
+        onKeyDown={event => { if (movable && event.altKey && ['ArrowUp','ArrowDown'].includes(event.key)) { event.preventDefault(); action(() => move(item.id, event.key === 'ArrowUp' ? -1 : 1)); } }}
+        className={`flex items-center gap-3 rounded-lg py-3 text-xs ${dragging === item.id ? 'bg-lauda-accent/10' : ''}`}>
+        <span className={`w-4 shrink-0 ${movable ? 'cursor-grab text-lauda-inkSoft' : 'text-lauda-line'}`} title={movable ? 'Arraste para reordenar' : 'Arquivo fixo'}><GripVertical size={15} /></span><span className={`w-20 shrink-0 font-semibold ${item.status === 'error' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{labels[item.status]}</span><div className="min-w-0 flex-1"><p className="truncate font-semibold" title={item.options.input_path}>{item.name}</p><p className="mt-1 select-text text-lauda-inkSoft">{item.message}</p></div>
+        {movable && <div className="flex gap-1"><button aria-label={`Subir ${item.name}`} className={buttonClass} disabled={index === 0 || saving} onClick={() => action(() => move(item.id, -1))}><ArrowUp size={13} /></button><button aria-label={`Descer ${item.name}`} className={buttonClass} disabled={index === ids.length - 1 || saving} onClick={() => action(() => move(item.id, 1))}><ArrowDown size={13} /></button></div>}
+        {item.outputs?.zip && <button className={buttonClass} onClick={() => action(() => api().revealPath(item.outputs!.zip))}>Mostrar ZIP</button>}
+        {['error','cancelled'].includes(item.status) && <button aria-label={`Retomar ${item.name}`} className={buttonClass} disabled={saving || !!desktop.task} onClick={() => action(async () => { await api().enqueueJobs([item.options]); await api().startQueue(); })}><RotateCcw size={14} />Retomar</button>}
+        {item.id !== queue.activeId && <button disabled={saving} aria-label={`Remover ${item.name} da fila`} onClick={() => action(() => api().removeJob(item.id))}><X size={15} /></button>}
+      </li>;
+    })}</ul></>}
+    {!queue.items.length && <p className="text-xs text-lauda-inkSoft">Adicione os arquivos abaixo. A fila será guardada ao fechar o aplicativo.</p>}
+    <details className="rounded-lg border border-lauda-line p-4" open={!!queue.schedule || undefined}><summary className="flex cursor-pointer items-center gap-2 text-xs font-semibold"><CalendarClock size={15} />Agendar execução da fila</summary><form className="mt-4 space-y-4" onSubmit={event => void schedule(event)}>
+      {queue.schedule && <div className="rounded-lg bg-lauda-accent/10 p-3 text-xs"><strong>Início: {new Date(queue.schedule.startsAt).toLocaleString('pt-BR')}</strong><p className="mt-1">{queue.schedule.launchWhenClosed ? 'O Windows abrirá o Lauda mesmo se o aplicativo estiver fechado, na sua sessão ativa.' : 'Mantenha o Lauda aberto para a fila iniciar no horário escolhido.'}</p><button type="button" className={`${buttonClass} mt-3`} disabled={saving} onClick={() => action(() => api().cancelQueueSchedule())}>Cancelar agendamento</button></div>}
+      <Field label="Data e hora de início" hint={`Horário local do computador (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`}><input aria-label="Data e hora de início da fila" type="datetime-local" className={fieldClass} required value={date} onChange={event => setDate(event.target.value)} /></Field>
+      <Toggle label="Abrir o Lauda automaticamente no Windows" checked={launchWhenClosed} onChange={setLaunch} hint="Usa o Agendador de Tarefas na sua sessão, sem guardar senha. O PC precisa estar ligado e sua sessão ativa." />
+      {launchWhenClosed && <Toggle label="Permitir acordar o PC para executar" checked={wake} onChange={setWake} hint="Depende dos temporizadores de ativação e das opções de energia do Windows; não liga um PC desligado." />}
+      <p className="text-[11px] text-lauda-inkSoft">Se houver trabalho em andamento, agendar solicita sua pausa. O início agendado retoma esse trabalho e segue a nova ordem dos itens aguardando. Ao fechar, a retomada usa os checkpoints já gravados.</p>
+      <button className={primaryClass} type="submit" disabled={!available || saving || !!desktop.task}>{saving ? 'Salvando...' : queue.schedule ? 'Atualizar agendamento' : 'Agendar fila'}</button>
+    </form></details>
+    {message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}
+  </section>;
+};

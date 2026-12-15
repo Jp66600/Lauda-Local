@@ -315,13 +315,15 @@ def _run_once(
                         process.pid,
                     )
                     notify_pause_failed()
-            # Enquanto está parado, o relógio do watchdog não corre — senão
-            # pausar por cinco minutos seria o mesmo que matar o trabalho.
-            last_signal = time.monotonic()
-            time.sleep(0.1)
-            continue
+            if pausado:
+                # Só uma suspensão confirmada interrompe a leitura dos eventos.
+                # Se a pausa falhar (por exemplo, o worker já terminou), ainda
+                # precisamos recolher seu resultado e permitir o encerramento.
+                last_signal = time.monotonic()
+                time.sleep(0.1)
+                continue
 
-        if pediu_pausa:
+        if pediu_pausa and (pause is None or not pause.is_set()):
             if pausado:
                 pausado = not _resume(process)
                 if pausado:
