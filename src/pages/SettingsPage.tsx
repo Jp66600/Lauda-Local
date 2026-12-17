@@ -16,10 +16,20 @@ export const SettingsPage: React.FC = () => {
   const [theme, setTheme] = useState(desktop.prefs.theme);
   const [openFolder, setOpenFolder] = useState(!!desktop.prefs.open_folder);
   const [message, setMessage] = useState('');
-  useEffect(() => { setModel(desktop.prefs.ollama_model || 'qwen3:14b'); setThink(desktop.prefs.ollama_think || 'off'); setTheme(desktop.prefs.theme); setOptions(desktop.prefs.options); }, [desktop.prefs]);
+  useEffect(() => { setModel(desktop.prefs.ollama_model || 'qwen3:14b'); setThink(desktop.prefs.ollama_think || 'off'); setTheme(desktop.prefs.theme); setOpenFolder(!!desktop.prefs.open_folder); setOptions(desktop.prefs.options); }, [desktop.prefs]);
+  const queuedCount = desktop.queue.items.filter(item => item.status === 'pending' || item.id === desktop.queue.activeId).length;
   async function refresh() { try { const result = await api().listOllamaModels(); setDiagnosis(result.diagnosis || null); setAvailable(result.available); setModels(result.models); setReason(result.reason || (result.available ? 'Ollama disponível no endpoint configurado.' : 'Ollama indisponível.')); } catch (error) { desktop.error(error); } }
   useEffect(() => { void refresh(); }, []);
-  async function save() { try { await desktop.save({ theme, ollama_model: model, ollama_think: think, options, open_folder: openFolder }); setMessage('Preferências salvas. Serão usadas nos próximos arquivos adicionados; a fila existente mantém suas opções. Clique em Verificar para atualizar o diagnóstico.'); } catch (error) { desktop.error(error); } }
+  async function save() {
+    try {
+      await desktop.save({ theme, ollama_model: model, ollama_think: think, options, open_folder: openFolder });
+      setMessage(
+        queuedCount > 0
+          ? `Preferências salvas apenas para novos arquivos adicionados. Os ${queuedCount} arquivo(s) já na fila mantêm suas opções capturadas (exceto ao usar "Repetir resumo/título"). Clique em Verificar para atualizar o diagnóstico.`
+          : 'Preferências salvas apenas para novos arquivos adicionados à fila; arquivos já enfileirados mantêm as opções capturadas ao entrar. Clique em Verificar para atualizar o diagnóstico.',
+      );
+    } catch (error) { desktop.error(error); }
+  }
   async function pull() { const result = await desktop.runTask('pull-model', { model: download, options: desktop.prefs.options }); setMessage(String(result.message || result.error || '')); await refresh(); }
   return <div className="mx-auto max-w-4xl space-y-5">
     <section className={cardClass}><h2 className="text-sm font-bold">Aparência e comportamento</h2><Field label="Tema"><select className={fieldClass} value={theme} onChange={event => setTheme(event.target.value as Preferences['theme'])}><option value="auto">Acompanhar o Windows</option><option value="claro">Claro</option><option value="escuro">Escuro</option></select></Field><Toggle label="Mostrar a pasta ao concluir" checked={openFolder} onChange={setOpenFolder} hint="Abre a pasta do trabalho depois que o arquivo termina." /></section>
@@ -46,7 +56,7 @@ export const SettingsPage: React.FC = () => {
       <Field label="Raciocínio do resumo" hint="Desligado é mais rápido. Em gpt-oss, que não desliga o raciocínio, usa o menor nível. Títulos de pasta continuam rápidos."><select aria-label="Raciocínio do resumo" className={fieldClass} value={think} onChange={event => setThink(event.target.value as ThinkLevel)}><option value="off">Desligado / mínimo</option><option value="low">Baixo</option><option value="medium">Médio</option><option value="high">Alto</option><option value="max">Máximo aceito pelo modelo</option></select></Field>
       <div className="border-t border-lauda-line pt-4"><Field label="Baixar um modelo no destino salvo" hint="O servidor Ollama escolhido baixa e armazena os pesos. Nenhum arquivo de áudio ou vídeo é enviado."><div className="flex gap-2"><input aria-label="Modelo para baixar" className={fieldClass} value={download} onChange={event => setDownload(event.target.value)} /><button className={buttonClass} disabled={!download.trim() || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void pull()}><Download size={14} />Baixar modelo</button></div></Field></div>
     </section>
-    <section className={cardClass}><h2 className="text-sm font-bold">Dados e privacidade</h2><p className="text-xs text-lauda-inkSoft">Preferências, fila, histórico e checkpoints ficam no perfil local do Lauda. As duas interfaces compartilham o histórico. O token HF_TOKEN para pyannote é lido do ambiente e não é gravado pela interface.</p><p className="text-xs text-lauda-inkSoft">Os limites em Desempenho e as opções de cada arquivo são capturados ao adicioná-lo à fila. Trabalhos que já estão na fila mantêm as opções escolhidas.</p></section>
+    <section className={cardClass}><h2 className="text-sm font-bold">Dados e privacidade</h2><p className="text-xs text-lauda-inkSoft">Preferências, fila, histórico e checkpoints ficam no perfil local do Lauda. As duas interfaces compartilham o histórico. O token HF_TOKEN para pyannote é lido do ambiente e não é gravado pela interface.</p><p className="text-xs text-lauda-inkSoft">Os limites em Desempenho e as opções de cada arquivo são capturados no momento da adição à fila. Arquivos já enfileirados conservam suas opções próprias; alterações salvas aqui valem apenas para novos arquivos adicionados (ou ao usar "Repetir resumo/título").</p>{queuedCount > 0 && <p className="text-xs font-semibold text-lauda-accent">Fila atual: {queuedCount} arquivo(s) ativo(s) ou aguardando mantêm as opções já capturadas.</p>}</section>
     <div className="flex items-center justify-between gap-4"><p role="status" className="text-xs text-lauda-accent">{message}</p><button className={primaryClass} onClick={() => void save()}><Save size={14} />Salvar configurações</button></div>
   </div>;
 };

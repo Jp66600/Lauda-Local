@@ -339,8 +339,8 @@ def _run_once(
     def notify_pause_failed() -> None:
         aviso(
             "pausa_falhou",
-            "Não consegui pausar o processamento nesta máquina; ele continua "
-            "rodando. Para parar de verdade, use o cancelamento.",
+            "Não consegui pausar o processamento nesta máquina; próximos aguardando "
+            "pausados; atual continua rodando. Para parar de verdade, use o cancelamento.",
         )
 
     def finish_pipes() -> None:
@@ -361,6 +361,7 @@ def _run_once(
     done = False
     pausado = False
     pediu_pausa = False
+    avisou_retoma_falhou = False
     try:
         while True:
             if cancel is not None and cancel.is_set():
@@ -382,14 +383,14 @@ def _run_once(
             if pause is not None and pause.is_set() and attempt.stage in ("summarize", "title"):
                 if not pediu_pausa:
                     pediu_pausa = True
-                    aviso("pausa_falhou", "Ollama executa no servidor: esta inferência continua até o prazo; os próximos arquivos ficam pausados. Use cancelar para parar o worker local.")
+                    aviso("pausa_falhou", "Ollama executa no servidor: próximos aguardando pausados; atual continua até o prazo. Use cancelar para parar o worker local.")
             elif pause is not None and pause.is_set() and attempt.stage:
                 if not pediu_pausa:
                     pediu_pausa = True
                     pausado = _suspend(process)
                     if pausado:
                         log.info("Processamento pausado (processo %s congelado).", process.pid)
-                        aviso("pausado", "Processamento pausado. O processo foi congelado.")
+                        aviso("pausado", "Processamento pausado em memória. O processo foi congelado.")
                     else:
                         # Sem poder congelar, o trabalho CONTINUA. Dizer "pausado"
                         # numa tela enquanto a máquina segue a todo vapor seria
@@ -399,6 +400,9 @@ def _run_once(
                             process.pid,
                         )
                         notify_pause_failed()
+                elif pausado and avisou_retoma_falhou:
+                    avisou_retoma_falhou = False
+                    aviso("pausado", "Processamento pausado em memória. O processo continua congelado.")
                 if pausado:
                     # Só uma suspensão confirmada interrompe a leitura dos eventos.
                     # Se a pausa falhar (por exemplo, o worker já terminou), ainda
@@ -411,13 +415,16 @@ def _run_once(
                 if pausado:
                     pausado = not _resume(process)
                     if pausado:
-                        aviso("retoma_falhou", "Não consegui retomar o processo; tentando novamente.")
+                        if not avisou_retoma_falhou:
+                            avisou_retoma_falhou = True
+                            aviso("retoma_falhou", "Não consegui retomar o processo; tentando novamente.")
                         last_signal = time.monotonic()
                         time.sleep(0.1)
                         continue
                 else:
                     _resume(process)          # inofensivo se nunca congelou
                 pediu_pausa = False
+                avisou_retoma_falhou = False
                 last_signal = time.monotonic()
                 log.info("Processamento retomado.")
                 aviso("retomado", "Processamento retomado do mesmo ponto.")

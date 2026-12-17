@@ -4,14 +4,24 @@
 
 1. Adicione arquivos ou uma pasta em **Novo trabalho**.
 2. Use **Iniciar fila**. O processamento continua serial: um arquivo por vez.
-3. **Pausar fila** solicita a suspensão real do worker e segura os próximos
-   arquivos, inclusive se o atual terminar ou falhar durante a solicitação.
-   O estado **Pausado** no arquivo confirma a suspensão; uma falha é informada
-   na mensagem do arquivo e a fila continua impedida de avançar.
+3. **Pausar fila** solicita a suspensão em memória do worker atual e segura os
+   próximos arquivos (`Pausa solicitada`), inclusive se o atual terminar ou
+   falhar durante a solicitação. Quando o processo é congelado, o cabeçalho
+   exibe **Pausada** (distinguindo pausa em memória, com modelo carregado, de
+   pausa entre arquivos via checkpoint em disco). Se o sistema não permitir
+   congelar ou se o trabalho estiver na etapa do Ollama, o cabeçalho muda para
+   **Pausa recusada — próximos aguardando pausados; atual continua**, mesmo
+   enquanto novos eventos de progresso continuam chegando.
 4. Arraste os itens aguardando ou use as setas. Também é possível focar um item
    e usar **Alt + ↑ / ↓**. O arquivo ativo fica fixo; mudar a ordem não recria
-   seu worker nem altera suas opções, progresso ou pontos de retomada.
-5. **Retomar fila** continua o worker atual e depois segue a nova ordem.
+   seu worker nem altera suas opções, progresso ou pontos de retomada. Cada
+   item exibe as opções capturadas ao entrar na fila.
+5. **Retomar fila** solicita o descongelamento do worker atual (**Retomando
+   fila**). Se o sistema falhar ao descongelar temporariamente, o cabeçalho
+   exibe **Retomada recusada — tentando novamente** até confirmar a retomada ou
+   o usuário pausar/cancelar. Quando não há mais itens aguardando ou após
+   **Cancelar atual e parar**, o cabeçalho distingue **Fila parada**,
+   **Fila concluída** e **Fila encerrada**.
 
 **Cancelar só o atual** conserva os checkpoints. Se a fila estiver pausada,
 os próximos continuam aguardando. **Cancelar atual e parar** também desativa a

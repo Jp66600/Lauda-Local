@@ -452,7 +452,64 @@ def test_maquina_que_nao_deixa_congelar_avisa_em_vez_de_mentir(
     assert resultado.text, "o trabalho continua mesmo sem conseguir pausar"
     assert pausa.is_set(), "o resultado foi recolhido mesmo com pausa ainda pedida"
     assert len(tentativas) == 1
-    assert any(kind == "pausa_falhou" for kind, _ in avisos)
+    assert any(
+        kind == "pausa_falhou" and "próximos aguardando pausados; atual continua" in msg
+        for kind, msg in avisos
+    )
+
+
+def test_retoma_falhou_nao_spamma_e_permite_repausar_ou_retomar(
+    entrada: Path, tmp_path: Path, monkeypatch
+):
+    import threading
+
+    script = _fake_worker(tmp_path, """
+        sys.path.insert(0, %r)
+        from tests_helpers import write_fake_result
+        emit({'t': 'progress', 'stage': 'asr', 'fraction': 0.5, 'message': 'meio'})
+        time.sleep(0.2)
+        write_fake_result(job['result_path'])
+        emit({'t': 'done', 'result': job['result_path']})
+    """ % str(Path(__file__).parent))
+    _use_fake(monkeypatch, script)
+
+    real_resume = runner._resume
+    tentativas_resume = {"n": 0}
+
+    def flaky_resume(proc):
+        tentativas_resume["n"] += 1
+        if tentativas_resume["n"] <= 4:
+            return False
+        return real_resume(proc)
+
+    monkeypatch.setattr(runner, "_resume", flaky_resume)
+
+    avisos: list[tuple[str, str]] = []
+    pausa = threading.Event()
+    pausa.set()
+
+    def controla() -> None:
+        deadline = __import__("time").monotonic() + 5.0
+        while not any(k == "pausado" for k, _ in avisos) and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.05)
+        pausa.clear()
+        while tentativas_resume["n"] < 3 and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.02)
+        pausa.set()
+        while [k for k, _ in avisos].count("pausado") < 2 and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.02)
+        pausa.clear()
+
+    threading.Thread(target=controla, daemon=True).start()
+    resultado, _ = run_with_recovery(
+        _options(entrada, tmp_path),
+        pause=pausa,
+        on_event=lambda kind, msg: avisos.append((kind, msg)),
+        checkpoint_root=tmp_path / "cp",
+    )
+    assert resultado.text
+    assert tentativas_resume["n"] == 5
+    assert [k for k, _ in avisos] == ["pausado", "retoma_falhou", "pausado", "retoma_falhou", "retomado"]
 
 
 # --------------------------------------------------------------------------- #

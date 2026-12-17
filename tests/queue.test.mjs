@@ -160,3 +160,73 @@ test('remover o último aguardando remove também o agendamento', () => {
   const { queue, clock, workers } = harness(); queue.enqueue([opts('a.wav')]); queue.activateScheduling(); queue.setSchedule(plan(queue, clock)); queue.remove(pending(queue)[0]); clock.advance(120000);
   assert.equal(queue.snapshot().schedule, null); assert.equal(workers.length, 0);
 });
+
+test('GI-16: controla estados de pausa pendente, confirmada, recusada, retomada recusada, parada e concluída', async () => {
+  const { queue, workers } = harness();
+  queue.enqueue(['a.wav', 'b.wav'].map(opts));
+  queue.start();
+  assert.equal(queue.snapshot().controlState, 'idle');
+
+  // Pausa pendente -> recusada; progresso posterior não apaga pausa recusada.
+  queue.pauseQueue();
+  assert.equal(queue.snapshot().controlState, 'pause-pending');
+  workers[0].event({ t: 'state', kind: 'pausa_falhou', message: 'Não consegui pausar; próximos aguardando pausados; atual continua.' });
+  assert.equal(queue.snapshot().controlState, 'pause-failed');
+  assert.match(queue.snapshot().controlMessage, /próximos aguardando pausados/);
+  workers[0].event({ t: 'progress', stage: 'asr', fraction: 0.5, message: 'Transcrevendo metade' });
+  assert.equal(queue.snapshot().controlState, 'pause-failed');
+  assert.equal(queue.snapshot().items[0].message, 'Transcrevendo metade');
+
+  // Ao terminar o atual enquanto pausa global está ativa, b.wav fica pausado entre arquivos.
+  workers[0].event({ t: 'done', result: { zip: 'a.zip' } });
+  workers[0].finish();
+  await settle();
+  assert.equal(workers.length, 1);
+  assert.equal(queue.snapshot().paused, true);
+  assert.equal(queue.snapshot().controlState, 'paused');
+
+  // Retoma b.wav -> pausa em memória confirmada -> retomada pendente -> retomada recusada -> re-pausa -> retomada ok.
+  queue.start();
+  assert.equal(workers.length, 2);
+  queue.pauseQueue();
+  workers[1].event({ t: 'state', kind: 'pausado', message: 'Processamento pausado em memória.' });
+  assert.equal(queue.snapshot().controlState, 'paused');
+  assert.equal(queue.snapshot().items[1].status, 'paused');
+
+  queue.start();
+  assert.equal(queue.snapshot().controlState, 'resume-pending');
+  workers[1].event({ t: 'state', kind: 'retoma_falhou', message: 'Não consegui retomar o processo; tentando novamente.' });
+  assert.equal(queue.snapshot().controlState, 'resume-failed');
+  assert.equal(queue.snapshot().items[1].status, 'paused');
+
+  // Pausar novamente durante retoma_falhou volta para paused sem perder worker.
+  queue.pauseQueue();
+  assert.equal(queue.snapshot().controlState, 'paused');
+  queue.start();
+  assert.equal(queue.snapshot().controlState, 'resume-pending');
+  workers[1].event({ t: 'state', kind: 'retomado', message: 'Retomado' });
+  assert.equal(queue.snapshot().controlState, 'idle');
+  assert.equal(queue.snapshot().items[1].status, 'running');
+
+  // Parar a fila marca stopped=true.
+  queue.stop();
+  assert.equal(queue.snapshot().stopped, true);
+  workers[1].event({ t: 'cancelled' });
+  workers[1].finish();
+  await settle();
+  assert.equal(queue.snapshot().running, false);
+  assert.equal(queue.snapshot().stopped, true);
+
+  // Novo item concluído limpa stopped e encerra pausa/running ao fim.
+  queue.enqueue([opts('c.wav')]);
+  assert.equal(queue.snapshot().stopped, false);
+  queue.start();
+  queue.pauseQueue();
+  workers[2].event({ t: 'state', kind: 'pausa_falhou', message: 'Falhou pausa no último item' });
+  workers[2].event({ t: 'done', result: { zip: 'c.zip' } });
+  workers[2].finish();
+  await settle();
+  assert.equal(queue.snapshot().running, false);
+  assert.equal(queue.snapshot().paused, false);
+  assert.equal(queue.snapshot().controlState, 'idle');
+});

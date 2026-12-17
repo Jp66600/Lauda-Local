@@ -62,7 +62,17 @@ export interface ScheduleReconciliation {
   canRemoveTasks: boolean;
 }
 export interface QueueStore { version: 2; items: QueueItem[]; paused: boolean; schedule: QueueSchedule | null }
-export interface QueueState { items: QueueItem[]; running: boolean; paused: boolean; activeId: string | null; schedule: QueueSchedule | null }
+export type QueueControlState = 'idle' | 'pause-pending' | 'paused' | 'pause-failed' | 'resume-pending' | 'resume-failed';
+export interface QueueState {
+  items: QueueItem[];
+  running: boolean;
+  paused: boolean;
+  activeId: string | null;
+  schedule: QueueSchedule | null;
+  controlState?: QueueControlState;
+  controlMessage?: string | null;
+  stopped?: boolean;
+}
 export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }

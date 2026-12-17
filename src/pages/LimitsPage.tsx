@@ -14,7 +14,17 @@ export const LimitsPage: React.FC = () => {
   useEffect(() => setLimits(desktop.prefs.limits), [desktop.prefs.limits]);
   async function refresh() { setLoading(true); try { setHw(await api().getHardwareInfo()); } catch (error) { desktop.error(error); } finally { setLoading(false); } }
   useEffect(() => { void refresh(); }, []);
-  async function save() { try { await desktop.save({ limits }); setMessage('Limites salvos. Eles serão usados nos próximos arquivos adicionados à fila.'); } catch (error) { desktop.error(error); } }
+  const queuedCount = desktop.queue.items.filter(item => item.status === 'pending' || item.id === desktop.queue.activeId).length;
+  async function save() {
+    try {
+      await desktop.save({ limits });
+      setMessage(
+        queuedCount > 0
+          ? `Limites salvos apenas para novos arquivos adicionados. Os ${queuedCount} arquivo(s) já na fila mantêm os limites capturados ao entrar.`
+          : 'Limites salvos apenas para novos arquivos adicionados à fila; trabalhos já enfileirados conservam os limites capturados.',
+      );
+    } catch (error) { desktop.error(error); }
+  }
   async function chooseFile() { try { setFile(await api().selectFile() || ''); } catch (error) { desktop.error(error); } }
   async function benchmark() {
     const result = await desktop.runTask('benchmark', { options: { ...desktop.prefs.options, input_path: file, output_dir: desktop.outputDir, model, limits } });
@@ -30,6 +40,7 @@ export const LimitsPage: React.FC = () => {
     {hw?.environment && <section className={cardClass}><h3 className="text-sm font-bold">Verificação do ambiente</h3><p className="text-xs">Opções e limites salvos.</p><EnvironmentSummary report={hw.environment} /></section>}
     <section className={cardClass}><h3 className="text-sm font-bold">Quanto da máquina o Lauda pode usar</h3><div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{hw?.presets?.map(preset => <button key={preset.key} onClick={() => setLimits(preset.limits)} className={`${buttonClass} flex-col items-start text-left ${JSON.stringify(preset.limits) === JSON.stringify(limits) ? '!border-lauda-accent' : ''}`}><span>{preset.label}</span><span className="text-[11px] font-normal text-lauda-inkSoft">{preset.blurb}</span></button>)}</div>
       <div className="grid grid-cols-2 gap-5">{([['cpu_percent','CPU',10,'Controla threads e prioridade; Ollama recebe threads, sem teto rígido de CPU.'],['ram_percent','RAM',10,'Orçamento estimado do ASR; não limita o processo separado do Ollama.'],['gpu_percent','GPU',0,'0% desliga a GPU da transcrição. Ollama tem escolha independente em Configurações.'],['vram_percent','VRAM',10,'Orçamento da transcrição, não é limite rígido de VRAM do Ollama.']] as const).map(([key,label,min,hint]) => <Field key={key} label={`${label}: ${limits[key]}%`} hint={hint}><input type="range" min={min} max={100} step={5} value={limits[key]} onChange={event => setLimits(old => ({ ...old, [key]: Number(event.target.value) }) as ResourceLimits)} className="w-full accent-teal-600" /></Field>)}</div>
+      {queuedCount > 0 && <p className="text-xs text-lauda-inkSoft">Os {queuedCount} arquivo(s) ativo(s) ou aguardando na fila mantêm os limites capturados ao entrar; novos limites valem apenas para próximos arquivos adicionados.</p>}
       <div className="flex justify-end"><button className={primaryClass} onClick={() => void save()}>Salvar limites</button></div>
     </section>
     <section className={cardClass}><h3 className="flex items-center gap-2 text-sm font-bold"><Gauge size={18} />Medir CPU e DirectML</h3><p className="text-xs text-lauda-inkSoft">A medição usa 20 segundos de um arquivo escolhido. O motor mais rápido fica salvo por placa e modelo; sem medição, AMD/Intel continuam na CPU. Na primeira vez pode ser necessário baixar os modelos.</p>

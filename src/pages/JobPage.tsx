@@ -75,6 +75,7 @@ export const JobPage: React.FC = () => {
         <Toggle label="Usar texto anterior como contexto" checked={!!form.condition_on_previous_text} onChange={value => update('condition_on_previous_text', value)} hint="Pode aumentar alucinações em gravações com ruído." />
         <div className="col-span-2 lg:col-span-3"><Field label="Glossário e contexto inicial"><textarea className={fieldClass} rows={2} placeholder="Nomes próprios, siglas e termos técnicos..." value={form.initial_prompt || ''} onChange={event => update('initial_prompt', event.target.value)} /></Field></div>
       </div></details>
+      <p className="text-[11px] text-lauda-inkSoft">Cada arquivo capturará as opções deste formulário, os limites de Desempenho e o modelo Ollama atuais ao entrar na fila; mudanças futuras nas Configurações não alteram itens já enfileirados.</p>
       <div className="flex justify-end gap-2"><button type="button" className={buttonClass} disabled={!files.length || disabled} onClick={() => void enqueue(false)}><Plus size={14} />Adicionar à fila</button><button type="submit" className={primaryClass} disabled={!files.length || disabled}><Play size={14} />Processar seleção</button></div>
     </form>
 

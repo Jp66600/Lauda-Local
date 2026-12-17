@@ -34,6 +34,7 @@ const run15 = process.argv.includes('--run15');
 const run16 = process.argv.includes('--run16');
 const run17 = process.argv.includes('--run17');
 const run18 = process.argv.includes('--run18');
+const run19 = process.argv.includes('--run19');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18;
 const deadline = Date.now() + 120000;
@@ -1505,6 +1506,139 @@ if ctrl_dir:
         }
       }
     }
+  }
+  if (run19) {
+    const profile19 = path.join(temporary, 'profile-run19');
+    const out19 = path.join(temporary, 'out-run19');
+    const hookDir19 = path.join(temporary, 'run19-hook');
+    const ctrlDir19 = path.join(temporary, 'run19-ctrl');
+    fs.mkdirSync(hookDir19, { recursive: true });
+    fs.mkdirSync(ctrlDir19, { recursive: true });
+    fs.mkdirSync(out19, { recursive: true });
+    const modeFile19 = path.join(ctrlDir19, 'mode.json');
+    const releaseFile19 = path.join(ctrlDir19, 'release.txt');
+    const sitecustomize19 = `
+import json, os, pathlib, sys, time
+ctrl = os.environ.get('LAUDA_RUN19_CONTROL')
+if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
+    cfg_path = pathlib.Path(ctrl) / 'mode.json'
+    import lauda.runner as lr
+    def read_cfg():
+        return json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
+    def fake_run(options, progress=None, *, pause=None, cancel=None, on_event=None, **_kw):
+        if progress:
+            progress('asr', 0.2, 'aguardando controle run19')
+        release = pathlib.Path(ctrl) / 'release.txt'
+        pausing = False
+        notified_resume_fail = False
+        n = 0
+        while not release.exists():
+            if cancel is not None and cancel.is_set():
+                raise lr.RecoveryFailed('Processamento cancelado.')
+            cfg = read_cfg()
+            if pause is not None and pause.is_set():
+                if not pausing:
+                    pausing = True
+                    if cfg.get('refusePause'):
+                        if on_event:
+                            on_event('pausa_falhou', 'Não consegui pausar; próximos aguardando pausados; atual continua.')
+                    else:
+                        if on_event:
+                            on_event('pausado', 'Processamento pausado em memória.')
+                elif cfg.get('refusePause') and progress:
+                    n += 1
+                    progress('asr', 0.35, f'progresso após recusa {n}')
+            elif pausing and (pause is None or not pause.is_set()):
+                if cfg.get('refuseResume'):
+                    if not notified_resume_fail and on_event:
+                        notified_resume_fail = True
+                        on_event('retoma_falhou', 'Não consegui retomar o processo; tentando novamente.')
+                else:
+                    pausing = False
+                    notified_resume_fail = False
+                    if on_event:
+                        on_event('retomado', 'Processamento retomado do mesmo ponto.')
+            time.sleep(0.05)
+        from lauda.pipeline import process_media
+        res = process_media(options, progress=progress)
+        return res, [lr.Attempt(number=1, exit_code=0)]
+    lr.run_with_recovery = fake_run
+`;
+    fs.writeFileSync(path.join(hookDir19, 'sitecustomize.py'), sitecustomize19.trimStart(), 'utf8');
+    const run19Env = {
+      PYTHONPATH: [hookDir19, path.join(root, 'src'), process.env.PYTHONPATH || ''].filter(Boolean).join(path.delimiter),
+      LAUDA_RUN19_CONTROL: ctrlDir19,
+    };
+    const child19 = launch(profile19, [], run19Env);
+    const ui19 = await connect(profile19, child19);
+    const status19 = () => ui19(`document.querySelector('[role="status"]')?.textContent || ''`);
+    const wait19 = async (fn, label) => {
+      const limit = Date.now() + 20000;
+      while (Date.now() < limit) {
+        const value = await fn();
+        if (value) return value;
+        await sleep(100);
+      }
+      throw new Error(`Timeout run19 (${label}); status=${await status19()}; queue=${JSON.stringify(await ui19('window.laudaAPI.getQueue()'))}`);
+    };
+    const job19a = { ...options[0], output_dir: out19, model: 'tiny' };
+    const job19b = { ...options[1], output_dir: out19, model: 'tiny' };
+
+    // 1) Enfileira 2 arquivos, verifica opções capturadas e aviso em Configurações.
+    console.error('[run19] step 1: enqueue + settings');
+    fs.writeFileSync(modeFile19, JSON.stringify({ refusePause: false, refuseResume: true }), 'utf8');
+    await ui19(`window.laudaAPI.enqueueJobs(${JSON.stringify([job19a, job19b])})`);
+    await wait19(() => ui19(`document.body.innerText.includes('Opções capturadas:') && document.body.innerText.includes('modelo tiny')`), 'captured options');
+    await ui19(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Configurações').click()`);
+    await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Configurações'`), 'open settings');
+    await ui19(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Salvar configurações').click()`);
+    await wait19(() => ui19(`document.body.innerText.includes('novos arquivos adicionados') && document.body.innerText.includes('mantêm suas opções capturadas')`), 'settings message');
+    await ui19(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Novo trabalho').click()`);
+    await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Novo Trabalho'`), 'back to job');
+
+    // 2) Pausa confirmada em memória -> Retomada recusada -> Retomado -> Concluído.
+    console.error('[run19] step 2: pause + resume refused + resume');
+    await ui19('window.laudaAPI.startQueue()');
+    await wait19(async () => (await status19()) === 'Em execução', 'running');
+    await ui19(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Pausar fila').click()`);
+    await wait19(async () => (await status19()) === 'Pausada' && (await ui19(`document.body.innerText.includes('Pausa em memória confirmada')`)), 'paused in memory');
+    await ui19(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Retomar fila').click()`);
+    await wait19(async () => (await status19()).includes('Retomada recusada'), 'resume refused');
+    fs.writeFileSync(modeFile19, JSON.stringify({ refusePause: false, refuseResume: false }), 'utf8');
+    await wait19(async () => (await status19()) === 'Em execução', 'resumed');
+
+    // 3) Pausa recusada mesmo com progresso contínuo, mantendo próximo item aguardando.
+    console.error('[run19] step 3: pause refused + progress');
+    fs.writeFileSync(modeFile19, JSON.stringify({ refusePause: true, refuseResume: false }), 'utf8');
+    await ui19(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Pausar fila').click()`);
+    await wait19(async () => (await status19()).includes('Pausa recusada') && (await status19()).includes('próximos aguardando pausados; atual continua'), 'pause refused');
+    await wait19(() => ui19(`document.body.innerText.includes('progresso após recusa')`), 'progress after pause refused');
+    if (!(await status19()).includes('Pausa recusada')) throw new Error('Progresso posterior sobrescreveu cabeçalho de pausa recusada.');
+
+    // 4) Parar a fila e confirmar estado Fila parada; depois agendar e concluir.
+    console.error('[run19] step 4: stop + schedule + conclude');
+    await ui19('window.laudaAPI.stopQueue()');
+    await wait19(async () => (await status19()) === 'Fila parada', 'stopped');
+    await ui19(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 3600000).toISOString())},launchWhenClosed:false,wakeComputer:false})`);
+    await wait19(async () => (await status19()) === 'Agendada', 'scheduled');
+    await ui19('window.laudaAPI.cancelQueueSchedule()');
+    fs.writeFileSync(releaseFile19, 'ok', 'utf8');
+    await ui19('window.laudaAPI.clearFinished()');
+    await ui19('window.laudaAPI.startQueue()');
+    await wait19(async () => (await status19()) === 'Fila concluída', 'concluded');
+    await terminateTree(child19);
+    await until(() => child19.exitCode !== null);
+    report.run19 = {
+      status: 'aprovado',
+      capturedOptionsVisible: true,
+      settingsMessageAccurate: true,
+      memoryPauseConfirmed: true,
+      resumeRefusedVisible: true,
+      pauseRefusedPersistedAcrossProgress: true,
+      stoppedStateVisible: true,
+      scheduledStateVisible: true,
+      concludedStateVisible: true,
+    };
   }
   console.log(JSON.stringify(report));
 } finally {

@@ -16,7 +16,7 @@ const titles: Record<PageKey, string> = { job: 'Novo Trabalho', report: 'Relató
 export const App: React.FC = () => {
   const [page, setPage] = useState<PageKey>('job');
   const [prefs, setPrefs] = useState<Preferences>(defaults);
-  const [queue, setQueue] = useState<QueueState>({ items: [], running: false, paused: false, activeId: null, schedule: null });
+  const [queue, setQueue] = useState<QueueState>({ items: [], running: false, paused: false, activeId: null, schedule: null, controlState: 'idle', controlMessage: null, stopped: false });
   const [reconciliation, setReconciliation] = useState<ScheduleReconciliation | null>(null);
   const [task, setTask] = useState<TaskProgress | null>(null);
   const [error, setError] = useState('');
