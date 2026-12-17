@@ -20,6 +20,7 @@ import {
   parseOptions,
   parsePreferences,
   parseReorderIds,
+  parseScheduleReconcileAction,
   parseScheduleRequest,
   parseStore,
   parseTaskEvent,
@@ -62,6 +63,27 @@ test('payloads inválidos e versões desconhecidas são recusados antes da muta�
   for (const invalid of [null, [], { startsAt: 'invalid', launchWhenClosed: false, wakeComputer: false }, { startsAt: future, launchWhenClosed: 'false', wakeComputer: false }, { startsAt: future, launchWhenClosed: false, wakeComputer: 1 }]) {
     assert.throws(() => parseScheduleRequest(invalid));
   }
+  assert.equal(parseScheduleReconcileAction(undefined), 'check');
+  for (const valid of ['check', 'repair', 'keep-in-app', 'remove-orphans']) assert.equal(parseScheduleReconcileAction(valid), valid);
+  for (const invalid of ['', 'delete-all', 123, null]) assert.throws(() => parseScheduleReconcileAction(invalid));
+});
+
+test('JobQueue.updateScheduleMetadata atualiza metadados com rollback e sem interromper worker', () => {
+  let fail = false;
+  const controls = [];
+  const queue = new JobQueue(() => ({ control: cmd => controls.push(cmd), done: new Promise(() => {}) }), () => { if (fail) throw new Error('disco cheio'); });
+  queue.enqueue([{ input_path: path.resolve('a.wav'), output_dir: path.resolve('out') }]);
+  const sched = queue.planSchedule(new Date(Date.now() + 60000).toISOString(), true, true);
+  queue.setSchedule(sched);
+  const updated = queue.updateScheduleMetadata(sched.id, current => ({ ...current, launchWhenClosed: false, wakeComputer: false }));
+  assert.equal(updated.schedule.launchWhenClosed, false);
+  assert.equal(updated.schedule.id, sched.id);
+  fail = true;
+  assert.throws(() => queue.updateScheduleMetadata(sched.id, current => ({ ...current, taskName: 'nova' })), /disco cheio/);
+  assert.equal(queue.snapshot().schedule.taskName, undefined);
+  assert.throws(() => queue.updateScheduleMetadata('outro-id', current => current), /mudou/);
+  assert.deepEqual(controls, []);
+  queue.dispose();
 });
 
 test('persistência recusada não deixa agendamento fantasma nem pausa o worker', () => {

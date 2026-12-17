@@ -160,6 +160,12 @@ e o original e registra falhas parciais. Cancelar a inferência local não encer
 um serviço Ollama compartilhado. Ensaios opt-in com Ollama/ASR reais e seus
 limites estão no guia CPU/AMD acima.
 
+`node scripts/desktop-smoke.mjs --run18` (ou `npm run test:schedule` no
+Windows) valida o agendamento nativo com o aplicativo fechado, execução na
+ordem persistida, remoção automática da tarefa, reabertura e reconciliação de
+tarefas apagadas, caminhos movidos e falhas de remoção sem tocar em outros
+perfis; veja [fila e agendamento](FILA-AGENDAMENTO.md).
+
 Um processo supervisor limita os cenários a 120 segundos, incluindo chamadas
 síncronas e conexões CDP; a preparação e o build antecedem esse prazo. Só imprime aprovação
 depois de encerrar processos e remover fixtures. Falha, timeout ou interrupção

@@ -26,13 +26,14 @@ import {
   parseOptions,
   parsePreferences,
   parseReorderIds,
+  parseScheduleReconcileAction,
   parseScheduleRequest,
   parseTaskEvent,
   parseTaskPayload,
 } from './validation.js';
 import { JobQueue } from './jobs.js';
-import { WindowsQueueScheduler } from './windows-scheduler.js';
-import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import { taskName, WindowsQueueScheduler } from './windows-scheduler.js';
+import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, ScheduleReconcileAction, ScheduleReconciliation, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 
 const SOURCE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const APP_ROOT = app.isPackaged ? app.getAppPath() : SOURCE_ROOT;
@@ -97,6 +98,14 @@ try {
 catch (error) { startupFailure = `A fila não foi carregada; alterações bloqueadas para preservar o perfil. ${String(error)}`; reportMainError('Falha ao carregar fila', startupFailure); }
 let previousSchedule: QueueSchedule | null = restoredQueue.schedule || null;
 let schedulingEdit = false;
+let scheduleReconciliation: ScheduleReconciliation | null = null;
+let initialReconciliation: Promise<ScheduleReconciliation> | null = null;
+const explicitTaskRemovals = new Set<string>();
+let pendingTaskRemoval: Promise<void> = Promise.resolve();
+let reconcileChain: Promise<ScheduleReconciliation> = Promise.resolve({
+  status: 'ok', message: '', orphanTasks: [], checkedAt: new Date(0).toISOString(),
+  canRepair: false, canKeepInApp: false, canRemoveTasks: false,
+});
 
 function prefs(): Preferences {
   const saved = readJson(PREFS_PATH, {});
@@ -240,8 +249,18 @@ const queue = new JobQueue((options, event) => startBackend('run', options, valu
     backupLegacyQueue = false;
   }
   writeJson(QUEUE_PATH, queue.persisted());
-  if (previousSchedule?.taskName && previousSchedule.id !== state.schedule?.id) {
-    void windowsScheduler.remove(previousSchedule.taskName).catch(error => reportMainError('Falha ao remover tarefa agendada anterior', error));
+  const oldTask = previousSchedule?.taskName;
+  const taskChanged = Boolean(oldTask && (previousSchedule!.id !== state.schedule?.id || !state.schedule?.launchWhenClosed || oldTask !== state.schedule?.taskName));
+  if (oldTask && taskChanged && !explicitTaskRemovals.has(oldTask.toLowerCase())) {
+    const removal = windowsScheduler.remove(oldTask).then(
+      () => { void runReconciliation('check'); },
+      error => {
+        reportMainError('Falha ao remover tarefa agendada anterior', error);
+        const detail = error instanceof Error ? error.message : String(error);
+        void runReconciliation('check', { autoRemoveOrphans: false, lastNativeError: detail });
+      },
+    );
+    pendingTaskRemoval = pendingTaskRemoval.then(() => removal, () => removal);
   }
   previousSchedule = state.schedule;
   send('queue-changed', state);
@@ -250,6 +269,85 @@ const queue = new JobQueue((options, event) => startBackend('run', options, valu
   canStart: () => !maintenance && !schedulingEdit && !quitAfterWork,
   onError: error => { reportMainError('Falha ao finalizar worker', error); send('queue-changed', queue.snapshot()); },
 });
+function publishReconciliation(next: ScheduleReconciliation, logFailure = true): ScheduleReconciliation {
+  scheduleReconciliation = next;
+  if (logFailure && next.status !== 'ok') {
+    logMainError(MAIN_LOG_PATH, 'Reconciliação do agendamento Windows', next.nativeError ? `${next.message} (${next.nativeError})` : next.message);
+  }
+  send('schedule-reconciliation', next);
+  return next;
+}
+function runReconciliation(action: ScheduleReconcileAction = 'check', options: { autoRemoveOrphans?: boolean; lastNativeError?: string } = {}): Promise<ScheduleReconciliation> {
+  const executeReconcile = async (): Promise<ScheduleReconciliation> => {
+    await pendingTaskRemoval;
+    if (startupFailure) {
+      return publishReconciliation({
+        status: 'error', message: startupFailure, orphanTasks: [], checkedAt: new Date().toISOString(),
+        canRepair: false, canKeepInApp: false, canRemoveTasks: false,
+      }, false);
+    }
+    if (action === 'check' || action === 'remove-orphans') {
+      if (action === 'remove-orphans' && (maintenance || schedulingEdit)) throw new Error('Aguarde a operação em andamento.');
+      const result = await windowsScheduler.reconcile(queue.snapshot().schedule, {
+        autoRemoveOrphans: options.autoRemoveOrphans ?? true,
+      });
+      if (options.lastNativeError && !result.nativeError && result.status !== 'ok') {
+        result.nativeError = options.lastNativeError;
+      }
+      return publishReconciliation(result, !options.lastNativeError);
+    }
+    if (maintenance || schedulingEdit) throw new Error('Aguarde a operação em andamento.');
+    const current = queue.snapshot().schedule;
+    if (!current || !current.launchWhenClosed) {
+      const result = await windowsScheduler.reconcile(current, { autoRemoveOrphans: true });
+      return publishReconciliation(result);
+    }
+    if (action === 'repair') {
+      if (Date.parse(current.startsAt) <= Date.now()) {
+        throw new Error('O horário agendado já passou. Escolha um novo horário ou clique em Iniciar agora.');
+      }
+      schedulingEdit = true;
+      try {
+        const registered = await windowsScheduler.register(current);
+        if (registered.taskName && registered.taskName !== current.taskName) {
+          queue.updateScheduleMetadata(current.id, item => ({ ...item, taskName: registered.taskName }));
+        }
+        const result = await windowsScheduler.reconcile(queue.snapshot().schedule, { autoRemoveOrphans: true });
+        return publishReconciliation(result);
+      } finally { schedulingEdit = false; queue.checkSchedule(); }
+    }
+    // action === 'keep-in-app'
+    schedulingEdit = true;
+    const targetName = current.taskName || taskName(USER_DIR, current.id);
+    explicitTaskRemovals.add(targetName.toLowerCase());
+    let removeError: string | undefined;
+    try {
+      try { await windowsScheduler.remove(targetName); }
+      catch (error) {
+        removeError = error instanceof Error ? error.message : String(error);
+        reportMainError('Falha ao remover tarefa agendada no Windows', error);
+      }
+      queue.updateScheduleMetadata(current.id, item => {
+        const next: QueueSchedule = { ...item, launchWhenClosed: false, wakeComputer: false };
+        delete next.taskName;
+        return next;
+      });
+      const result = await windowsScheduler.reconcile(queue.snapshot().schedule, { autoRemoveOrphans: !removeError });
+      if (removeError && !result.nativeError && result.status !== 'ok') result.nativeError = removeError;
+      return publishReconciliation(result, false);
+    } finally {
+      explicitTaskRemovals.delete(targetName.toLowerCase());
+      schedulingEdit = false;
+      queue.checkSchedule();
+    }
+  };
+  const next = reconcileChain.then(executeReconcile, executeReconcile);
+  reconcileChain = next.catch(() => scheduleReconciliation ?? {
+    status: 'ok', message: '', orphanTasks: [], checkedAt: new Date().toISOString(),
+    canRepair: false, canKeepInApp: false, canRemoveTasks: false,
+  });
+  return next;
+}
 function idle() { if (queue.busy || (queue.snapshot().running && !queue.snapshot().paused) || maintenance || schedulingEdit) throw new Error('Aguarde o trabalho ou a operação em andamento.'); }
 function handle(channel: string, fn: (...args: any[]) => any) {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: any[]) => {
@@ -325,7 +423,7 @@ function createWindow() {
     if (details.reason === 'clean-exit') return;
     haltAllWork('Falha no processo de renderização', new Error(`Renderer encerrou (${details.reason})`));
   });
-  mainWindow.webContents.on('did-finish-load', () => { setTimeout(() => { for (const issue of [...storageIssues, ...(startupFailure ? [startupFailure] : [])]) send('queue-error', issue); }, 500); });
+  mainWindow.webContents.on('did-finish-load', () => { setTimeout(() => { for (const issue of [...storageIssues, ...(startupFailure ? [startupFailure] : [])]) send('queue-error', issue); if (scheduleReconciliation && scheduleReconciliation.status !== 'ok') send('schedule-reconciliation', scheduleReconciliation); }, 500); });
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   mainWindow.on('close', event => {
@@ -354,7 +452,7 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
     queue.checkSchedule();
   }
 });
-void app.whenReady().then(() => { createWindow(); if (!startupFailure) queue.activateScheduling(); powerMonitor.on('resume', () => { if (!startupFailure) queue.checkSchedule(); }); });
+void app.whenReady().then(() => { createWindow(); if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); } powerMonitor.on('resume', () => { if (!startupFailure) { queue.checkSchedule(); void runReconciliation('check'); } }); });
 function haltAllWork(label: string, error: unknown) {
   queue.halt();
   reportMainError(label, error);
@@ -422,6 +520,8 @@ handle('start-queue', () => { if (maintenance) throw new Error('Aguarde a opera�
 handle('pause-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pauseQueue(); });
 handle('reorder-queue', ids => queue.reorderPending(parseReorderIds(ids)));
 handle('cancel-queue-schedule', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.cancelSchedule(); });
+handle('get-schedule-reconciliation', () => scheduleReconciliation ?? initialReconciliation ?? runReconciliation('check'));
+handle('reconcile-schedule', action => runReconciliation(parseScheduleReconcileAction(action)));
 handle('schedule-queue', async (rawOptions: unknown) => {
   if (maintenance || schedulingEdit) throw new Error('Aguarde a operação em andamento.');
   const options = parseScheduleRequest(rawOptions);
@@ -429,7 +529,11 @@ handle('schedule-queue', async (rawOptions: unknown) => {
   schedulingEdit = true;
   try {
     if (schedule.launchWhenClosed) schedule = await windowsScheduler.register(schedule);
-    try { return queue.setSchedule(schedule); }
+    try {
+      const nextState = queue.setSchedule(schedule);
+      void runReconciliation('check');
+      return nextState;
+    }
     catch (error) {
       if (schedule.taskName) {
         try { await windowsScheduler.remove(schedule.taskName); }

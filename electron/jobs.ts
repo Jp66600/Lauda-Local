@@ -80,6 +80,19 @@ export class JobQueue {
     return this.snapshot();
   }
   cancelSchedule() { const previous = this.schedule; this.schedule = null; try { this.publish(); } catch (error) { this.schedule = previous; throw error; } this.arm(); return this.snapshot(); }
+  updateScheduleMetadata(expectedId: string, updater: (current: QueueSchedule) => QueueSchedule): QueueState {
+    if (!this.schedule || this.schedule.id !== expectedId) throw new Error('O agendamento mudou antes da atualização.');
+    const previous = structuredClone(this.schedule);
+    const next = structuredClone(updater(structuredClone(this.schedule)));
+    if (!next || next.id !== expectedId || !Number.isFinite(Date.parse(next.startsAt))) {
+      throw new Error('Horário de agendamento inválido.');
+    }
+    this.schedule = next;
+    try { this.publish(); }
+    catch (error) { this.schedule = previous; throw error; }
+    this.arm();
+    return this.snapshot();
+  }
   enqueue(options: JobOptions[]) {
     // Valida o lote inteiro antes de alterar a fila.
     for (const option of options) if (!option.input_path || !path.isAbsolute(option.input_path)) throw new Error('Escolha um arquivo de mídia com caminho completo.');

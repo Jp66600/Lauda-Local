@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { JobOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { JobOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 
 const MAX_OPTIONS_BYTES = 500_000;
 const MAX_STORE_BYTES = 10_000_000;
@@ -333,6 +333,14 @@ export function parseScheduleRequest(value: unknown): { startsAt: string; launch
   parseBoolean(data.launchWhenClosed, 'launchWhenClosed');
   parseBoolean(data.wakeComputer, 'wakeComputer');
   return { startsAt: data.startsAt, launchWhenClosed: data.launchWhenClosed, wakeComputer: data.wakeComputer };
+}
+
+export function parseScheduleReconcileAction(value: unknown): ScheduleReconcileAction {
+  if (value === undefined) return 'check';
+  if (typeof value !== 'string' || !['check', 'repair', 'keep-in-app', 'remove-orphans'].includes(value)) {
+    throw new Error('Ação de reconciliação de agendamento inválida.');
+  }
+  return value as ScheduleReconcileAction;
 }
 
 export function parseTaskPayload(action: unknown, rawPayload: unknown): { action: TaskAction; payload: Record<string, unknown> } {

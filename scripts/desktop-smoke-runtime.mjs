@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { terminateTree } from '../dist/electron/process-tree.js';
 
@@ -12,6 +12,7 @@ export async function runDesktopHarness(command, args, { cwd, env = process.env,
   let child, timer, abort;
   let stdout = '', stderr = '';
   const groups = new Set();
+  const winProfiles = new Map();
   try {
     if (signal?.aborted) throw new Error('Harness interrompido.');
     child = spawn(command, args, {
@@ -19,6 +20,10 @@ export async function runDesktopHarness(command, args, { cwd, env = process.env,
       detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     child.on('message', message => {
+      if (message?.type === 'win-profile' && typeof message.hash === 'string' && /^[a-f0-9]{12,24}$/i.test(message.hash) && typeof message.profile === 'string') {
+        winProfiles.set(message.hash.toLowerCase(), message.profile);
+        return;
+      }
       if (!Number.isSafeInteger(message?.pid) || message.pid <= 0) return;
       if (message.type === 'group-start') groups.add(message.pid);
       if (message.type === 'group-exit') groups.delete(message.pid);
@@ -58,6 +63,34 @@ export async function runDesktopHarness(command, args, { cwd, env = process.env,
       await terminateTree(child);
       if (child.pid && child.exitCode === null && child.signalCode === null) {
         cleanupErrors.push(`Falha ao encerrar o processo ${child.pid}.`);
+      }
+    }
+    if (process.platform === 'win32' && winProfiles.size > 0) {
+      const schtasks = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe');
+      let csvOut = '';
+      try { csvOut = execFileSync(schtasks, ['/Query', '/FO', 'CSV', '/NH'], { windowsHide: true, encoding: 'utf8' }); } catch { /* noop */ }
+      for (const [hash, profilePath] of winProfiles) {
+        const ps = [
+          "$ErrorActionPreference='SilentlyContinue'",
+          "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:LAUDA_PROBE_PROFILE) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+        ].join('; ');
+        try {
+          execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+            env: { ...process.env, LAUDA_PROBE_PROFILE: path.resolve(profilePath) },
+            windowsHide: true, stdio: 'ignore',
+          });
+        } catch { /* noop */ }
+        const matcher = new RegExp(`LaudaLocal-Queue-${hash.slice(0, 12)}-[a-f0-9-]{36}`, 'gi');
+        for (const task of [...new Set(csvOut.match(matcher) || [])]) {
+          try { execFileSync(schtasks, ['/Delete', '/TN', task, '/F'], { windowsHide: true, stdio: 'ignore' }); }
+          catch (err) { cleanupErrors.push(`Falha ao remover tarefa ${task}: ${err.message}`); }
+        }
+        if (process.env.APPDATA) {
+          const realAppDataProfile = path.join(process.env.APPDATA, 'lauda-profiles', hash);
+          for (let attempt = 0; attempt < 10; attempt++) {
+            try { fs.rmSync(realAppDataProfile, { recursive: true, force: true }); break; } catch { await new Promise(resolve => setTimeout(resolve, 100)); }
+          }
+        }
       }
     }
     if (cleanupErrors.length) throw new Error(`${cleanupErrors.join('\n')} Fixtures preservadas em ${temporary}.`);

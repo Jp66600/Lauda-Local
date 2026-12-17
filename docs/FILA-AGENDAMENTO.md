@@ -60,8 +60,27 @@ pois a tarefa Windows registra o caminho do aplicativo.
 
 As tarefas têm nomes `LaudaLocal-Queue-<perfil>-<id>`. Ao executar, substituir ou
 cancelar um horário, o aplicativo remove somente a tarefa desse agendamento e
-perfil. Uma falha de remoção é exibida; o identificador persistido impede que
-uma tarefa antiga force o início de um novo agendamento antes da hora.
+perfil. Falhas nativas de criação ou remoção preservam a causa real retornada pelo
+Windows no registro (`electron-main.log`) e no alerta da interface.
+
+## Reconciliação de tarefas na partida
+
+Ao abrir o aplicativo (e ao retomar de suspensão), o Lauda lista exclusivamente
+as tarefas `LaudaLocal-Queue-<perfil>-<id>` pertencentes ao perfil ativo, sem
+inspecionar nem alterar tarefas de outros perfis ou do sistema, e compara com o
+agendamento salvo em `electron-queue.json`:
+
+- **Tarefas órfãs do perfil:** tarefas antigas ou que falharam ao remover
+  anteriormente têm remoção tentada automaticamente. Se o Windows recusar a
+  remoção, a causa nativa fica registrada e a interface exibe **Tentar remover
+  novamente**.
+- **Tarefa apagada manualmente:** o agendamento salvo no Lauda é preservado;
+  a interface informa a ausência e permite **Recriar tarefa no Windows** (se o
+  horário ainda for futuro) ou **Manter só com o app aberto**.
+- **Aplicativo ou clone movido / horário divergente:** ao inspecionar o XML da
+  tarefa, divergências em `<Command>`, `<Arguments>`, `<WorkingDirectory>` ou
+  `<StartBoundary>` permitem **Atualizar tarefa do Windows** para o aplicativo e
+  horário atuais, **Manter só com o app aberto** ou **Cancelar agendamento**.
 
 ## Perfis e instância única
 
@@ -96,8 +115,30 @@ incluindo erros, fechamento, horários perdidos e manutenção simultânea, alé
 XML, argumentos e isolamento das tarefas Windows. `npm run build` valida os
 contratos entre renderer, preload e processo principal.
 
-O teste integrado local usou vídeos sintéticos, worker Python real e interface
-Electron: pausou, reordenou pelos botões da tela, confirmou o mesmo processo
-ativo, retomou por horário e concluiu na nova ordem, isolando um arquivo inválido.
-Uma tarefa Windows isolada foi criada, consultada e removida. Esse teste não
-simula suspensão física do computador, logout ou alterações de energia.
+O teste integrado local (`npm run test:desktop`) usou vídeos sintéticos, worker
+Python real e interface Electron: pausou, reordenou pelos botões da tela,
+confirmou o mesmo processo ativo, retomou por horário e concluiu na nova ordem,
+isolando um arquivo inválido.
+
+No Windows, `npm run test:schedule` (ou `node scripts/desktop-smoke.mjs --run18`)
+executa o fluxo isolado ponta a ponta com o aplicativo fechado: enfileira e
+reordena dois arquivos, registra o agendamento nativo no `schtasks.exe`, fecha o
+Electron por completo, aguarda o disparo real pelo Agendador de Tarefas na
+ordem persistida, confirma a remoção automática da tarefa e reabre o aplicativo,
+limpando perfis, processos e tarefas temporários mesmo em caso de falha. O mesmo
+cenário exercita também tarefa apagada manualmente, aplicativo movido e remoção
+negada preservando tarefas de outros perfis.
+
+### Matriz manual de sessão, energia e atualização (Windows)
+
+Limitações do ambiente impedem automatizar energia/sessão em CI ou script local;
+para homologação manual dessas condições, valide na máquina alvo:
+
+| Cenário | Comportamento esperado e limitação |
+|---|---|
+| **Tela bloqueada (`Win+L`)** | Sessão do usuário permanece ativa (`InteractiveToken`): a tarefa dispara na sessão desbloqueável sem senha salva. |
+| **Logout / troca de usuário sem sessão ativa** | `InteractiveToken` não abre interface sem logon ativo do usuário; ao fazer login novamente com `<StartWhenAvailable>true</StartWhenAvailable>`, o Windows ou a reabertura do app retoma o agendamento pendente. |
+| **Suspensão / hibernação** | Sem **Permitir acordar o PC**, o PC permanece suspenso; com a opção marcada, depende de suporte de temporizador de ativação no firmware/hardware e plano de energia do Windows. |
+| **Horário perdido (PC desligado/suspenso)** | Ao retornar, `<StartWhenAvailable>true</StartWhenAvailable>` ou a abertura manual do aplicativo inicia a fila pendente na ordem salva e limpa a tarefa. |
+| **Bateria / tomada** | O XML define `DisallowStartIfOnBatteries=false` e `StopIfGoingOnBatteries=false` para não abortar por alternância de energia; autonomia física continua limitada pela bateria. |
+| **Atualização ou mudança de caminho do clone/executável** | Ao abrir na nova pasta, a reconciliação detecta o alvo divergente (`stale-target`) e oferece **Atualizar tarefa do Windows** para o executável/pasta atuais. |

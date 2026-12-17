@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { PageKey, Preferences, QueueState, TaskProgress, TaskAction, TaskResult } from './types';
+import type { PageKey, Preferences, QueueState, ScheduleReconcileAction, ScheduleReconciliation, TaskProgress, TaskAction, TaskResult } from './types';
 import { Desktop, defaults, api } from './desktop';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -17,6 +17,7 @@ export const App: React.FC = () => {
   const [page, setPage] = useState<PageKey>('job');
   const [prefs, setPrefs] = useState<Preferences>(defaults);
   const [queue, setQueue] = useState<QueueState>({ items: [], running: false, paused: false, activeId: null, schedule: null });
+  const [reconciliation, setReconciliation] = useState<ScheduleReconciliation | null>(null);
   const [task, setTask] = useState<TaskProgress | null>(null);
   const [error, setError] = useState('');
   const [systemDark, setSystemDark] = useState(matchMedia('(prefers-color-scheme: dark)').matches);
@@ -28,11 +29,13 @@ export const App: React.FC = () => {
     media.addEventListener('change', listener);
     if (!window.laudaAPI) { setError('A interface está aberta no navegador. Use o aplicativo Lauda Local para processar arquivos.'); return () => media.removeEventListener('change', listener); }
     const unsubscribe = api().onQueueChanged(setQueue);
+    const unReconcile = api().onScheduleReconciliation(setReconciliation);
     const unQueueError = api().onQueueError(reportError);
     const unTask = api().onTaskProgress(setTask);
     void api().getPrefs().then(setPrefs).catch(reportError);
     void api().getQueue().then(setQueue).catch(reportError);
-    return () => { unsubscribe(); unQueueError(); unTask(); media.removeEventListener('change', listener); };
+    void api().getScheduleReconciliation().then(setReconciliation).catch(reportError);
+    return () => { unsubscribe(); unReconcile(); unQueueError(); unTask(); media.removeEventListener('change', listener); };
   }, []);
   useEffect(() => { document.documentElement.classList.toggle('dark', darkMode); }, [darkMode]);
   async function save(patch: Partial<Preferences>) {
@@ -48,6 +51,11 @@ export const App: React.FC = () => {
     } catch (value) { reportError(value); return { ok: false, error: String(value) }; }
     finally { setTask(null); }
   }
+  async function reconcileSchedule(action: ScheduleReconcileAction = 'check'): Promise<ScheduleReconciliation> {
+    const result = await api().reconcileSchedule(action);
+    setReconciliation(result);
+    return result;
+  }
   const outputDir = prefs.options.output_dir || '';
   const content = () => {
     switch (page) {
@@ -62,7 +70,7 @@ export const App: React.FC = () => {
       case 'help': return <HelpPage />;
     }
   };
-  return <Desktop.Provider value={{ prefs, queue, task, outputDir, save, error: reportError, runTask }}>
+  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, runTask, reconcileSchedule }}>
     <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
       <Sidebar currentPage={page} onPageChange={setPage} />
       <div className="flex min-w-0 flex-1 flex-col">

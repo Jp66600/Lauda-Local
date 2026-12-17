@@ -6,7 +6,7 @@ const labels = { pending: 'Na fila', running: 'Processando', paused: 'Pausado', 
 function localDateTime(date: Date) { return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
 export const QueuePanel: React.FC = () => {
   const desktop = useDesktop();
-  const { queue } = desktop;
+  const { queue, reconciliation } = desktop;
   const active = queue.items.find(item => item.id === queue.activeId);
   const pending = queue.items.filter(item => item.status === 'pending' && item.id !== queue.activeId);
   const ids = pending.map(item => item.id);
@@ -63,7 +63,20 @@ export const QueuePanel: React.FC = () => {
       </li>;
     })}</ul></>}
     {!queue.items.length && <p className="text-xs text-lauda-inkSoft">Adicione os arquivos abaixo. A fila será guardada ao fechar o aplicativo.</p>}
-    <details className="rounded-lg border border-lauda-line p-4" open={!!queue.schedule || undefined}><summary className="flex cursor-pointer items-center gap-2 text-xs font-semibold"><CalendarClock size={15} />Agendar execução da fila</summary><form className="mt-4 space-y-4" onSubmit={event => void schedule(event)}>
+    <details className="rounded-lg border border-lauda-line p-4" open={Boolean(queue.schedule || (reconciliation && reconciliation.status !== 'ok')) || undefined}><summary className="flex cursor-pointer items-center gap-2 text-xs font-semibold"><CalendarClock size={15} />Agendar execução da fila</summary><form className="mt-4 space-y-4" onSubmit={event => void schedule(event)}>
+      {reconciliation && reconciliation.status !== 'ok' && <div role="alert" aria-label="Reconciliação do agendamento Windows" className="space-y-2 rounded-lg border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-xs">
+        <p className="font-semibold text-lauda-danger">{reconciliation.message}</p>
+        {reconciliation.nativeError && <p className="select-text text-[11px] text-lauda-inkSoft">Detalhe nativo: {reconciliation.nativeError}</p>}
+        {reconciliation.registeredCommand && <p className="select-text text-[11px] text-lauda-inkSoft">Registrado na tarefa: {reconciliation.registeredCommand}</p>}
+        {reconciliation.currentCommand && <p className="select-text text-[11px] text-lauda-inkSoft">Aplicativo atual: {reconciliation.currentCommand}</p>}
+        {reconciliation.orphanTasks.length > 0 && <p className="select-text text-[11px] text-lauda-inkSoft">Tarefas pendentes deste perfil: {reconciliation.orphanTasks.join(', ')}</p>}
+        <div className="flex flex-wrap gap-2 pt-1">
+          {reconciliation.canRepair && <button type="button" className={primaryClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('repair'); if (res.status === 'ok') setMessage('Tarefa do Windows reparada para o aplicativo e horário atuais.'); })}>{reconciliation.status === 'missing-task' ? 'Recriar tarefa no Windows' : 'Atualizar tarefa no Windows'}</button>}
+          {reconciliation.canKeepInApp && <button type="button" className={buttonClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('keep-in-app'); if (res.status === 'ok') setMessage('Agendamento mantido somente com o Lauda aberto.'); })}>Manter só com o app aberto</button>}
+          {reconciliation.canRemoveTasks && <button type="button" className={buttonClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('remove-orphans'); if (res.status === 'ok') setMessage('Tarefas antigas deste perfil removidas do Windows.'); })}>Tentar remover novamente</button>}
+          <button type="button" className={buttonClass} disabled={saving} onClick={() => action(() => desktop.reconcileSchedule('check'))}>Verificar novamente</button>
+        </div>
+      </div>}
       {queue.schedule && <div className="rounded-lg bg-lauda-accent/10 p-3 text-xs"><strong>Início: {new Date(queue.schedule.startsAt).toLocaleString('pt-BR')}</strong><p className="mt-1">{queue.schedule.launchWhenClosed ? 'O Windows abrirá o Lauda mesmo se o aplicativo estiver fechado, na sua sessão ativa.' : 'Mantenha o Lauda aberto para a fila iniciar no horário escolhido.'}</p><button type="button" className={`${buttonClass} mt-3`} disabled={saving} onClick={() => action(() => api().cancelQueueSchedule())}>Cancelar agendamento</button></div>}
       <Field label="Data e hora de início" hint={`Horário local do computador (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`}><input aria-label="Data e hora de início da fila" type="datetime-local" className={fieldClass} required value={date} onChange={event => setDate(event.target.value)} /></Field>
       <Toggle label="Abrir o Lauda automaticamente no Windows" checked={launchWhenClosed} onChange={setLaunch} hint="Usa o Agendador de Tarefas na sua sessão, sem guardar senha. O PC precisa estar ligado e sua sessão ativa." />

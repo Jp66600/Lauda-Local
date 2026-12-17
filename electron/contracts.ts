@@ -46,6 +46,21 @@ export interface WorkerEvent { t: string; stage?: string; fraction?: number; mes
 export type JobStatus = 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
 export interface QueueItem { id: string; name: string; options: JobOptions; status: JobStatus; stage: string; fraction: number; message: string; outputs?: Record<string, string> }
 export interface QueueSchedule { id: string; startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean; taskName?: string }
+export type ScheduleReconciliationStatus = 'ok' | 'missing-task' | 'stale-target' | 'time-mismatch' | 'orphan-tasks' | 'error';
+export type ScheduleReconcileAction = 'check' | 'repair' | 'keep-in-app' | 'remove-orphans';
+export interface ScheduleReconciliation {
+  status: ScheduleReconciliationStatus;
+  message: string;
+  nativeError?: string;
+  taskName?: string;
+  registeredCommand?: string;
+  currentCommand?: string;
+  orphanTasks: string[];
+  checkedAt: string;
+  canRepair: boolean;
+  canKeepInApp: boolean;
+  canRemoveTasks: boolean;
+}
 export interface QueueStore { version: 2; items: QueueItem[]; paused: boolean; schedule: QueueSchedule | null }
 export interface QueueState { items: QueueItem[]; running: boolean; paused: boolean; activeId: string | null; schedule: QueueSchedule | null }
 export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration';
@@ -62,6 +77,9 @@ export interface LaudaAPI {
   pauseQueue(): Promise<QueueState>; reorderQueue(ids: string[]): Promise<QueueState>;
   scheduleQueue(options: { startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean }): Promise<QueueState>;
   cancelQueueSchedule(): Promise<QueueState>;
+  getScheduleReconciliation(): Promise<ScheduleReconciliation | null>;
+  reconcileSchedule(action?: ScheduleReconcileAction): Promise<ScheduleReconciliation>;
+  onScheduleReconciliation(callback: (state: ScheduleReconciliation | null) => void): () => void;
   pauseJob(paused: boolean): Promise<boolean>; cancelJob(): Promise<boolean>; stopQueue(): Promise<QueueState>;
   removeJob(id: string): Promise<QueueState>; clearFinished(): Promise<QueueState>;
   onQueueChanged(callback: (state: QueueState) => void): () => void;

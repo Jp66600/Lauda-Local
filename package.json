@@ -11,6 +11,7 @@
     "test": "tsc -p tsconfig.electron.json && node --test tests/electron.test.mjs tests/queue.test.mjs tests/windows-scheduler.test.mjs tests/reliability.test.mjs tests/desktop-smoke.test.mjs",
     "pretest:desktop": "install-electron && npm run build",
     "test:desktop": "node scripts/desktop-smoke.mjs",
+    "test:schedule": "npm run pretest:desktop && node scripts/desktop-smoke.mjs --run18",
     "start": "electron ."
   },
   "dependencies": {

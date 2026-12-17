@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { terminateTree } from '../dist/electron/process-tree.js';
 import { profileHash, resolveProfileUserDataDir } from '../dist/electron/profile-instance.js';
+import { WindowsQueueScheduler, taskName } from '../dist/electron/windows-scheduler.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = process.env.LAUDA_SMOKE_ROOT;
 if (!temporary || path.dirname(path.resolve(temporary)) !== path.resolve(os.tmpdir()) || !path.basename(temporary).startsWith('lauda-smoke-')) {
@@ -32,8 +33,9 @@ const run14 = process.argv.includes('--run14');
 const run15 = process.argv.includes('--run15');
 const run16 = process.argv.includes('--run16');
 const run17 = process.argv.includes('--run17');
+const run18 = process.argv.includes('--run18');
 let diagnosticServer;
-const inspect = reliability || run03 || run04;
+const inspect = reliability || run03 || run04 || run18;
 const deadline = Date.now() + 120000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -1281,6 +1283,228 @@ if ctrl_dir:
       unknownStoreVersionBlocked: true,
       invalidPrefsBlockedAndPreserved: true,
     };
+  }
+  if (run18) {
+    if (process.platform !== 'win32') {
+      const recon = await reopened('window.laudaAPI.getScheduleReconciliation()');
+      if (recon?.status !== 'ok') throw new Error(`Reconciliação inesperada fora do Windows: ${JSON.stringify(recon)}`);
+      report.run18 = {
+        status: 'não aplicável fora do Windows',
+        platform: process.platform,
+        nonWindowsReconciliationOk: true,
+        scope: 'Agendador nativo Windows e reconciliação de tarefas exigem Windows.',
+      };
+    } else {
+      const schtasks = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe');
+      const profile18 = path.join(temporary, 'profile-run18');
+      const out18 = path.join(temporary, 'out-run18');
+      const decoyProfile18 = path.join(temporary, 'profile-run18-decoy');
+      const hash18 = profileHash(profile18);
+      const decoyHash18 = profileHash(decoyProfile18);
+      process.send?.({ type: 'win-profile', profile: profile18, hash: hash18 });
+      process.send?.({ type: 'win-profile', profile: decoyProfile18, hash: decoyHash18 });
+      const waitStep = async (fn, label, maxMs = 35000) => {
+        const limit = Math.min(deadline, Date.now() + maxMs);
+        while (Date.now() < limit) {
+          const val = await fn();
+          if (val) return val;
+          await sleep(150);
+        }
+        throw new Error(`Timeout (${maxMs}ms) em ${label}.`);
+      };
+      const listTasksFor = targetProfile => {
+        const prefix = taskName(targetProfile, '');
+        const matcher = new RegExp(`${prefix}[a-f0-9-]{36}`, 'gi');
+        const out = execFileSync(schtasks, ['/Query', '/FO', 'CSV', '/NH'], { windowsHide: true, encoding: 'utf8' });
+        return [...new Set(out.match(matcher) || [])];
+      };
+      const hasProfileProcess = targetProfile => {
+        const ps = [
+          "$ErrorActionPreference='SilentlyContinue'",
+          "if (Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:LAUDA_PROBE_PROFILE) }) { 'YES' } else { 'NO' }",
+        ].join('; ');
+        try {
+          return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+            env: { ...process.env, LAUDA_PROBE_PROFILE: path.resolve(targetProfile) },
+            windowsHide: true, encoding: 'utf8',
+          }).trim() === 'YES';
+        } catch { return false; }
+      };
+      const killProfileElectron = async targetProfile => {
+        const ps = [
+          "$ErrorActionPreference='SilentlyContinue'",
+          "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($env:LAUDA_PROBE_PROFILE) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+        ].join('; ');
+        try {
+          execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+            env: { ...process.env, LAUDA_PROBE_PROFILE: path.resolve(targetProfile) },
+            windowsHide: true, stdio: 'ignore',
+          });
+        } catch { /* noop */ }
+        await waitStep(() => !hasProfileProcess(targetProfile), 'RUN-18 encerramento do processo do perfil', 15000);
+      };
+      const decoyScheduler = new WindowsQueueScheduler(decoyProfile18, electron, [root, `--lauda-profile-dir=${decoyProfile18}`], root);
+      let decoyTask = '';
+      const assertDecoyIntact = () => {
+        if (!decoyTask || !listTasksFor(decoyProfile18).some(name => name.toLowerCase() === decoyTask.toLowerCase())) {
+          throw new Error('Reconciliação tocou em tarefa de outro perfil.');
+        }
+      };
+
+      try {
+        const decoyReg = await decoyScheduler.register({
+          id: '99999999-9999-4999-8999-999999999999',
+          startsAt: '2030-01-01T02:30:00-03:00',
+          launchWhenClosed: true,
+          wakeComputer: false,
+        });
+        decoyTask = decoyReg.taskName;
+        assertDecoyIntact();
+
+        // Parte A (GI-07): fechar app, disparar via Agendador Windows na ordem persistida, remover tarefa e reabrir.
+        console.error('[run18] Parte A: iniciando perfil 18');
+        const child18a = launch(profile18);
+        const ui18a = await connect(profile18, child18a);
+        await ui18a(`window.laudaAPI.savePrefs({options:{output_dir:${JSON.stringify(out18)}}})`);
+        const jobs18 = media.map(input_path => ({ ...options[0], input_path, output_dir: out18 }));
+        const enqueued18 = await ui18a(`window.laudaAPI.enqueueJobs(${JSON.stringify(jobs18)})`);
+        const firstId18 = enqueued18.items[0].id;
+        const secondId18 = enqueued18.items[1].id;
+        await ui18a('window.laudaAPI.pauseQueue()');
+        await ui18a(`window.laudaAPI.reorderQueue(${JSON.stringify([secondId18, firstId18])})`);
+        const triggerAt = new Date(Date.now() + 6000).toISOString();
+        const sched18 = (await ui18a(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(triggerAt)},launchWhenClosed:true,wakeComputer:false})`)).schedule;
+        if (!sched18?.taskName || listTasksFor(profile18).length !== 1) throw new Error('Tarefa Windows GI-07 não registrada.');
+        await terminateTree(child18a);
+        await waitStep(() => child18a.exitCode !== null, 'RUN-18 saída do processo antes do disparo', 15000);
+        await waitStep(() => !hasProfileProcess(profile18), 'RUN-18 app fechado antes do disparo', 15000);
+        fs.rmSync(path.join(userData(profile18), 'DevToolsActivePort'), { force: true });
+
+        console.error('[run18] Parte A: aguardando disparo do Agendador Windows');
+        await waitStep(() => {
+          const queueFile = path.join(profile18, 'electron-queue.json');
+          const historyFile = path.join(profile18, 'history.json');
+          if (!fs.existsSync(queueFile) || !fs.existsSync(historyFile)) return false;
+          try {
+            const q = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
+            const h = JSON.parse(fs.readFileSync(historyFile, 'utf8'));
+            return q.items?.length === 2 && q.items.every(item => item.status === 'done') && q.schedule === null && h.length === 2;
+          } catch { return false; }
+        }, 'RUN-18 disparo nativo com aplicativo fechado', 45000);
+        await waitStep(() => listTasksFor(profile18).length === 0, 'RUN-18 remoção automática da tarefa após disparo', 15000);
+
+        const queueAfterRun = JSON.parse(fs.readFileSync(path.join(profile18, 'electron-queue.json'), 'utf8'));
+        const historyAfterRun = JSON.parse(fs.readFileSync(path.join(profile18, 'history.json'), 'utf8'));
+        if (queueAfterRun.items.map(i => i.name).join(',') !== 'second.mp4,first.mp4' || historyAfterRun.map(h => h.file_name).join(',') !== 'second.mp4,first.mp4') {
+          throw new Error(`Ordem persistida não foi seguida no disparo agendado: queue=${JSON.stringify(queueAfterRun.items.map(i => i.name))}, history=${JSON.stringify(historyAfterRun.map(h => h.file_name))}`);
+        }
+        assertDecoyIntact();
+        await killProfileElectron(profile18);
+
+        // Reabrir após disparo e confirmar estado limpo na UI.
+        console.error('[run18] Parte A concluída; reabrindo para verificar UI');
+        const child18b = launch(profile18);
+        const ui18b = await connect(profile18, child18b);
+        const reopenedAfterRun = await ui18b('window.laudaAPI.getQueue()');
+        const reconAfterRun = await ui18b('window.laudaAPI.getScheduleReconciliation()');
+        if (reopenedAfterRun.items.filter(i => i.status === 'done').length !== 2 || reopenedAfterRun.schedule !== null || reconAfterRun?.status !== 'ok') {
+          throw new Error(`Reabertura após disparo agendado não preservou conclusão limpa: queue=${JSON.stringify(reopenedAfterRun)}, recon=${JSON.stringify(reconAfterRun)}`);
+        }
+
+        // Parte B1 (GI-15): tarefa apagada manualmente -> detectar missing-task e recriar na UI.
+        console.error('[run18] Parte B1: tarefa apagada manualmente');
+        await ui18b(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...options[0], output_dir: out18 })}])`);
+        const futureAt = new Date(Date.now() + 3600000).toISOString();
+        const schedMissing = (await ui18b(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(futureAt)},launchWhenClosed:true,wakeComputer:false})`)).schedule;
+        if (!schedMissing?.taskName) throw new Error('Agendamento base para teste de reconciliação falhou.');
+        await terminateTree(child18b);
+        await waitStep(() => child18b.exitCode !== null, 'RUN-18 fechamento para apagar tarefa', 15000);
+        fs.rmSync(path.join(userData(profile18), 'DevToolsActivePort'), { force: true });
+        execFileSync(schtasks, ['/Delete', '/TN', schedMissing.taskName, '/F'], { windowsHide: true });
+
+        const child18c = launch(profile18);
+        const ui18c = await connect(profile18, child18c);
+        await waitStep(async () => (await ui18c('window.laudaAPI.getScheduleReconciliation()'))?.status === 'missing-task', 'RUN-18 detecção de tarefa apagada', 20000);
+        await waitStep(() => ui18c(`Boolean(document.querySelector('[aria-label="Reconciliação do agendamento Windows"]'))`), 'RUN-18 alerta de tarefa apagada', 15000);
+        if ((await ui18c('window.laudaAPI.getQueue()')).schedule?.id !== schedMissing.id) throw new Error('Agendamento salvo foi perdido após tarefa apagada.');
+        assertDecoyIntact();
+        await ui18c(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Recriar tarefa no Windows').click()`);
+        await waitStep(async () => (await ui18c('window.laudaAPI.getScheduleReconciliation()'))?.status === 'ok', 'RUN-18 reparo de tarefa apagada', 20000);
+        if (!listTasksFor(profile18).some(name => name.toLowerCase() === schedMissing.taskName.toLowerCase())) {
+          throw new Error('Recriar tarefa não registrou no Agendador Windows.');
+        }
+        await terminateTree(child18c);
+        await waitStep(() => child18c.exitCode !== null, 'RUN-18 fechamento para simular app movido', 15000);
+        fs.rmSync(path.join(userData(profile18), 'DevToolsActivePort'), { force: true });
+
+        // Parte B2 (GI-15): aplicativo/clone movido -> detectar stale-target e atualizar para caminho atual.
+        console.error('[run18] Parte B2: aplicativo/clone movido');
+        const movedScheduler = new WindowsQueueScheduler(profile18, 'C:\\LaudaMovido\\electron.exe', ['C:\\LaudaMovido', `--lauda-profile-dir=${profile18}`], 'C:\\LaudaMovido');
+        await movedScheduler.register(schedMissing);
+        const child18d = launch(profile18);
+        const ui18d = await connect(profile18, child18d);
+        await waitStep(async () => (await ui18d('window.laudaAPI.getScheduleReconciliation()'))?.status === 'stale-target', 'RUN-18 detecção de aplicativo movido', 20000);
+        const staleRecon = await ui18d('window.laudaAPI.getScheduleReconciliation()');
+        if (!staleRecon.registeredCommand?.includes('LaudaMovido') || !staleRecon.canRepair) {
+          throw new Error(`Reconciliação inválida para aplicativo movido: ${JSON.stringify(staleRecon)}`);
+        }
+        assertDecoyIntact();
+        await waitStep(() => ui18d(`[...document.querySelectorAll('button')].some(b => b.textContent === 'Atualizar tarefa no Windows')`), 'RUN-18 botão atualizar tarefa', 15000);
+        await ui18d(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Atualizar tarefa no Windows').click()`);
+        await waitStep(async () => (await ui18d('window.laudaAPI.getScheduleReconciliation()'))?.status === 'ok', 'RUN-18 atualização de tarefa movida', 20000);
+        const repairedXml = execFileSync(schtasks, ['/Query', '/TN', schedMissing.taskName, '/XML', 'ONE'], { windowsHide: true, encoding: 'utf8' });
+        if (repairedXml.includes('LaudaMovido')) throw new Error('Tarefa reparada ainda aponta para caminho movido.');
+
+        // Parte B3 (GI-15): remoção negada -> causa nativa real visível e no log, depois remoção recuperada.
+        console.error('[run18] Parte B3: remoção negada');
+        const prefix18 = taskName(profile18, '');
+        const main18 = await connectSocket(await waitStep(() => child18d.inspector, 'RUN-18 inspector', 15000));
+        await main18(`(() => { const cp = process.getBuiltinModule('child_process'); globalThis.run18ExecFile = cp.execFile; cp.execFile = (file, args, opts, cb) => { if (typeof opts === 'function') { cb = opts; opts = {}; } if (Array.isArray(args) && args.includes('/Delete') && args.some(a => String(a).toLowerCase().includes(${JSON.stringify(prefix18.toLowerCase())}))) { const err = Object.assign(new Error('Command failed'), { code: 1, stderr: 'ERRO: Acesso negado simulado na tarefa.' }); return cb(err, '', err.stderr); } return globalThis.run18ExecFile(file, args, opts, cb); }; return true; })()`);
+        await ui18d('window.laudaAPI.cancelQueueSchedule()');
+        await waitStep(async () => (await ui18d('window.laudaAPI.getScheduleReconciliation()'))?.status === 'orphan-tasks', 'RUN-18 detecção de remoção negada', 20000);
+        const orphanRecon = await ui18d('window.laudaAPI.getScheduleReconciliation()');
+        if (!orphanRecon.nativeError?.includes('Acesso negado simulado na tarefa') || orphanRecon.orphanTasks.length !== 1) {
+          throw new Error(`Reconciliação não preservou causa nativa da remoção negada: ${JSON.stringify(orphanRecon)}`);
+        }
+        const mainLog18 = fs.readFileSync(path.join(profile18, 'logs', 'electron-main.log'), 'utf8');
+        if (!mainLog18.includes('Acesso negado simulado na tarefa')) throw new Error('Log principal não registrou causa nativa real.');
+        assertDecoyIntact();
+
+        await main18('process.getBuiltinModule("child_process").execFile = globalThis.run18ExecFile; true');
+        await waitStep(() => ui18d(`[...document.querySelectorAll('button')].some(b => b.textContent === 'Tentar remover novamente')`), 'RUN-18 botão tentar remover novamente', 15000);
+        await ui18d(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Tentar remover novamente').click()`);
+        await waitStep(async () => (await ui18d('window.laudaAPI.getScheduleReconciliation()'))?.status === 'ok', 'RUN-18 limpeza após remoção negada', 20000);
+        if (listTasksFor(profile18).length !== 0) throw new Error('Tarefa órfã não foi removida após nova tentativa.');
+        assertDecoyIntact();
+        await terminateTree(child18d);
+        await waitStep(() => child18d.exitCode !== null, 'RUN-18 encerramento final', 15000);
+
+        report.run18 = {
+          status: 'aprovado',
+          closedAppScheduledOnce: true,
+          persistedReorderFollowed: true,
+          isolatedProfileUsed: true,
+          scheduledTaskSelfRemoved: true,
+          reopenedVerified: true,
+          missingTaskDetectedAndRepaired: true,
+          movedTargetDetectedAndUpdated: true,
+          deniedRemovalNativeCauseLoggedAndRecovered: true,
+          decoyProfileUntouched: true,
+          scope: 'Fluxo completo Windows com aplicativo fechado, disparo nativo via schtasks.exe, reabertura e reconciliação (sem suspensão/logout físico).',
+        };
+      } finally {
+        await killProfileElectron(profile18);
+        for (const task of [...listTasksFor(profile18), ...listTasksFor(decoyProfile18)]) {
+          try { execFileSync(schtasks, ['/Delete', '/TN', task, '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* noop */ }
+        }
+        if (process.env.APPDATA) {
+          const realAppDataProfile = path.join(process.env.APPDATA, 'lauda-profiles', hash18);
+          for (let attempt = 0; attempt < 10; attempt++) {
+            try { fs.rmSync(realAppDataProfile, { recursive: true, force: true }); break; } catch { await sleep(100); }
+          }
+        }
+      }
+    }
   }
   console.log(JSON.stringify(report));
 } finally {
