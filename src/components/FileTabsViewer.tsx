@@ -73,6 +73,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [diarization, setDiarization] = useState<OutputDiarizationSummary | null>(null);
   const [mediaAvailable, setMediaAvailable] = useState<boolean | undefined>(undefined);
   const [hasVtt, setHasVtt] = useState(false);
+  const [reviews, setReviews] = useState<NonNullable<OutputDataSummary['asrReviews']>>([]);
   const [zip, setZip] = useState('');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -123,6 +124,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     setDiarization(null);
     setMediaAvailable(undefined);
     setHasVtt(false);
+    setReviews([]);
     setZip('');
     setContentPage(0);
     if (!targetPath) return;
@@ -152,6 +154,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           setDiarization(summary.diarization ?? null);
           setMediaAvailable(summary.mediaAvailable);
           setHasVtt(Boolean(summary.hasVtt));
+          setReviews(summary.asrReviews || []);
           setZip(summary.zip || '');
         }
       })
@@ -275,6 +278,17 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           {diarization.divergence_reason && <p className="text-lauda-ink">{diarization.divergence_reason}</p>}
         </section>
       )}
+      {!loading && mode !== 'text' && isTranscript && reviews.length > 0 && <section aria-label="Revisão da segunda passada" className={cardClass}>
+        <h3 className="text-sm font-semibold">Segunda passada: {reviews.length} trecho(s) para conferir</h3>
+        <p className="text-xs text-lauda-inkSoft">O texto original foi preservado. O delta de logprob é um sinal do modelo, sem garantia de acerto entre estratégias. Ouça o trecho no editor antes de alterar.</p>
+        {reviews.filter(review => review.segment_index >= contentPage * BLOCK_PAGE_SIZE && review.segment_index < (contentPage + 1) * BLOCK_PAGE_SIZE).map(review => <details key={review.segment_index} className="border-b border-lauda-line py-3 text-xs">
+          <summary className="cursor-pointer">Trecho {review.segment_index + 1}: {formatSpokenClockRange(review.start, review.end)} — {review.status === 'error' ? 'revisão indisponível' : 'comparar hipóteses'}</summary>
+          <p className="mt-2">Sinais: {review.reasons.join(', ')}</p>
+          <p className="mt-2 whitespace-pre-wrap"><strong>Primeira passada: </strong>{review.pass1.text}</p>
+          <p className="mt-2 whitespace-pre-wrap"><strong>Segunda passada: </strong>{review.pass2?.text || review.error || 'Nenhuma fala retornada.'}</p>
+          {review.delta_avg_logprob != null && <p>Delta logprob: {review.delta_avg_logprob.toFixed(4)}</p>}
+        </details>)}
+      </section>}
       {!loading && mode === 'structured' && isSubtitle && cues.length > 0 && <PageControls page={contentPage} totalItems={cues.length} pageSize={BLOCK_PAGE_SIZE} unit="legendas" onChange={setContentPage} />}
       {!loading && (mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0 && <PageControls page={contentPage} totalItems={segments.length} pageSize={BLOCK_PAGE_SIZE} unit="trechos" onChange={setContentPage} />}
       {!loading && !((mode === 'structured' && isSubtitle && cues.length > 0) || ((mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0)) && <PageControls page={contentPage} totalItems={textLines.length} pageSize={TEXT_PAGE_LINES} unit="linhas" onChange={setContentPage} />}

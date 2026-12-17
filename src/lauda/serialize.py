@@ -57,6 +57,7 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
             "divergence_reason": result.diarization.divergence_reason,
         },
         "text": result.text,
+        "asr_reviews": list(result.asr_reviews),
         "segments": [
             {
                 "id": segment.id,
@@ -244,6 +245,7 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         visual=_build(VisualInfo, _expect_dict(payload.get("visual"), "visual")),
         partial_failures=list(partial_failures),
         outputs=dict(outputs),
+        asr_reviews=_expect_list(payload.get("asr_reviews"), "asr_reviews"),
     )
 
 

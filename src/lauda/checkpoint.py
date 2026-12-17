@@ -81,6 +81,13 @@ def options_fingerprint(options: JobOptions) -> str:
         "word_timestamps": options.word_timestamps,
         "condition_on_previous_text": options.condition_on_previous_text,
     }
+    if options.asr_second_pass:
+        relevant.update(
+            asr_second_pass=True, asr_review_model=options.asr_review_model,
+            asr_review_logprob=options.asr_review_logprob,
+            asr_review_no_speech=options.asr_review_no_speech,
+            asr_review_compression=options.asr_review_compression,
+        )
     payload = json.dumps(relevant, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 

@@ -41,7 +41,8 @@ const run22 = process.argv.includes('--run22');
 const run23 = process.argv.includes('--run23');
 const run24 = process.argv.includes('--run24');
 const run25 = process.argv.includes('--run25');
-const run27 = process.argv.includes('--run27');
+const run28 = process.argv.includes('--run28');
+const run27 = process.argv.includes('--run27') || run28;
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -2471,6 +2472,14 @@ write_archive(paths)
       env: { ...process.env, PYTHONPATH: path.join(root, 'src'), PYTHONUTF8: '1' },
     });
 
+    if (run28) {
+      const data = JSON.parse(fs.readFileSync(data27Path, 'utf8'));
+      data.asr_reviews = [{ segment_index: 1, segment_id: 1, start: 2, end: 3.8,
+        reasons: ['avg_logprob'], pass1: { text: 'Vamos revisar o plano.' },
+        pass2: { text: 'Vamos conferir o plano.' }, delta_avg_logprob: 0.25,
+        status: 'review', automatically_applied: false }];
+      fs.writeFileSync(data27Path, JSON.stringify(data), 'utf8');
+    }
     const child27 = launch(profile27);
     const ui27 = await connect(profile27, child27);
     await until(() => ui27('Boolean(window.laudaAPI && document.querySelector("nav button"))'), 'RUN-27 pronto');
@@ -2478,6 +2487,11 @@ write_archive(paths)
     // Abre a aba Texto Corrido (Transcrição) e entra no modo Editar.
     await ui27(`[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Transcrição')).click()`);
     await until(() => ui27(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar'))`), 'botão Editar visível');
+    if (run28) {
+      await until(() => ui27(`Boolean(document.querySelector('section[aria-label="Revisão da segunda passada"] details'))`), 'comparação seletiva visível');
+      await ui27(`document.querySelector('section[aria-label="Revisão da segunda passada"] summary').click()`);
+      assert.ok(await ui27(`document.querySelector('section[aria-label="Revisão da segunda passada"]').innerText.includes('Vamos conferir o plano.')`));
+    }
     await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar').click()`);
     await until(() => ui27(`Boolean(document.querySelector('button[aria-label^="Ouvir trecho 1"]'))`), 'editor aberto');
 
@@ -2564,6 +2578,12 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
 
     await terminateTree(child27);
     await until(() => child27.exitCode !== null);
+    if (run28) {
+      const edited = JSON.parse(fs.readFileSync(data27Path, 'utf8'));
+      assert.equal(edited.asr_reviews[0].pass1.text, 'Vamos revisar o plano.');
+      assert.equal(edited.asr_reviews[0].pass2.text, 'Vamos conferir o plano.');
+      report.run28 = { status: 'aprovado', independentHypothesesVisible: true, reviewsPreservedAfterEdit: true };
+    }
     report.run27 = {
       status: 'aprovado',
       audioClipPlayerVerified: true,
@@ -2579,3 +2599,4 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
   for (const socket of sockets) socket.close();
   await Promise.all(children.map(child => terminateTree(child)));
 }
+import assert from 'node:assert/strict';

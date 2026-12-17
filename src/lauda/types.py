@@ -309,6 +309,7 @@ class JobResult:
     coverage: CoverageInfo = field(default_factory=CoverageInfo)
     partial_failures: list[str] = field(default_factory=list)
     outputs: dict[str, str] = field(default_factory=dict)
+    asr_reviews: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

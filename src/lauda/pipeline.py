@@ -229,6 +229,7 @@ def process_media(
             saved_wav = saved.wav_path
             # Só herdamos o conteúdo; identidade e ambiente são desta execução.
             result.segments = saved.result.segments
+            result.asr_reviews = saved.result.asr_reviews
             result.text = saved.result.text
             result.language = saved.result.language
             result.diagnostics = saved.result.diagnostics
@@ -320,7 +321,7 @@ def process_media(
                             wav_path, options,
                             store.directory / "asr-windows.json" if store else None,
                             progress=lambda fraction, message: report_progress(
-                                "asr", 0.20 + fraction * 0.6, message
+                                "asr", 0.20 + fraction * (0.58 if options.asr_second_pass else 0.6), message
                             ),
                         )
                     else:
@@ -329,12 +330,27 @@ def process_media(
                             options,
                             media_duration=probe.duration,
                             progress=lambda fraction, message: report_progress(
-                                "asr", 0.20 + fraction * 0.6, message
+                                "asr", 0.20 + fraction * (0.58 if options.asr_second_pass else 0.6), message
                             ),
                         )
                 result.segments = output.segments
                 result.text = output.text
                 result.language = output.language
+                if options.asr_second_pass:
+                    from .asr_review import review_segments
+
+                    with clock.measure("asr_review"):
+                        result.asr_reviews = review_segments(
+                            wav_path, result.segments, options, result.language,
+                            progress=lambda fraction, message: report_progress(
+                                "asr", 0.78 + fraction * 0.02, message
+                            ),
+                        )
+                    failed_reviews = sum(item["status"] == "error" for item in result.asr_reviews)
+                    if failed_reviews:
+                        partial_failures.append(
+                            f"Segunda passada: {failed_reviews} trecho(s) sem revisão; transcrição original preservada. Consulte asr_reviews no JSON."
+                        )
                 if output.runtime:
                     processing.engine = output.runtime.engine
                     processing.model = output.runtime.model

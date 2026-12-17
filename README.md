@@ -966,6 +966,25 @@ processamento é streaming: um vídeo de 4 GB não é carregado na RAM.
 
 ## Limites honestos do Whisper
 
+Em **Novo trabalho → Opções avançadas**, a **Segunda passada seletiva** revisa
+somente trechos com `avg_logprob` baixo, probabilidade de silêncio alta ou
+compressão suspeita. Os três limiares são configuráveis. A revisão usa o WAV já
+extraído, um modelo instalado e estratégia distinta de decodificação; não baixa
+pesos e nunca usa a hipótese anterior como prompt. O glossário externo continua
+disponível. Modelos sem essas métricas, como o caminho ONNX atual, não oferecem
+seleção por confiança.
+
+Compare **Primeira passada** e **Segunda passada** na página Transcrição e ouça
+o trecho no editor antes de alterar. O texto e as legendas originais são
+preservados; hipóteses, estratégia, dispositivo e delta de logprob ficam em
+`asr_reviews` no JSON e sobrevivem à re-exportação. Pontuações de estratégias
+ou modelos diferentes não garantem melhor acurácia. Falhas da revisão ficam
+registradas por trecho e não descartam o ASR principal.
+
+Na CLI: `lauda run reuniao.mp4 --second-pass --review-model large-v3
+--review-logprob -1 --review-no-speech 0.6 --review-compression 2.4
+--nao-mover-original -o saida` (uma única linha; instale o modelo antes).
+
 - **Sotaque e fala rápida** derrubam a acurácia, principalmente nos modelos
   pequenos.
 - **Música e ruído de fundo** produzem texto inventado. Use o VAD.

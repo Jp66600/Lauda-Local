@@ -151,6 +151,11 @@ class JobOptions:
     ollama_unload: bool = True
     postprocess_from: str = ""       # existing .data.json; never moves original
     asr_chunk_seconds: int = 0       # opt-in fixed windows for incremental resume
+    asr_second_pass: bool = False
+    asr_review_model: str = ""       # empty reuses the requested model
+    asr_review_logprob: float = -1.0
+    asr_review_no_speech: float = 0.6
+    asr_review_compression: float = 2.4
 
     def __post_init__(self) -> None:
         for attr in ("input_path", "output_dir", "models_dir"):
@@ -192,7 +197,11 @@ class JobOptions:
                 raise ValueError(f"{name} precisa estar entre {low} e {high}")
         if type(self.batch_size) is not int or not 0 <= self.batch_size <= 32:
             raise ValueError("--batch-size precisa estar entre 0 (desligado) e 32.")
-        for name, low_f, high_f in (("temperature", 0.0, 2.0), ("speaker_threshold", 0.0, 1.0)):
+        for name, low_f, high_f in (
+            ("temperature", 0.0, 2.0), ("speaker_threshold", 0.0, 1.0),
+            ("asr_review_logprob", -10.0, 0.0), ("asr_review_no_speech", 0.0, 1.0),
+            ("asr_review_compression", 1.0, 10.0),
+        ):
             value = getattr(self, name)
             if type(value) not in (int, float) or not math.isfinite(value) or not low_f <= value <= high_f:
                 raise ValueError(f"{name} precisa estar entre {low_f} e {high_f}")
@@ -205,6 +214,7 @@ class JobOptions:
             "vad", "word_timestamps", "write_txt", "write_transcript",
             "write_json", "write_srt", "write_vtt", "condition_on_previous_text",
             "ollama_allow_fallback", "ollama_unload", "ollama_autostart",
+            "asr_second_pass",
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Booleano inválido: {name}")
@@ -214,6 +224,11 @@ class JobOptions:
                     f"Modelo desconhecido: {self.model!r}. "
                     f"Use um de {', '.join(MODEL_CHOICES)} ou um caminho local."
                 )
+        if type(self.asr_review_model) is not str or (
+            self.asr_review_model and self.asr_review_model not in MODEL_CHOICES
+            and not Path(self.asr_review_model).is_dir()
+        ):
+            raise ValueError("Modelo da segunda passada inválido")
         if self.device not in DEVICE_CHOICES:
             raise ValueError(f"Device inválido: {self.device!r}. Use: {', '.join(DEVICE_CHOICES)}")
         if self.compute_type not in COMPUTE_TYPE_CHOICES:

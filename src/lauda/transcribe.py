@@ -65,7 +65,7 @@ def _looks_like_gpu_failure(exc: BaseException) -> bool:
     return any(marker in message for marker in _GPU_FAILURE_MARKERS)
 
 
-def _load_model(choice: RuntimeChoice, options: JobOptions) -> Any:
+def _load_model(choice: RuntimeChoice, options: JobOptions, *, offline_only: bool = False) -> Any:
     from faster_whisper import WhisperModel
 
     options.models_dir.mkdir(parents=True, exist_ok=True)
@@ -82,7 +82,7 @@ def _load_model(choice: RuntimeChoice, options: JobOptions) -> Any:
         device=choice.device,
         compute_type=choice.compute_type,
         download_root=str(options.models_dir),
-        local_files_only=offline,
+        local_files_only=offline or offline_only,
         cpu_threads=options.effective_cpu_threads,
         num_workers=options.limits.gpu_workers() if choice.device == "cuda" else 1,
     )

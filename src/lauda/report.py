@@ -279,6 +279,11 @@ def _section_quality(result: JobResult) -> list[str]:
         ),
     ]
 
+    if result.asr_reviews:
+        lines += ["", f"  Segunda passada seletiva: {len(result.asr_reviews)} trecho(s); original preservado.",
+                  "  Compare as hipóteses em Transcrição ou no campo asr_reviews do JSON.",
+                  "  As pontuações do modelo não são garantia de acerto."]
+
     if processing.stages:
         lines.append("")
         lines.append("  Tempo por etapa")

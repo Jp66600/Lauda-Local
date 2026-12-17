@@ -99,6 +99,16 @@ def check_environment(options: JobOptions, *, hardware: HardwareInfo | None = No
         if selected.device == "cpu":
             checks[-1]["reason"] += " Transcrição na CPU; GPU é opcional."
         checks.append(_asr_weights(options, selected))
+        if options.asr_second_pass:
+            review_choice = select_runtime(
+                requested_device="cpu", requested_compute_type=options.compute_type,
+                requested_model=options.asr_review_model or options.model,
+                hardware=hw, limits=options.limits,
+            )
+            review_check = _asr_weights(options, review_choice)
+            review_check.update(item="Pesos da segunda passada", required=False)
+            review_check["fix"] += " A transcrição original é preservada se a revisão estiver indisponível."
+            checks.append(review_check)
         for package in ("onnxruntime-directml", "optimum-onnx"):
             checks.append(_dependency(package, selected.engine == "onnx", "Instale requirements-amd.txt no ambiente Python usado pelo Lauda para usar DirectML no Windows."))
         for package in ("faster-whisper", "ctranslate2"):

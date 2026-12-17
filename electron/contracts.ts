@@ -15,6 +15,8 @@ export interface JobOptions {
   ollama_num_ctx?: number; ollama_timeout?: number; ollama_title_timeout?: number; ollama_retries?: number;
   ollama_allow_fallback?: boolean; ollama_unload?: boolean; postprocess_from?: string; asr_chunk_seconds?: number;
   limits?: ResourceLimits; models_dir?: string;
+  asr_second_pass?: boolean; asr_review_model?: string; asr_review_logprob?: number;
+  asr_review_no_speech?: number; asr_review_compression?: number;
 }
 export interface Preferences {
   theme: 'auto' | 'claro' | 'escuro'; options: Partial<JobOptions>; limits: ResourceLimits;
@@ -60,6 +62,12 @@ export interface OutputDataSummary {
   mediaPath?: string;
   mediaAvailable?: boolean;
   hasVtt?: boolean;
+  asrReviews?: AsrReview[];
+}
+export interface AsrReview {
+  segment_index: number; start: number; end: number; reasons: string[];
+  pass1: { text: string }; pass2: { text: string } | null;
+  delta_avg_logprob: number | null; status: string; error?: string;
 }
 export interface AudioClipResult {
   ok: boolean;

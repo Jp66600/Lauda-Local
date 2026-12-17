@@ -151,6 +151,13 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
       (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
     );
     const summary: OutputDataSummary = diarization ? { segments, zip, diarization } : { segments, zip };
+    if (Array.isArray(data.asr_reviews)) summary.asrReviews = data.asr_reviews.filter((item: any) =>
+      item && Number.isInteger(item.segment_index) && Number.isFinite(item.start) && Number.isFinite(item.end)
+      && Array.isArray(item.reasons) && item.reasons.every((reason: unknown) => typeof reason === 'string')
+      && typeof item.pass1?.text === 'string' && (item.pass2 == null || typeof item.pass2.text === 'string')
+      && typeof item.status === 'string' && (item.error == null || typeof item.error === 'string')
+      && (item.delta_avg_logprob == null || Number.isFinite(item.delta_avg_logprob))
+    );
     if (declaredMedia) {
       const existingMedia =
         (await existingRegularFile(data.outputs?.original)) ||

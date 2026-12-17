@@ -182,3 +182,22 @@ mantém a janela oculta, usa outro `appData` e não altera o perfil pessoal.
 O Tkinter permanece acessível por `Lauda Local Tkinter.bat`,
 `lauda app --tkinter` e `python -m lauda.desktop`; não é chamado pelo desktop
 Electron. Seus PDFs e scripts de empacotamento são mantidos para compatibilidade.
+
+### Segunda passada seletiva (RUN-28)
+
+Em Novo trabalho, nas opções avançadas, habilite **Segunda passada seletiva**.
+Escolha o modelo previamente instalado e os limiares de logprob, silêncio e
+compressão. As opções atravessam preferências/IPC/fila/worker e entram na
+identidade dos checkpoints apenas quando o recurso está ativo. A revisão usa
+o WAV normalizado, sem nova extração do vídeo, e conserva as hipóteses originais.
+
+Na Transcrição, expanda cada trecho em **Revisão da segunda passada** para
+comparar as hipóteses e o delta; ouça pelo editor e aplique alterações manualmente.
+Não há substituição automática, nem promessa de confiança percentual. O JSON
+registra estratégias, métricas, dispositivo e erros; editar, regerar saídas e
+retomar checkpoints preserva esse registro.
+
+`node scripts/desktop-smoke.mjs --run28` verifica a comparação no renderer,
+o mini-player e a preservação das duas hipóteses após editar e salvar pelo
+backend Python. Usa fixtures isoladas, sem inferência ou downloads; a evidência
+de inferência real deve ser registrada separadamente.

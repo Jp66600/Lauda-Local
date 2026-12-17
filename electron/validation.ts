@@ -24,6 +24,9 @@ const OPTION_RANGES: Record<string, [number, number]> = {
   max_speakers: [1, 128],
   speaker_threshold: [0, 1],
   asr_chunk_seconds: [0, 300],
+  asr_review_logprob: [-10, 0],
+  asr_review_no_speech: [0, 1],
+  asr_review_compression: [1, 10],
   ollama_num_ctx: [0, 131_072],
   ollama_timeout: [0, 14_400],
   ollama_title_timeout: [1, 1800],
@@ -39,6 +42,10 @@ const OPTION_ENUMS: Record<string, string[]> = {
   processing_profile: ['auto', 'cpu_only'],
 };
 const ALLOWED_OPTION_KEYS = new Set<string>([...OPTION_STRINGS, ...OPTION_BOOLEANS, ...Object.keys(OPTION_RANGES), 'limits', 'hf_token']);
+OPTION_STRINGS.add('asr_review_model');
+OPTION_BOOLEANS.add('asr_second_pass');
+ALLOWED_OPTION_KEYS.add('asr_review_model');
+ALLOWED_OPTION_KEYS.add('asr_second_pass');
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
 const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
@@ -144,7 +151,7 @@ export function parseOptions(value: unknown, partial = false): JobOptions {
     if (OPTION_BOOLEANS.has(key)) parseBoolean(val, key);
     if (key in OPTION_RANGES && !(val === null && (key === 'num_speakers' || key === 'min_speakers' || key === 'max_speakers'))) {
       const [min, max] = OPTION_RANGES[key];
-      const allowFloat = key === 'temperature' || key === 'speaker_threshold';
+      const allowFloat = key === 'temperature' || key === 'speaker_threshold' || key.startsWith('asr_review_');
       if (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max || (!allowFloat && !Number.isInteger(val))) {
         throw new Error(`Número inválido: ${key}`);
       }
@@ -158,6 +165,9 @@ export function parseOptions(value: unknown, partial = false): JobOptions {
     if (!MODEL_CHOICES.has(data.model) && !path.isAbsolute(data.model)) {
       throw new Error(`Modelo inválido: ${data.model}`);
     }
+  }
+  if (data.asr_review_model && !MODEL_CHOICES.has(data.asr_review_model) && !path.isAbsolute(data.asr_review_model)) {
+    throw new Error('Modelo da segunda passada inválido.');
   }
   if (data.ollama_model !== undefined) {
     if (!data.ollama_model || /\s/.test(data.ollama_model)) throw new Error('Modelo Ollama inválido: ollama_model');

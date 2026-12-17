@@ -83,6 +83,11 @@ def run_command(
         "auto", "--compute-type", help="int8, int8_float16, float16, float32 ou auto."
     ),
     beam_size: int = typer.Option(5, "--beam-size", help="Beam search (1 = mais rápido)."),
+    second_pass: bool = typer.Option(False, "--second-pass", help="Revisa seletivamente trechos suspeitos; mantém o texto original."),
+    review_model: str = typer.Option("", "--review-model", help="Modelo já instalado da segunda passada; vazio usa o mesmo."),
+    review_logprob: float = typer.Option(-1.0, "--review-logprob", min=-10, max=0),
+    review_no_speech: float = typer.Option(0.6, "--review-no-speech", min=0, max=1),
+    review_compression: float = typer.Option(2.4, "--review-compression", min=1, max=10),
     vad: bool = typer.Option(True, "--vad/--no-vad", help="Filtro de voz (reduz alucinação)."),
     words: bool = typer.Option(
         False, "--words/--no-words", help="Timestamps por palavra (Bloco C)."
@@ -202,6 +207,11 @@ def run_command(
             device=device or defaults["device"],
             compute_type=compute_type,
             beam_size=beam_size,
+            asr_second_pass=second_pass,
+            asr_review_model=review_model,
+            asr_review_logprob=review_logprob,
+            asr_review_no_speech=review_no_speech,
+            asr_review_compression=review_compression,
             batch_size=batch_size,
             vad=vad,
             word_timestamps=words,
