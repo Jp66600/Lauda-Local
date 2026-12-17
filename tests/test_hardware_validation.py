@@ -143,3 +143,23 @@ def test_aviso_de_cpu_e_janelas_nao_recusa_resultado_completo(tmp_path):
     opts = JobOptions(input_path=tmp_path / "a.wav", output_dir=tmp_path)
     assert collector.result_issues(result, opts) == []
     assert collector.result_issues(result, JobOptions.from_dict({**opts.to_dict(), "auto_title": True}))
+
+
+def test_correlacao_de_log_exige_novos_bytes_adaptador_e_offload(tmp_path):
+    log = tmp_path / "ollama.log"
+    log.write_text("using device Vulkan0: Radeon RX 580 Series\noffloaded 29/29 layers to GPU\n", encoding="utf-8")
+    before = log.stat()
+    ok, reason, _ = collector.correlate_server_log(log, before, "Radeon RX 580 Series")
+    assert not ok and "Adaptador" in reason
+
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write("using device Vulkan0: Radeon RX 580 Series\noffloaded 29/29 layers to GPU\n")
+    ok, reason, info = collector.correlate_server_log(log, before, "Radeon RX 580 Series")
+    assert ok and reason == "ok" and info is not None and len(info["lines"]) == 2
+
+    log.write_text("truncated", encoding="utf-8")
+    ok, reason, _ = collector.correlate_server_log(log, before, "Radeon RX 580 Series")
+    assert not ok and "truncado" in reason
+
+    runtimes = collector.collect_runtimes()
+    assert "faster-whisper" in runtimes and "onnx_providers" in runtimes

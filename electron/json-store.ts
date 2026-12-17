@@ -33,9 +33,16 @@ function atomic(file: string, value: unknown) {
 function locked<T>(file: string, action: () => T): T {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`, deadline = Date.now() + 5000;
+  let epermRetries = 0;
   while (true) {
     try { fs.mkdirSync(lock); break; }
     catch (error: any) {
+      // On Windows NTFS, concurrent rmdirSync + mkdirSync can transiently raise EPERM (STATUS_DELETE_PENDING).
+      if (process.platform === 'win32' && error.code === 'EPERM' && epermRetries < 4 && Date.now() < deadline) {
+        epermRetries++;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        continue;
+      }
       if (error.code !== 'EEXIST') throw error;
       if (Date.now() >= deadline) throw new Error(`Perfil ocupado: ${lock}. Verifique escritores ativos antes de remover o lock.`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);

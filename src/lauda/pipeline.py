@@ -552,6 +552,8 @@ def process_media(
         except OSError as exc:
             log.warning("Não consegui mover o original: %s", exc)
             result.partial_failures.append(f"Original: não foi movido ({exc}).")
+        if options.write_json:
+            write_json(paths.data_json, result)
 
     # Concluiu: o ponto de retomada vira lixo e sai do disco.
     if store is not None and asr_complete and not ((options.summarize and not result.summary.available) or (options.auto_title and titulo is None)):

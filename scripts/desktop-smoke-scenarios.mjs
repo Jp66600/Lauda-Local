@@ -31,6 +31,7 @@ const run13 = process.argv.includes('--run13');
 const run14 = process.argv.includes('--run14');
 const run15 = process.argv.includes('--run15');
 const run16 = process.argv.includes('--run16');
+const run17 = process.argv.includes('--run17');
 let diagnosticServer;
 const inspect = reliability || run03 || run04;
 const deadline = Date.now() + 120000;
@@ -187,6 +188,145 @@ try {
     if (!Array.isArray(loaded.models) || loaded.models.some(item=>item.name===process.env.LAUDA_OLLAMA_TEST_MODEL)) throw new Error('Modelo Ollama retido após segundo job.');
     if (createHash('sha256').update(fs.readFileSync(speech)).digest('hex') !== originalHash) throw new Error('Mídia original alterada.');
     report.run16 = {status:'aprovado',completed:done.length,asrCpuExplicit:true,ollamaAutomatic:true,modelAbsentAfterQueue:true,sourcePreserved:true,results,scope:'Fila Electron/preload/IPC/Python real; ASR CPU + Ollama GPU. Fabricante/backend correlacionados separadamente por logs no ensaio Python.'};
+  }
+  if (run17) {
+    if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) {
+      throw new Error('RUN-17 exige pesos ASR, fala e Ollama locais explícitos.');
+    }
+    const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
+    const speech = path.resolve(process.env.LAUDA_CPU_TEST_MEDIA);
+    const originalHash = createHash('sha256').update(fs.readFileSync(speech)).digest('hex');
+    const audio = path.join(temporary, 'run17-audio.wav');
+    fs.copyFileSync(speech, audio);
+    const video = path.join(temporary, 'run17-video.mp4');
+    execFileSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=10', '-i', audio, '-shortest', '-c:v', 'mpeg4', '-c:a', 'aac', video], { windowsHide: true, timeout: 30000 });
+    const noOllamaAudio = path.join(temporary, 'run17-no-ollama.wav');
+    fs.copyFileSync(speech, noOllamaAudio);
+    const cancelAudio = path.join(temporary, 'run17-cancel.wav');
+    fs.copyFileSync(speech, cancelAudio);
+    const host = process.env.LAUDA_OLLAMA_TEST_HOST || 'http://127.0.0.1:11434';
+    await reopened('window.laudaAPI.savePrefs(' + JSON.stringify({
+      ollama_model: process.env.LAUDA_OLLAMA_TEST_MODEL,
+      ollama_think: 'off',
+      options: {
+        processing_profile: 'cpu_only',
+        device: 'cpu',
+        ollama_device: 'cpu',
+        ollama_allow_fallback: false,
+        ollama_unload: true,
+        ollama_num_ctx: 2048,
+        cpu_threads: 4,
+        ollama_timeout: 120,
+        ollama_title_timeout: 60,
+        ollama_host: host,
+      },
+    }) + ')');
+    const cpuJobs = [audio, video].map(input_path => ({
+      ...options[0],
+      input_path,
+      model,
+      language: 'en',
+      processing_profile: 'cpu_only',
+      device: 'cpu',
+      ollama_device: 'cpu',
+      summarize: true,
+      auto_title: true,
+      move_original: false,
+    }));
+    await reopened('window.laudaAPI.enqueueJobs(' + JSON.stringify(cpuJobs) + ')');
+    const pendingCpu = (await reopened('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'pending');
+    if (pendingCpu.length !== 2) throw new Error('RUN-17 não enfileirou os dois arquivos CPU.');
+    await reopened('window.laudaAPI.startQueue()');
+    await until(async () => {
+      const q = await reopened('window.laudaAPI.getQueue()');
+      return q.running && q.activeId === pendingCpu[0].id ? q : null;
+    }, 'RUN-17 início fila CPU');
+    await reopened('window.laudaAPI.pauseQueue()');
+    await until(async () => (await reopened('window.laudaAPI.getQueue()')).paused, 'RUN-17 pausa durante fila CPU');
+    await reopened('window.laudaAPI.startQueue()');
+    const doneCpu = await until(async () => {
+      const q = await reopened('window.laudaAPI.getQueue()');
+      return !q.running && !q.activeId ? q.items.filter(item => pendingCpu.some(c => c.id === item.id)) : null;
+    }, 'RUN-17 conclusão fila CPU');
+    const cpuResults = doneCpu.map(item => {
+      if (item.status !== 'done') throw new Error(JSON.stringify(item));
+      const data = JSON.parse(fs.readFileSync(item.outputs['data.json'], 'utf8'));
+      if (!data.text.trim() || !data.summary.available || data.partial_failures.length || data.processing.device !== 'cpu') {
+        throw new Error('RUN-17 fila CPU incompleta: ' + JSON.stringify(data.partial_failures));
+      }
+      const calls = [...data.summary.runtime.calls, ...data.processing.title_runtime.calls];
+      if (calls.length < 2 || calls.some(c => c.device !== 'cpu' || c.cpu_policy !== 'confirmada' || !c.generation_completed)) {
+        throw new Error('RUN-17 política CPU não confirmada em resumo/título.');
+      }
+      for (const key of ['report.txt', 'transcript.txt', 'data.json', 'srt', 'vtt', 'zip']) {
+        if (!fs.statSync(item.outputs[key]).size) throw new Error('Formato ausente em RUN-17: ' + key);
+      }
+      return { id: item.id, asr: data.processing.device, ollama: calls.map(c => c.device), stages: data.processing.stages };
+    });
+
+    const noOllamaJob = {
+      ...options[0],
+      input_path: noOllamaAudio,
+      model,
+      language: 'en',
+      processing_profile: 'cpu_only',
+      device: 'cpu',
+      summarize: false,
+      auto_title: false,
+      ollama_host: 'http://127.0.0.1:9',
+      move_original: false,
+    };
+    await reopened('window.laudaAPI.enqueueJobs(' + JSON.stringify([noOllamaJob]) + ')');
+    const noOllamaId = (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.status === 'pending')?.id;
+    await reopened('window.laudaAPI.startQueue()');
+    const doneNoOllama = await until(async () => {
+      const q = await reopened('window.laudaAPI.getQueue()');
+      return !q.running && !q.activeId ? q.items.find(item => item.id === noOllamaId) : null;
+    }, 'RUN-17 sem Ollama');
+    if (doneNoOllama?.status !== 'done') throw new Error(JSON.stringify(doneNoOllama));
+    const noOllamaData = JSON.parse(fs.readFileSync(doneNoOllama.outputs['data.json'], 'utf8'));
+    if (!noOllamaData.text.trim() || noOllamaData.summary.available || noOllamaData.partial_failures.length) {
+      throw new Error('RUN-17 conclusão sem Ollama falhou: ' + JSON.stringify(noOllamaData.partial_failures));
+    }
+
+    const cancelJob = {
+      ...options[0],
+      input_path: cancelAudio,
+      model,
+      language: 'en',
+      processing_profile: 'cpu_only',
+      device: 'cpu',
+      summarize: true,
+      auto_title: true,
+      move_original: false,
+    };
+    await reopened('window.laudaAPI.enqueueJobs(' + JSON.stringify([cancelJob]) + ')');
+    const cancelId = (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.status === 'pending')?.id;
+    await reopened('window.laudaAPI.startQueue()');
+    await until(async () => {
+      const q = await reopened('window.laudaAPI.getQueue()');
+      return q.running && q.activeId === cancelId ? q : null;
+    }, 'RUN-17 início cancelamento');
+    await reopened('window.laudaAPI.cancelJob()');
+    const cancelled = await until(async () => {
+      const q = await reopened('window.laudaAPI.getQueue()');
+      return !q.running && !q.activeId ? q.items.find(item => item.id === cancelId) : null;
+    }, 'RUN-17 após cancelamento');
+    if (cancelled?.status !== 'cancelled') throw new Error('RUN-17 cancelamento não confirmou estado cancelled.');
+    if (createHash('sha256').update(fs.readFileSync(speech)).digest('hex') !== originalHash) {
+      throw new Error('RUN-17 alterou mídia original.');
+    }
+    report.run17 = {
+      status: 'aprovado',
+      cpuAsrCpuOllamaFiles: cpuResults.length,
+      pauseResumed: true,
+      noOllamaCompleted: true,
+      cancelledCleanly: true,
+      offline: true,
+      sourcePreserved: true,
+      cpuResults,
+      scope: 'Matriz Electron/preload/IPC/Python offline: 2 arquivos CPU ASR + CPU Ollama (resumo+título), Ollama ausente sem resumo/título e cancelamento.',
+    };
   }
 
   if (run15) {

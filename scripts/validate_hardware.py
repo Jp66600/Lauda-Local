@@ -13,10 +13,64 @@ import tempfile
 import threading
 import time
 from datetime import datetime
+from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+
+
+def collect_runtimes() -> dict[str, object]:
+    """Collect installed runtime versions without loading heavy weights or failing on optional packages."""
+    runtimes: dict[str, object] = {}
+    for pkg in ("faster-whisper", "ctranslate2", "onnxruntime", "onnxruntime-directml", "optimum", "psutil"):
+        try:
+            runtimes[pkg] = metadata.version(pkg)
+        except metadata.PackageNotFoundError:
+            runtimes[pkg] = None
+    try:
+        import onnxruntime
+
+        runtimes["onnx_providers"] = onnxruntime.get_available_providers()
+    except Exception:
+        runtimes["onnx_providers"] = []
+    return runtimes
+
+
+def correlate_server_log(
+    log_path: Path | None,
+    start_stat: os.stat_result | None,
+    expected_adapter: str | None,
+) -> tuple[bool, str, dict[str, object] | None]:
+    """Read only newly appended bytes of an explicit server log and verify adapter/GPU offload."""
+    if log_path is None or start_stat is None:
+        return False, "Inferência coletada; atribuição AMD/backend ainda exige logs correlacionados do servidor.", None
+    try:
+        end_stat = log_path.stat()
+    except OSError as exc:
+        return False, f"Log do servidor inacessível após o ensaio: {exc}", None
+    if end_stat.st_ino != start_stat.st_ino:
+        return False, "Log do servidor sofreu rotação durante o ensaio.", None
+    delta = end_stat.st_size - start_stat.st_size
+    if delta < 0 or delta > 2 * 1024**2:
+        return False, "Log do servidor foi truncado ou excedeu 2 MiB no ensaio.", None
+    with log_path.open("rb") as stream:
+        stream.seek(start_stat.st_size)
+        lines = stream.read(delta).decode("utf-8", errors="replace").splitlines()
+    matched_lines = [
+        line for line in lines if any(word in line for word in ("using device", "offloaded", "backend", "buffer size"))
+    ]
+    info: dict[str, object] = {
+        "path": str(log_path),
+        "offset_start": start_stat.st_size,
+        "offset_end": end_stat.st_size,
+        "lines": matched_lines,
+    }
+    if expected_adapter and not any("using device" in line and expected_adapter in line for line in lines):
+        return False, f"Adaptador esperado '{expected_adapter}' não encontrado nos novos bytes do log.", info
+    if not any("offloaded" in line and "layers to GPU" in line for line in lines):
+        return False, "Offload de camadas para GPU não observado nos novos bytes do log.", info
+    return True, "ok", info
 
 
 def positive_finite(raw: str) -> float:
@@ -192,6 +246,8 @@ def main() -> int:
     )
     parser.add_argument("--max-seconds", type=positive_finite)
     parser.add_argument("--max-ram-mb", type=positive_finite)
+    parser.add_argument("--server-log", type=Path)
+    parser.add_argument("--expect-adapter")
     args = parser.parse_args()
     from dataclasses import asdict
 
@@ -200,13 +256,11 @@ def main() -> int:
     from lauda.hardware import detect_hardware, select_runtime
     from lauda.ollama_runtime import diagnose
 
-    config = json.loads(args.options_json.read_text(encoding="utf-8")) if args.options_json else {}
+    config = json.loads(args.options_json.read_text(encoding="utf-8-sig")) if args.options_json else {}
     config.update(
         {
-            "device": "auto" if args.case == "dml-amd" else "cpu",
-            "processing_profile": "cpu_only"
-            if args.case in ("cpu-cpu", "amd-fallback")
-            else "auto",
+            "device": "auto" if args.case in ("dml-amd", "amd-fallback") else "cpu",
+            "processing_profile": "cpu_only" if args.case == "cpu-cpu" else "auto",
             "ollama_device": "cpu" if args.case in ("cpu-cpu", "amd-fallback") else "auto",
             "move_original": False,
             "write_vtt": True,
@@ -232,14 +286,24 @@ def main() -> int:
             ).strip()
         except (OSError, subprocess.CalledProcessError):
             commit = None
+        try:
+            dirty = bool(
+                subprocess.check_output(
+                    ["git", "status", "--porcelain"], cwd=ROOT, text=True
+                ).strip()
+            )
+            working_tree = "com alterações locais" if dirty else "checkout limpo"
+        except (OSError, subprocess.CalledProcessError):
+            working_tree = "desconhecido"
         evidence = {
             "date": datetime.now().astimezone().isoformat(),
             "commit": commit,
-            "working_tree": "consultar git diff; não presume checkout limpo",
+            "working_tree": working_tree,
             "case": args.case,
             "status": "não executado",
             "platform": platform.platform(),
             "python": sys.version,
+            "runtimes": collect_runtimes(),
             "hardware": asdict(hw),
             "environment": environment,
             "options": options.to_dict(),
@@ -300,6 +364,8 @@ def main() -> int:
         if ready:
             from lauda.runner import run_with_recovery
 
+            log_path = args.server_log.resolve() if args.server_log else None
+
             # Every profile path is isolated. We do not mutate user preferences/history.
             os.environ.update(
                 {
@@ -310,6 +376,7 @@ def main() -> int:
                 }
             )
             for media in args.input:
+                sample_log_start = log_path.stat() if (log_path and log_path.is_file()) else None
                 sample = {
                     "input": str(media.resolve()),
                     "status": "falhou",
@@ -355,10 +422,22 @@ def main() -> int:
                                 status="falhou", reason="CPU não comprovada em resumo e título."
                             )
                     if args.case in ("cpu-amd", "dml-amd"):
-                        sample.update(
-                            status="falhou",
-                            reason="Inferência coletada; atribuição AMD/backend ainda exige logs correlacionados do servidor.",
-                        )
+                        calls = result.summary.runtime.get(
+                            "calls", []
+                        ) + result.processing.title_runtime.get("calls", [])
+                        if len(calls) < 2 or any(c.get("device") not in ("gpu", "misto") for c in calls):
+                            sample.update(
+                                status="falhou",
+                                reason="Alocação GPU/mista não comprovada em resumo e título via /api/ps.",
+                            )
+                        else:
+                            ok_log, log_reason, log_info = correlate_server_log(
+                                log_path, sample_log_start, args.expect_adapter
+                            )
+                            if log_info is not None:
+                                sample["server_log"] = log_info
+                            if not ok_log:
+                                sample.update(status="falhou", reason=log_reason)
                 except Exception as exc:
                     sample.update(status="falhou", reason=str(exc))
                 finally:

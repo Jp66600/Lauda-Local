@@ -1,9 +1,9 @@
 # Execução em CPU e AMD: estado e validação
 
-Implementação inicial em 15/12/2026, revisões até 17/12/2026 (RUN-16). Esta
+Implementação inicial em 15/12/2026, revisões até 17/12/2026 (RUN-17). Esta
 documentação distingue contratos, ensaios reais pontuais e homologação da matriz
-completa. RUN-11/RUN-12 têm inferência real em CPU e alocação GPU na Radeon RX 580;
-a matriz AMD completa continua pendente. Registros de 15/12 abaixo são históricos.
+completa. RUN-11 a RUN-17 têm inferência real em CPU e alocação GPU na Radeon RX 580
+via Vulkan; DirectML ASR, perfis de 8/16 GB de RAM e OOM físico permanecem pendentes. Registros de 15/12 abaixo são históricos.
 
 ## O que foi integrado
 
@@ -467,10 +467,53 @@ reinício, e as cinco foram recuperadas na execução seguinte. O timeout real
 do resumo preservou texto, seis formatos e original; o próximo job concluiu.
 São evidências desta máquina de 32 GB, sem OOM real ou homologação 8/16 GB.
 
-## Matriz inicial de homologação — registro de 15/12/2026
+## Matriz consolidada de homologação — RUN-17, 17/12/2026
 
-As revisões RUN-10/RUN-11/RUN-12 acima acrescentam evidências reais ao registro
-inicial abaixo. A consolidação de toda a matriz pertence à RUN-17.
+### Separação de instalação e dependências: ASR vs. Ollama
+
+| Componente | Dependências e origem | Papel e diagnóstico |
+|---|---|---|
+| **ASR em CPU** | `requirements.txt` (`faster-whisper`, `ctranslate2`), `ffmpeg`/`ffprobe` | Motor padrão `ctranslate2` (`int8`); não exige CUDA, DirectML nem Ollama. |
+| **ASR em AMD/Intel (Windows)** | `requirements-amd.txt` (`onnxruntime-directml`, `optimum`) + builds ONNX (`tiny`, `base`, `small`, `large-v3-turbo`) | Só entra após medição favorável em **Desempenho → Medir a minha placa**; sem timestamps por palavra no bloco C. |
+| **Resumo e título (Ollama)** | Serviço `ollama` (`http://127.0.0.1:11434` ou endpoint externo) + modelo LLM instalado (`ollama pull <modelo>`) | Independente de `requirements-amd.txt`. Uso de GPU AMD no Ollama depende do backend próprio do servidor (Vulkan ou ROCm/HIP) e é comprovado por `/api/ps` + novos bytes do log do servidor. |
+
+### Estado das células no hardware disponível
+
+Hardware de referência desta rodada (**17/12/2026**, base `06d962d` + ajustes locais da RUN-17):
+Windows 11 Pro build 26200, Ryzen 7 5700X (8 núcleos físicos / 16 lógicos), 31,91 GiB RAM,
+Radeon RX 580 Series 8 GiB (driver `31.0.21925.1001`), Python 3.12.10, `faster-whisper` 1.2.1,
+`ctranslate2` 4.8.2, `onnxruntime` 1.31.1 (`AzureExecutionProvider`, `CPUExecutionProvider`; sem
+`onnxruntime-directml` e sem `optimum`), `psutil` 7.2.2, `ffmpeg` 9.0.2, Node 22.14.0, Electron 45.7.0,
+Ollama 0.40.15. Modelos usados: `tiny` CTranslate2 (`d90ca5fe260221311c53c58e660288d3deb8d356`) e
+`qwen3:0.6b` (`Q4_K_M`, digest `7df6b6e09427a769808717c0a93cadc4ae99ed4eb8bf5ca557c90846becea435`).
+
+| Célula / Cenário | Estado | Dispositivos comprovados e medidas | Evidências e motivo |
+|---|---|---|---|
+| **CPU ASR + CPU Ollama** (resumo + título, 2 arquivos em fila, pausa/retomada, offline) | **aprovado** (nesta máquina) | ASR `cpu/ctranslate2` (0,863–1,037 s); resumo `cpu` `confirmada` (2,987–3,563 s); título `cpu` `confirmada` (1,693–1,886 s); total coletor 7,187 s (ratio 0,368), pico 324,3 MiB worker / 863,2 MiB Ollama / 1059,1 MiB combinado; 6 formatos íntegros. | evidências locais do ensaio. |
+| **CPU ASR + AMD Ollama** (RX 580 Vulkan, resumo + título, 2 arquivos em fila, descarga entre etapas, offline) | **aprovado** (combinação RX 580 / Vulkan) | ASR `cpu/ctranslate2` (0,861–1,032 s); resumo/título `gpu` (5,026–5,560 s / 3,382–3,731 s); total coletor 10,546 s (ratio 0,540), pico 281,6 MiB worker / 959,3 MiB Ollama / 1155,4 MiB combinado; log confirma `Vulkan0 (Radeon RX 580 Series)` e `29/29 layers to GPU`; modelo ausente em `/api/ps` ao final. | evidências locais do ensaio. |
+| **DirectML ASR + AMD Ollama** | **não executado** | `onnxruntime-directml`, `optimum` e pesos ONNX locais ausentes; provedores atuais apenas `AzureExecutionProvider` e `CPUExecutionProvider`. | evidências locais do ensaiosem instalação/download implícito. |
+| **AMD indisponível + fallback CPU** (ASR `auto` sem DirectML + Ollama CPU) | **aprovado** (nesta máquina; iGPU/driver incompatível não testados) | ASR `device=auto` caiu para `cpu/ctranslate2` (1,085 s); resumo `cpu` `confirmada` (2,826 s); título `cpu` `confirmada` (1,470 s); total 6,688 s (ratio 0,343), pico 334,2 MiB worker / 857,7 MiB Ollama / 1053,8 MiB combinado. | evidências locais do ensaio; iGPU/troca de driver/ROCm permanecem **não executados**. |
+| **Ollama ausente + conclusão sem resumo/título** | **aprovado** | ASR `cpu/ctranslate2` (0,797 s), total 1,906 s (ratio 0,098), pico 280,3 MiB worker / 340,4 MiB combinado; 6 formatos íntegros sem `partial_failures` no coletor e na fila Electron (`127.0.0.1:9`). | evidências locais do ensaio. |
+| **Falhas RUN-12 repetidas em CPU e RX 580/Vulkan** (cancelamento em partes, timeout 1s + repetição sem ASR/original, queda de conexão, JSON inválido, conteúdo vazio, falha no título + repetir só título) | **aprovado** (sem OOM real) | 12/12 cenários reais aprovados (`cpu` e `auto` GPU); `bounded_json` corrigido para não duplicar requisição em `IncompleteRead`; `pipeline.py` corrigido para persistir `outputs["original"]` no `.data.json`. | evidências locais do ensaio. |
+| **OOM físico (modelo grande que não cabe)** | **não executado** | Sem download de modelo pesado ou pressão física de RAM/VRAM; coberto apenas por HTTP de fixture. | Pendência explícita herdada de RUN-11/RUN-12/RUN-15/RUN-16. |
+| **Longos 1/15/60 min em 8/16 GB RAM** | **não executado** (aprovado apenas em 32 GB) | Em 32 GB: 6 cenários 1/15/60 min (2/8 threads) aprovados na RUN-14, pico 938,7–1177,2 MiB; máquinas reais de 8/16 GB indisponíveis. | medições locais de 32 GB (RUN-14). |
+| **CI remota no GitHub e suíte Tkinter no Windows** | **não executado** (remoto) / **falhou** (aborto nativo Tkinter Windows) | Sem push/execução no GitHub Actions nesta rodada local; `tests/test_desktop.py` mantém aborto nativo Windows `0x80000003` documentado desde RUN-01/RUN-08. | Registro RUN-08; suíte sem Tkinter e harness `npm run test:desktop` locais aprovados. |
+
+### Como repetir o pacote consolidado RUN-17
+
+Sem pesos/rede (CI): use os comandos da seção **Comandos reproduzíveis sem modelos e sem rede externa**.
+Com `tiny` local, `fala.wav`, Ollama ativo (`qwen3:0.6b`) e log explícito do servidor:
+
+```powershell
+.venv/Scripts/python.exe -m pytest tests/test_ollama_recovery_real.py -v
+node scripts/desktop-smoke.mjs --run17
+```
+
+O coletor `scripts/validate_hardware.py --run` aceita `--server-log` e `--expect-adapter` para correlacionar somente os bytes novos do log nos casos `cpu-amd` e `dml-amd`, recusando aprovação quando houver rotação, truncamento ou ausência de offload para GPU.
+
+## Matriz inicial de homologação — registro histórico de 15/12/2026
+
+As revisões RUN-10 a RUN-17 acima substituem o estado inicial de 15/12/2026 mantido abaixo apenas para rastreabilidade.
 
 | Cenário | Estado desta execução | Evidência ainda necessária |
 | --- | --- | --- |

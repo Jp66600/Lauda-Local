@@ -13,6 +13,7 @@ from lauda import pipeline
 from lauda.archive import locate_job, write_archive
 from lauda.config import WORK_DIRNAME, JobOptions, OutputPaths
 from lauda.organize import JOB_ROOT_DIRNAME, job_folder_name
+from lauda.serialize import read_json
 
 
 def _paths(tmp_path: Path, stem: str = "aula") -> OutputPaths:
@@ -113,6 +114,7 @@ def test_pipeline_move_o_original_para_a_pasta(silent_video: Path, tmp_path: Pat
     assert not origem.exists()
     assert (pasta / origem.name).exists()
     assert result.outputs["original"] == str(pasta / origem.name)
+    assert read_json(Path(result.outputs["data.json"])).outputs["original"] == result.outputs["original"]
 
 
 @ffmpeg_required

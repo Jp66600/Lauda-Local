@@ -69,6 +69,16 @@ def recovery_server():
             if fault == "disconnect":
                 self.connection.shutdown(socket.SHUT_RDWR)
                 self.connection.close()
+            elif fault == "truncated":
+                self.send_response(200)
+                self.send_header("Content-Length", "200")
+                self.end_headers()
+                try:
+                    self.wfile.write(b'{"model":"')
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                self.connection.close()
             elif fault in ("oom", "slow-error"):
                 self.send({"error": "insufficient memory"}, 500, slow=fault == "slow-error")
             elif fault == "invalid-envelope":
@@ -245,3 +255,11 @@ def test_asr_metadata_survives_export_and_retry(tmp_path):
     assert from_json_dict(payload).segments == result.segments
     del payload["segments"][0]["temperature"]
     assert from_json_dict(payload).segments[0].temperature is None
+
+
+def test_truncated_http_body_does_not_retry_duplicate_inference(tmp_path, recovery_server):
+    host, handler = recovery_server
+    handler.fault = "truncated"
+    result = summarize.summarize_transcript(TEXT, options(tmp_path, host, ollama_retries=2))
+    assert not result.available and handler.chats == 1
+    assert "IncompleteRead" in result.reason

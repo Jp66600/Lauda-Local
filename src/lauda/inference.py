@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import http.client
 import json
 import socket
 import threading
@@ -109,6 +110,10 @@ def bounded_json(request: urllib.request.Request, timeout: float) -> dict:
                 raw = response.read(limit + 1)
                 if len(raw) > limit:
                     raise ValueError("Resposta Ollama excede o limite de 8 MiB")
+                headers = getattr(response, "headers", None)
+                expected = headers.get("Content-Length") if headers else None
+                if expected is not None and expected.isdigit() and int(expected) <= limit and len(raw) < int(expected):
+                    raise http.client.IncompleteRead(raw, int(expected) - len(raw))
                 if isinstance(response, urllib.error.HTTPError):
                     try:
                         detail = json.loads(raw).get("error", str(response))
