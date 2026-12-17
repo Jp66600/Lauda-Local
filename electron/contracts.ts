@@ -18,6 +18,7 @@ export interface JobOptions {
 export interface Preferences {
   theme: 'auto' | 'claro' | 'escuro'; options: Partial<JobOptions>; limits: ResourceLimits;
   ollama_model?: string; ollama_think?: ThinkLevel; open_folder?: boolean;
+  history_max_entries?: number;
   [key: string]: unknown;
 }
 export interface EnvironmentCheck {
@@ -60,6 +61,87 @@ export interface HistoryItem {
   language?: string; model: string; device: string; status: string; detail?: string;
   coverage?: number; confidence?: number; realtime_factor?: number; report_path?: string; transcript_path?: string;
 }
+export type HistoryImportMode = 'merge' | 'replace';
+export interface HistoryExportBundle {
+  format: 'lauda-history';
+  version: 1;
+  exported_at: string;
+  retention_limit: number;
+  entries: Record<string, any>[];
+}
+export interface HistoryImportPreview {
+  filePath: string;
+  format: 'lauda-history-v1' | 'raw-array';
+  exportedAt: string | null;
+  sourceRetentionLimit: number | null;
+  totalInFile: number;
+  currentCount: number;
+  retentionLimit: number;
+  mergeNewCount: number;
+  mergeDuplicateCount: number;
+  mergeResultCount: number;
+  mergeTrimmedCount: number;
+  replaceResultCount: number;
+  replaceTrimmedCount: number;
+  sampleNames: string[];
+}
+export interface HistoryImportResult {
+  mode: HistoryImportMode;
+  totalInFile: number;
+  added: number;
+  duplicates: number;
+  trimmed: number;
+  total: number;
+  retentionLimit: number;
+}
+export interface HistoryRetentionResult {
+  limit: number;
+  removed: number;
+  total: number;
+}
+export interface CheckpointEntry {
+  key: string;
+  directory: string;
+  sourceName: string;
+  sourcePath: string;
+  stage: string;
+  model: string;
+  device: string;
+  segmentsCount: number;
+  attempts: number;
+  savedAt: string;
+  ageSeconds: number;
+  expired: boolean;
+  corrupted: boolean;
+  sizeBytes: number;
+  fileCount: number;
+  hasWav: boolean;
+  wavBytes: number;
+  hasAsrWindows: boolean;
+  files: string[];
+  inActiveQueue: boolean;
+}
+export interface CheckpointListResponse {
+  root: string;
+  totalBytes: number;
+  expiredCount: number;
+  items: CheckpointEntry[];
+}
+export interface CheckpointDeletePreview {
+  root: string;
+  keys: string[];
+  missingKeys: string[];
+  items: CheckpointEntry[];
+  totalBytes: number;
+  inQueueCount: number;
+  preservedNote: string;
+}
+export interface CheckpointDeleteResult {
+  deletedKeys: string[];
+  freedBytes: number;
+  missingKeys: string[];
+  errors: string[];
+}
 export interface WorkerEvent { t: string; stage?: string; fraction?: number; message?: string; kind?: string; result?: Record<string, string> }
 export type JobStatus = 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
 export interface QueueItem { id: string; name: string; options: JobOptions; status: JobStatus; stage: string; fraction: number; message: string; outputs?: Record<string, string> }
@@ -100,6 +182,13 @@ export interface LaudaAPI {
   selectFiles(): Promise<string[]>; selectFolder(): Promise<string | null>; mediaFromPaths(paths: string[]): Promise<string[]>;
   getHardwareInfo(options?: Partial<JobOptions>): Promise<HardwareInfo>; getPrefs(): Promise<Preferences>; savePrefs(prefs: Partial<Preferences>): Promise<boolean>;
   getHistory(): Promise<HistoryItem[]>; clearHistory(): Promise<boolean>;
+  setHistoryRetention(limit: number, applyNow?: boolean): Promise<HistoryRetentionResult>;
+  exportHistory(filePath?: string): Promise<{ canceled: boolean; filePath?: string; count?: number; retentionLimit?: number }>;
+  previewHistoryImport(filePath?: string): Promise<{ canceled: boolean; preview?: HistoryImportPreview }>;
+  importHistory(filePath: string, mode: HistoryImportMode): Promise<HistoryImportResult>;
+  listCheckpoints(): Promise<CheckpointListResponse>;
+  previewDeleteCheckpoints(keys: string[]): Promise<CheckpointDeletePreview>;
+  deleteCheckpoints(keys: string[]): Promise<CheckpointDeleteResult>;
   getOutputFiles(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputFileEntry[]>;
   cancelOutputFiles?(scanKey?: string): Promise<void>;
   readOutputSummary?(dataPath: string): Promise<OutputDataSummary | null>;

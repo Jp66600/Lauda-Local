@@ -63,3 +63,13 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--lauda-ink-soft);
 }
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(15, 18, 24, 0.55);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

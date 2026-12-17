@@ -1,5 +1,7 @@
 import path from 'node:path';
-import type { JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import { normalizeCheckpointKeys } from './checkpoints.js';
+import { normalizeHistoryRetention } from './history-store.js';
 
 const MAX_OPTIONS_BYTES = 500_000;
 const MAX_STORE_BYTES = 10_000_000;
@@ -36,7 +38,7 @@ const OPTION_ENUMS: Record<string, string[]> = {
 };
 const ALLOWED_OPTION_KEYS = new Set<string>([...OPTION_STRINGS, ...OPTION_BOOLEANS, ...Object.keys(OPTION_RANGES), 'limits', 'hf_token']);
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
-const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder']);
+const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
 const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule']);
 const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs']);
@@ -184,6 +186,7 @@ export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false }
   assertKnownKeys(data, allowLegacyDiskKeys ? LEGACY_DISK_PREF_KEYS : ALLOWED_PREF_KEYS, 'preferências');
   if (data.theme !== undefined && !['auto', 'claro', 'escuro'].includes(data.theme)) throw new Error('Tema inválido.');
   if (data.open_folder !== undefined) parseBoolean(data.open_folder, 'open_folder');
+  if (data.history_max_entries !== undefined) normalizeHistoryRetention(data.history_max_entries);
   if (data.options !== undefined) parseOptions(data.options, true);
   if (allowLegacyDiskKeys) {
     if (data.job !== undefined) object(data.job, 'Preferências legadas (job) inválidas.');
@@ -487,4 +490,27 @@ export function parseLogCursor(value: unknown): LogCursor | undefined {
     main: parseLogCursorEntry(data.main, 'main'),
     worker: parseLogCursorEntry(data.worker, 'worker'),
   };
+}
+
+export function parseHistoryRetentionRequest(value: unknown): { limit: number; applyNow: boolean } {
+  const data = object(value, 'Política de retenção inválida.');
+  assertKnownKeys(data, new Set(['limit', 'applyNow']), 'retenção do histórico');
+  if (data.limit === undefined) throw new Error('Informe o limite de retenção.');
+  const limit = normalizeHistoryRetention(data.limit);
+  const applyNow = data.applyNow === undefined ? false : parseBoolean(data.applyNow, 'applyNow');
+  return { limit, applyNow };
+}
+
+export function parseHistoryImportRequest(value: unknown): { filePath: string; mode: HistoryImportMode } {
+  const data = object(value, 'Solicitação de importação inválida.');
+  assertKnownKeys(data, new Set(['filePath', 'mode']), 'importação do histórico');
+  const filePath = parseAbsolutePath(data.filePath, 'filePath');
+  if (data.mode !== 'merge' && data.mode !== 'replace') {
+    throw new Error('Modo de importação inválido: use merge ou replace.');
+  }
+  return { filePath, mode: data.mode };
+}
+
+export function parseCheckpointKeys(value: unknown): string[] {
+  return normalizeCheckpointKeys(value);
 }

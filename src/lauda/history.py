@@ -15,6 +15,7 @@ e um erro é exatamente o que se quer rever depois.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -29,8 +30,21 @@ log = logging.getLogger("lauda.history")
 #: Onde o histórico mora. Os testes trocam este valor (fixture do conftest).
 HISTORY_PATH = Path.home() / ".lauda" / "history.json"
 
-#: Quantos trabalhos ficam guardados. Passou disso, o mais antigo sai.
+#: Quantos trabalhos ficam guardados por padrão. Passou disso, o mais antigo sai.
 MAX_ENTRIES = 60
+RETENTION_MIN = 1
+RETENTION_MAX = 5000
+EXPORT_FORMAT = "lauda-history"
+EXPORT_VERSION = 1
+
+_KNOWN_ENTRY_FIELDS = frozenset({
+    "finished_at", "file_name", "subject", "input_path", "output_dir",
+    "report_path", "transcript_path", "status", "detail", "duration",
+    "model", "device", "realtime_factor", "coverage", "gaps",
+    "gap_seconds", "failures", "summarized", "confidence",
+    # Aliases que podem vir de exportações/objetos do Electron
+    "name", "path", "processed_at", "duration_seconds",
+})
 
 #: Acima deste `avg_logprob` médio a transcrição é considerada confiável.
 CONFIDENCE_HIGH = -0.35
@@ -162,6 +176,40 @@ def load() -> list[HistoryEntry]:
     return entradas
 
 
+def validate_retention_limit(value: Any) -> int:
+    """Valida a política de retenção: 0 = sem limite ou inteiro entre 1 e 5000."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("Limite de retenção deve ser um número inteiro.")
+    if value != 0 and not (RETENTION_MIN <= value <= RETENTION_MAX):
+        raise ValueError(
+            f"Limite de retenção inválido ({value}): use 0 (sem limite) "
+            f"ou entre {RETENTION_MIN} e {RETENTION_MAX}."
+        )
+    return value
+
+
+def retention_limit() -> int:
+    """Retorna o limite de retenção salvo em `ui.json`, ou `MAX_ENTRIES` por padrão."""
+    from . import theme
+
+    raw = theme.load_value("history_max_entries", MAX_ENTRIES)
+    if raw is None:
+        return MAX_ENTRIES
+    try:
+        return validate_retention_limit(raw)
+    except ValueError:
+        log.warning("Limite de retenção inválido em ui.json (%r); usando padrão %d.", raw, MAX_ENTRIES)
+        return MAX_ENTRIES
+
+
+def apply_retention(entries: list[Any], limit: int) -> list[Any]:
+    """Aplica o limite de retenção mantendo os registros mais recentes."""
+    valid = validate_retention_limit(limit)
+    if valid == 0:
+        return list(entries)
+    return list(entries)[-valid:]
+
+
 def save(entries: list[HistoryEntry]) -> None:
     """Substitui o histórico explicitamente; falhas chegam ao chamador."""
     json_store.write(HISTORY_PATH, [e.to_dict() for e in entries])
@@ -169,12 +217,196 @@ def save(entries: list[HistoryEntry]) -> None:
 
 def record(entry: HistoryEntry) -> list[HistoryEntry]:
     """Acrescenta uma linha e devolve o histórico já cortado no limite."""
-    def append(raw):
+    limit = retention_limit()
+
+    def append(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(raw, list):
             raise ValueError("Histórico inválido")
-        return [*raw, entry.to_dict()][-MAX_ENTRIES:]
+        return apply_retention([*raw, entry.to_dict()], limit)
+
     raw = json_store.update(HISTORY_PATH, [], append)
     return [HistoryEntry.from_dict(item) for item in raw]
+
+
+def trim_to_retention(limit: int | None = None) -> tuple[list[HistoryEntry], int]:
+    """Aplica o limite de retenção ao histórico salvo sem tocar em arquivos de saída."""
+    effective = retention_limit() if limit is None else validate_retention_limit(limit)
+    removed = 0
+
+    def trim(raw: Any) -> list[Any]:
+        nonlocal removed
+        if not isinstance(raw, list):
+            raise ValueError("Histórico inválido")
+        kept = apply_retention(raw, effective)
+        removed = max(0, len(raw) - len(kept))
+        return kept
+
+    updated = json_store.update(HISTORY_PATH, [], trim)
+    return [HistoryEntry.from_dict(item) for item in updated if isinstance(item, dict)], removed
+
+
+def set_retention_limit(limit: int, *, apply_now: bool = False) -> tuple[int, int]:
+    """Salva o limite de retenção em `ui.json` e opcionalmente aplica ao histórico atual."""
+    from . import theme
+
+    valid = validate_retention_limit(limit)
+    theme.save_value("history_max_entries", valid)
+    removed = 0
+    if apply_now:
+        _, removed = trim_to_retention(valid)
+    return valid, removed
+
+
+def _raw_entries() -> list[dict[str, Any]]:
+    raw = json_store.read(HISTORY_PATH, [])
+    if not isinstance(raw, list):
+        raise ValueError(f"Histórico inválido: {HISTORY_PATH}")
+    return [dict(item) for item in raw if isinstance(item, dict)]
+
+
+def _normalize_imported_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    if not any(key in _KNOWN_ENTRY_FIELDS for key in raw):
+        raise ValueError("Entrada do histórico sem campos reconhecíveis.")
+    entry = dict(raw)
+    if not entry.get("file_name") and isinstance(entry.get("name"), str):
+        entry["file_name"] = entry["name"]
+    if not entry.get("input_path") and isinstance(entry.get("path"), str):
+        entry["input_path"] = entry["path"]
+    if not entry.get("finished_at") and isinstance(entry.get("processed_at"), str):
+        entry["finished_at"] = entry["processed_at"]
+    if entry.get("duration") is None and isinstance(entry.get("duration_seconds"), (int, float)):
+        entry["duration"] = entry["duration_seconds"]
+    # Valida que cria HistoryEntry sem erro de tipo em campos conhecidos.
+    HistoryEntry.from_dict(entry)
+    return entry
+
+
+def _entry_identity(entry: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    return (
+        str(entry.get("finished_at") or entry.get("processed_at") or ""),
+        str(entry.get("file_name") or entry.get("name") or ""),
+        str(entry.get("input_path") or entry.get("path") or ""),
+        str(entry.get("status") or ""),
+        str(entry.get("detail") or ""),
+    )
+
+
+def export_payload(
+    raw_entries: list[dict[str, Any]] | None = None,
+    *,
+    retention: int | None = None,
+) -> dict[str, Any]:
+    """Monta o pacote JSON de exportação preservando todas as informações das entradas."""
+    entries = _raw_entries() if raw_entries is None else [dict(item) for item in raw_entries]
+    effective_retention = retention_limit() if retention is None else validate_retention_limit(retention)
+    return {
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_VERSION,
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "retention_limit": effective_retention,
+        "entries": entries,
+    }
+
+
+def export_file(destination: Path | str) -> dict[str, Any]:
+    """Exporta o histórico atual para um arquivo JSON de forma atômica."""
+    target = Path(destination).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = export_payload()
+    json_store._atomic(target, payload)
+    return {"path": str(target), "count": len(payload["entries"]), "retention_limit": payload["retention_limit"]}
+
+
+def parse_import_payload(raw: Any) -> dict[str, Any]:
+    """Valida um JSON exportado (pacote v1 ou lista direta de `history.json`)."""
+    if isinstance(raw, list):
+        source_format = "raw-array"
+        exported_at = None
+        source_retention = None
+        raw_entries = raw
+    elif isinstance(raw, dict):
+        if raw.get("format") not in (None, EXPORT_FORMAT):
+            raise ValueError(f"Formato de exportação não suportado: {raw.get('format')!r}")
+        if raw.get("format") == EXPORT_FORMAT and raw.get("version") != EXPORT_VERSION:
+            raise ValueError(f"Versão de exportação não suportada: {raw.get('version')!r}")
+        if not isinstance(raw.get("entries"), list):
+            raise ValueError("Arquivo de histórico sem lista 'entries'.")
+        source_format = f"{EXPORT_FORMAT}-v{EXPORT_VERSION}"
+        exported_at = raw.get("exported_at") if isinstance(raw.get("exported_at"), str) else None
+        raw_ret = raw.get("retention_limit")
+        source_retention = raw_ret if isinstance(raw_ret, int) and not isinstance(raw_ret, bool) else None
+        raw_entries = raw["entries"]
+    else:
+        raise ValueError("Arquivo de histórico inválido: esperado objeto ou lista JSON.")
+
+    normalized: list[dict[str, Any]] = []
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            raise ValueError("Entrada inválida no arquivo de histórico.")
+        normalized.append(_normalize_imported_entry(item))
+
+    return {
+        "format": source_format,
+        "exported_at": exported_at,
+        "retention_limit": source_retention,
+        "entries": normalized,
+    }
+
+
+def import_file(
+    source: Path | str,
+    *,
+    mode: str = "merge",
+    apply_retention_limit: bool = True,
+) -> dict[str, Any]:
+    """Importa um arquivo JSON de histórico mesclando ou substituindo sem afetar mídias/saídas."""
+    if mode not in ("merge", "replace"):
+        raise ValueError(f"Modo de importação inválido: {mode!r}")
+    src = Path(source).expanduser().resolve()
+    parsed = parse_import_payload(json.loads(src.read_text(encoding="utf-8")))
+    incoming: list[dict[str, Any]] = parsed["entries"]
+    limit = retention_limit() if apply_retention_limit else 0
+    added = 0
+    duplicates = 0
+    trimmed = 0
+
+    def apply(raw: Any) -> list[dict[str, Any]]:
+        nonlocal added, duplicates, trimmed
+        if not isinstance(raw, list):
+            raise ValueError("Histórico inválido")
+        current = [dict(item) for item in raw if isinstance(item, dict)]
+        if mode == "replace":
+            combined = list(incoming)
+            added = len(incoming)
+            duplicates = 0
+        else:
+            seen = {_entry_identity(item) for item in current}
+            combined = list(current)
+            added = 0
+            duplicates = 0
+            for item in incoming:
+                key = _entry_identity(item)
+                if key in seen:
+                    duplicates += 1
+                else:
+                    seen.add(key)
+                    combined.append(item)
+                    added += 1
+            combined.sort(key=lambda item: str(item.get("finished_at") or item.get("processed_at") or ""))
+        kept = apply_retention(combined, limit)
+        trimmed = max(0, len(combined) - len(kept))
+        return kept
+
+    final_raw = json_store.update(HISTORY_PATH, [], apply)
+    return {
+        "mode": mode,
+        "total_in_file": len(incoming),
+        "added": added,
+        "duplicates": duplicates,
+        "trimmed": trimmed,
+        "total": len(final_raw),
+        "retention_limit": limit,
+    }
 
 
 

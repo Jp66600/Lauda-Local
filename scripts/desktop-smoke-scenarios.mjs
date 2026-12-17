@@ -38,6 +38,7 @@ const run18 = process.argv.includes('--run18');
 const run19 = process.argv.includes('--run19');
 const run21 = process.argv.includes('--run21');
 const run22 = process.argv.includes('--run22');
+const run23 = process.argv.includes('--run23');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -1852,6 +1853,189 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
       logTailAndIncrementalOk: true,
       queuePaginationBounded: true,
       queueWritesFor50Progresses: writesCount,
+    };
+  }
+  if (run23) {
+    console.error('[run23] preparing isolated history + checkpoints fixtures');
+    const profile23 = path.join(temporary, 'profile-run23');
+    const out23 = path.join(temporary, 'out-run23');
+    const media23 = path.join(temporary, 'media-run23');
+    const cpRoot23 = path.join(profile23, 'checkpoints');
+    fs.mkdirSync(out23, { recursive: true });
+    fs.mkdirSync(media23, { recursive: true });
+    fs.mkdirSync(cpRoot23, { recursive: true });
+
+    const origRecent = path.join(media23, 'recente.wav');
+    const origExpired = path.join(media23, 'antigo.mp4');
+    const reportRecent = path.join(out23, 'recente.report.txt');
+    const reportExpired = path.join(out23, 'antigo.report.txt');
+    fs.writeFileSync(origRecent, 'ORIG-RECENTE', 'utf8');
+    fs.writeFileSync(origExpired, 'ORIG-ANTIGO', 'utf8');
+    fs.writeFileSync(reportRecent, 'LAUDO-RECENTE', 'utf8');
+    fs.writeFileSync(reportExpired, 'LAUDO-ANTIGO', 'utf8');
+
+    fs.writeFileSync(path.join(profile23, 'ui.json'), JSON.stringify({ theme: 'auto', history_max_entries: 60, options: { output_dir: out23 } }), 'utf8');
+    const seedHistory = [
+      {
+        finished_at: '2026-12-16T09:00:00',
+        file_name: 'antigo.mp4',
+        subject: 'reuniao antiga',
+        input_path: origExpired,
+        output_dir: out23,
+        report_path: reportExpired,
+        transcript_path: path.join(out23, 'antigo.transcript.txt'),
+        status: 'ok',
+        duration: 420,
+        model: 'small',
+        device: 'cpu',
+        realtime_factor: 3.1,
+        coverage: 0.94,
+        gaps: 1,
+        gap_seconds: 2.5,
+        failures: 0,
+        summarized: true,
+        confidence: -0.31,
+      },
+      {
+        finished_at: '2026-12-17T10:00:00',
+        file_name: 'recente.wav',
+        subject: 'depoimento recente',
+        input_path: origRecent,
+        output_dir: out23,
+        report_path: reportRecent,
+        transcript_path: path.join(out23, 'recente.transcript.txt'),
+        status: 'ok',
+        duration: 180,
+        model: 'tiny',
+        device: 'cpu',
+        realtime_factor: 5.0,
+        coverage: 0.99,
+        gaps: 0,
+        gap_seconds: 0,
+        failures: 0,
+        summarized: false,
+        confidence: -0.19,
+      },
+      {
+        finished_at: '2026-12-17T11:00:00',
+        file_name: 'erro.wav',
+        input_path: path.join(media23, 'erro.wav'),
+        status: 'erro',
+        detail: 'falha simulada run23',
+      },
+    ];
+    fs.writeFileSync(path.join(profile23, 'history.json'), JSON.stringify(seedHistory, null, 2), 'utf8');
+
+    const recentKey = 'aaa111-run23recent';
+    const expiredKey = 'bbb222-run23expired';
+    fs.mkdirSync(path.join(cpRoot23, recentKey), { recursive: true });
+    fs.mkdirSync(path.join(cpRoot23, expiredKey), { recursive: true });
+    const nowSec = Math.floor(Date.now() / 1000);
+    fs.writeFileSync(
+      path.join(cpRoot23, recentKey, 'state.json'),
+      JSON.stringify({
+        format_version: 1,
+        key: recentKey,
+        stage: 'asr',
+        attempts: 1,
+        saved_at: nowSec - 1800,
+        wav: path.join(cpRoot23, recentKey, 'audio.wav'),
+        result: {
+          source: { name: 'recente.wav', path: origRecent },
+          processing: { model: 'tiny', device: 'cpu' },
+          segments: [{ id: 0, text: 'trecho salvo' }],
+        },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(cpRoot23, recentKey, 'audio.wav'), Buffer.alloc(4096, 1));
+    fs.writeFileSync(path.join(cpRoot23, recentKey, 'asr-windows.json'), '{"windows":[]}', 'utf8');
+
+    fs.writeFileSync(
+      path.join(cpRoot23, expiredKey, 'state.json'),
+      JSON.stringify({
+        format_version: 1,
+        key: expiredKey,
+        stage: 'extract',
+        attempts: 2,
+        saved_at: nowSec - (8 * 24 * 3600),
+        wav: origExpired,
+        result: {
+          source: { name: 'antigo.mp4', path: origExpired },
+          processing: { model: 'small', device: 'cpu' },
+          segments: [],
+          outputs: { 'report.txt': reportExpired },
+        },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(cpRoot23, expiredKey, 'audio.wav'), Buffer.alloc(8192, 2));
+
+    const child23 = launch(profile23);
+    const ui23 = await connect(profile23, child23);
+
+    await ui23(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Arquivos').click()`);
+    await until(() => ui23(`document.body.innerText.includes('Política atual: até 60 registros') && document.body.innerText.includes('Pontos de retomada (Checkpoints)')`), 'RUN-23 página Arquivos');
+
+    // 1) Exporta histórico preservando todos os campos.
+    const exportPath23 = path.join(temporary, 'run23-history-export.json');
+    const exported23 = await ui23(`window.laudaAPI.exportHistory(${JSON.stringify(exportPath23)})`);
+    if (exported23.canceled || exported23.count !== 3) throw new Error('Exportação RUN-23 falhou: ' + JSON.stringify(exported23));
+
+    // 2) Limpa histórico via diálogo nativo na UI.
+    await ui23(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Limpar histórico').click()`);
+    await until(() => ui23(`Boolean(document.querySelector('#clear-history-title')?.closest('dialog')?.open)`), 'diálogo limpar histórico');
+    await ui23(`[...document.querySelectorAll('dialog button')].find(b => b.textContent.trim() === 'Limpar somente o histórico').click()`);
+    await until(async () => (await ui23('window.laudaAPI.getHistory()')).length === 0, 'histórico limpo');
+
+    // 3) Prévia + importação preservando campos (subject, confidence, coverage, report_path).
+    console.error('[run23] step 3: preview + import');
+    const previewImport23 = await ui23(`window.laudaAPI.previewHistoryImport(${JSON.stringify(exportPath23)})`);
+    if (previewImport23.canceled || previewImport23.preview?.totalInFile !== 3) throw new Error('Prévia de importação RUN-23 inválida.');
+    const imported23 = await ui23(`window.laudaAPI.importHistory(${JSON.stringify(exportPath23)}, 'merge')`);
+    if (imported23.total !== 3) throw new Error('Importação RUN-23 não restaurou 3 entradas.');
+    const restoredHistory = await ui23('window.laudaAPI.getHistory()');
+    if (restoredHistory[0].subject !== 'reuniao antiga' || Math.abs(restoredHistory[0].confidence - (-0.31)) > 1e-6 || restoredHistory[0].report_path !== reportExpired) {
+      throw new Error('Importação RUN-23 perdeu campos: ' + JSON.stringify(restoredHistory[0]));
+    }
+    await ui23(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Atualizar').click()`);
+    await until(() => ui23(`document.body.innerText.includes('Guardado: 3 registro(s)')`), 'UI atualizada com 3 registros');
+
+    // 4) Redução de retenção com confirmação explícita.
+    console.error('[run23] step 4: retention dialog');
+    await ui23(`(() => { const input = document.querySelector('#history-retention-input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '2'); input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await until(() => ui23(`document.querySelector('#history-retention-input')?.value === '2'`), 'input retenção = 2');
+    await ui23(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Salvar retenção').click()`);
+    await until(() => ui23(`Boolean(document.querySelector('#retention-confirm-title')?.closest('dialog')?.open)`), 'diálogo confirmação retenção');
+    await ui23(`[...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Aplicar agora')).click()`);
+    await until(async () => (await ui23('window.laudaAPI.getHistory()')).length === 2, 'retenção aplicada');
+
+    // 5) Checkpoints: exibe espaço e idade, seleciona vencido, abre prévia e apaga seletivamente.
+    console.error('[run23] step 5: selective checkpoint cleanup');
+    await ui23(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Selecionar vencidos')).click()`);
+    await ui23(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Pré-visualizar limpeza')).click()`);
+    await until(() => ui23(`Boolean(document.querySelector('#checkpoint-preview-title')?.closest('dialog')?.open) && document.body.innerText.includes('antigo.mp4')`), 'diálogo prévia checkpoint');
+    await ui23(`[...document.querySelectorAll('dialog button')].find(b => b.textContent.trim() === 'Confirmar exclusão dos checkpoints').click()`);
+    await until(async () => (await ui23('window.laudaAPI.listCheckpoints()')).items.length === 1, 'exclusão seletiva checkpoint');
+
+    if (fs.existsSync(path.join(cpRoot23, expiredKey)) || !fs.existsSync(path.join(cpRoot23, recentKey))) {
+      throw new Error('Limpeza seletiva removeu o checkpoint errado.');
+    }
+    if (fs.readFileSync(origRecent, 'utf8') !== 'ORIG-RECENTE' || fs.readFileSync(origExpired, 'utf8') !== 'ORIG-ANTIGO' || fs.readFileSync(reportRecent, 'utf8') !== 'LAUDO-RECENTE' || fs.readFileSync(reportExpired, 'utf8') !== 'LAUDO-ANTIGO') {
+      throw new Error('Originais ou resultados foram modificados na limpeza seletiva!');
+    }
+    const alerts23 = await ui23(`document.querySelector('[role="alert"]')?.textContent || ''`);
+    if (alerts23) throw new Error(`Erro inesperado na UI durante RUN-23: ${alerts23}`);
+
+    await terminateTree(child23);
+    await until(() => child23.exitCode !== null);
+    report.run23 = {
+      status: 'aprovado',
+      historyExportImportPreservedFields: true,
+      retentionPolicyAppliedWithConfirmation: true,
+      checkpointSpaceAndAgeDisplayed: true,
+      checkpointPreviewAndSelectiveDeleteOk: true,
+      originalsAndResultsPreserved: true,
     };
   }
   console.log(JSON.stringify(report));

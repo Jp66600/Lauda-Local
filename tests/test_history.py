@@ -216,3 +216,119 @@ def test_numeros_do_topo_do_historico(tmp_path):
     ]
     assert summary_numbers(entradas) == ("3", "8,0x", "2")
     assert summary_numbers([]) == ("0", "-", "0")
+
+
+# ------------------------------------------------ GI-17: retenção e export --
+def test_retencao_configuravel_em_ui_json_e_sem_limite(tmp_path: Path):
+    from lauda import theme
+
+    assert history.retention_limit() == history.MAX_ENTRIES
+
+    with pytest.raises(ValueError):
+        history.set_retention_limit(-1)
+    with pytest.raises(ValueError):
+        history.set_retention_limit(True)  # type: ignore[arg-type]
+
+    history.set_retention_limit(3)
+    assert theme.load_value("history_max_entries") == 3
+    for idx in range(5):
+        history.record(history.HistoryEntry(file_name=f"{idx}.wav", finished_at=f"2026-12-17T10:0{idx}:00"))
+
+    assert [e.file_name for e in history.load()] == ["2.wav", "3.wav", "4.wav"]
+
+    # Reduzir o limite com apply_now=True corta só o histórico, preservando arquivos citados.
+    laudo = tmp_path / "laudo.txt"
+    laudo.write_text("conteudo preservado", encoding="utf-8")
+    history.save([
+        history.HistoryEntry(file_name="antigo.wav", report_path=str(laudo), finished_at="2026-12-17T09:00:00"),
+        history.HistoryEntry(file_name="medio.wav", finished_at="2026-12-17T09:05:00"),
+        history.HistoryEntry(file_name="novo.wav", finished_at="2026-12-17T09:10:00"),
+    ])
+    limite, removidos = history.set_retention_limit(2, apply_now=True)
+    assert (limite, removidos) == (2, 1)
+    assert [e.file_name for e in history.load()] == ["medio.wav", "novo.wav"]
+    assert laudo.read_text(encoding="utf-8") == "conteudo preservado"
+
+    # 0 = sem limite
+    history.set_retention_limit(0)
+    for idx in range(history.MAX_ENTRIES + 5):
+        history.record(history.HistoryEntry(file_name=f"sem-limite-{idx}.wav"))
+    assert len(history.load()) == history.MAX_ENTRIES + 7
+
+
+def test_exportar_e_importar_preservam_campos_e_mesclam(tmp_path: Path):
+    laudo = tmp_path / "out" / "r.report.txt"
+    laudo.parent.mkdir(parents=True)
+    laudo.write_text("ok", encoding="utf-8")
+
+    e1 = history.HistoryEntry(
+        finished_at="2026-12-17T10:00:00",
+        file_name="reuniao1.mp4",
+        subject="reuniao um",
+        input_path="C:/midia/reuniao1.mp4",
+        output_dir=str(laudo.parent),
+        report_path=str(laudo),
+        transcript_path=str(tmp_path / "out" / "r.transcript.txt"),
+        status="ok",
+        duration=123.4,
+        model="small",
+        device="cpu",
+        realtime_factor=2.5,
+        coverage=0.98,
+        gaps=1,
+        gap_seconds=1.5,
+        failures=0,
+        summarized=True,
+        confidence=-0.22,
+    )
+    e2 = history.HistoryEntry(
+        finished_at="2026-12-17T11:00:00",
+        file_name="falha.wav",
+        input_path="C:/midia/falha.wav",
+        status="erro",
+        detail="sem trilha",
+    )
+    history.save([e1, e2])
+
+    destino = tmp_path / "export" / "historico.json"
+    info_export = history.export_file(destino)
+    assert info_export["count"] == 2
+    pacote = json.loads(destino.read_text(encoding="utf-8"))
+    assert pacote["format"] == "lauda-history"
+    assert pacote["version"] == 1
+    assert pacote["entries"][0]["confidence"] == pytest.approx(-0.22)
+    assert pacote["entries"][0]["subject"] == "reuniao um"
+
+    # Mesclar com 1 entrada nova + duplicata preserva tudo e ordena cronologicamente.
+    e3 = history.HistoryEntry(
+        finished_at="2026-12-17T10:30:00",
+        file_name="meio.wav",
+        input_path="C:/midia/meio.wav",
+        status="ok",
+    )
+    history.save([e1, e3])
+    res_merge = history.import_file(destino, mode="merge")
+    assert res_merge["added"] == 1
+    assert res_merge["duplicates"] == 1
+    assert [e.file_name for e in history.load()] == ["reuniao1.mp4", "meio.wav", "falha.wav"]
+
+    # Substituir restaura exatamente o exportado com todos os campos.
+    history.clear()
+    res_replace = history.import_file(destino, mode="replace")
+    assert res_replace["total"] == 2
+    lidas = history.load()
+    assert lidas[0].to_dict() == e1.to_dict()
+    assert lidas[1].to_dict() == e2.to_dict()
+
+    # Lista crua de history.json também é aceita na importação.
+    cru = tmp_path / "cru.json"
+    cru.write_text(json.dumps([e3.to_dict()]), encoding="utf-8")
+    history.clear()
+    assert history.import_file(cru, mode="replace")["total"] == 1
+    assert history.load()[0].file_name == "meio.wav"
+
+    # Versão ou payload inválido são recusados.
+    invalido = tmp_path / "invalido.json"
+    invalido.write_text(json.dumps({"format": "lauda-history", "version": 99, "entries": []}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Versão"):
+        history.import_file(invalido)

@@ -8,6 +8,16 @@ import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
+import {
+  applyHistoryRetention,
+  buildHistoryImportPreview,
+  mergeOrReplaceHistory,
+  normalizeHistoryRetention,
+  readHistoryImportFile,
+  summarizeHistoryImportResult,
+  writeHistoryExportFile,
+} from './history-store.js';
+import { deleteCheckpoints, listCheckpoints, previewDeleteCheckpoints } from './checkpoints.js';
 import { readLogsSnapshotAsync } from './logs.js';
 import { readJson as readStoredJson, writeJson as writeStoredJson, updateJson as updateStoredJson, storageIssues } from './json-store.js';
 import { backendConsumer } from './backend-events.js';
@@ -20,9 +30,12 @@ import {
   migrateStore,
   parseAbsolutePath,
   parseBoolean,
+  parseCheckpointKeys,
   parseCopyText,
   parseDialogFilters,
   parseEvent,
+  parseHistoryImportRequest,
+  parseHistoryRetentionRequest,
   parseInfoResult,
   parseJobId,
   parseLogCursor,
@@ -48,6 +61,7 @@ const USER_DIR = resolveProfileDir(process.argv, process.env, os.homedir());
 const PREFS_PATH = path.join(USER_DIR, 'ui.json');
 const QUEUE_PATH = path.join(USER_DIR, 'electron-queue.json');
 const HISTORY_PATH = path.join(USER_DIR, 'history.json');
+const CHECKPOINTS_DIR = path.join(USER_DIR, 'checkpoints');
 const MAIN_LOG_PATH = path.join(USER_DIR, 'logs', 'electron-main.log');
 const OUTPUT_DIR = path.join(app.getPath('documents'), 'Lauda-Transcrições');
 const DEV_URL = !app.isPackaged && process.argv.includes('--dev') ? 'http://localhost:5173' : undefined;
@@ -116,7 +130,7 @@ let reconcileChain: Promise<ScheduleReconciliation> = Promise.resolve({
 function prefs(): Preferences {
   const saved = readJson(PREFS_PATH, {});
   parsePreferences(saved, { allowLegacyDiskKeys: true });
-  return mergePrefs({ theme: 'auto', limits: DEFAULT_LIMITS, options: { output_dir: OUTPUT_DIR } }, saved);
+  return mergePrefs({ theme: 'auto', limits: DEFAULT_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
 }
 function savePrefs(patch: Partial<Preferences>) {
   const cleanPatch = parsePreferences(patch, { allowLegacyDiskKeys: false });
@@ -373,11 +387,20 @@ function runReconciliation(action: ScheduleReconcileAction = 'check', options: {
   });
   return next;
 }
+function activeQueueSourcePaths(): Set<string> {
+  const active = new Set<string>();
+  for (const item of queue.snapshot().items) {
+    if ((item.status === 'running' || item.status === 'paused' || item.status === 'pending') && item.options?.input_path) {
+      active.add(path.resolve(item.options.input_path).toLowerCase());
+    }
+  }
+  return active;
+}
 function idle() { if (queue.busy || (queue.snapshot().running && !queue.snapshot().paused) || maintenance || schedulingEdit) throw new Error('Aguarde o trabalho ou a operação em andamento.'); }
 function handle(channel: string, fn: (...args: any[]) => any) {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: any[]) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Origem IPC não autorizada.');
-    if (startupFailure && !/^(get-|read-file|open-|reveal-path|copy-text|select-|list-ollama)/.test(channel)) throw new Error(startupFailure);
+    if (startupFailure && !/^(get-|read-file|open-|reveal-path|copy-text|select-|list-|preview-)/.test(channel)) throw new Error(startupFailure);
     try { return await fn(...args); }
     catch (error) { reportMainError(`IPC ${channel}`, error); throw error; }
   });
@@ -531,6 +554,78 @@ handle('media-from-paths', collectMedia);
 handle('get-prefs', prefs); handle('save-prefs', savePrefs);
 handle('get-history', () => historyItems(readJson(HISTORY_PATH, [])));
 handle('clear-history', () => { idle(); writeJson(HISTORY_PATH, []); return true; });
+handle('set-history-retention', rawRequest => {
+  const { limit, applyNow } = parseHistoryRetentionRequest(rawRequest);
+  if (applyNow) idle();
+  savePrefs({ history_max_entries: limit });
+  if (!applyNow) {
+    const current = readJson(HISTORY_PATH, []);
+    return { limit, removed: 0, total: Array.isArray(current) ? current.length : 0 };
+  }
+  let removed = 0;
+  const updated = updateJson(HISTORY_PATH, [], raw => {
+    if (!Array.isArray(raw)) throw new Error(`Histórico inválido: ${HISTORY_PATH}`);
+    const kept = applyHistoryRetention(raw, limit);
+    removed = Math.max(0, raw.length - kept.length);
+    return kept;
+  });
+  return { limit, removed, total: Array.isArray(updated) ? updated.length : 0 };
+});
+handle('export-history', async rawPath => {
+  let targetPath: string;
+  if (rawPath !== undefined && rawPath !== null) {
+    targetPath = parseAbsolutePath(rawPath, 'filePath');
+  } else {
+    const defaultName = `lauda-historico-${new Date().toISOString().slice(0, 10)}.json`;
+    const result = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Exportar histórico de trabalhos',
+      defaultPath: path.join(app.getPath('documents'), defaultName),
+      filters: [{ name: 'Arquivo JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    targetPath = result.filePath;
+  }
+  const current = readJson(HISTORY_PATH, []);
+  const retention = normalizeHistoryRetention(prefs().history_max_entries);
+  const exported = writeHistoryExportFile(targetPath, current, retention);
+  return { canceled: false, ...exported };
+});
+handle('preview-history-import', async rawPath => {
+  let sourcePath: string;
+  if (rawPath !== undefined && rawPath !== null) {
+    sourcePath = parseAbsolutePath(rawPath, 'filePath');
+  } else {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Selecionar histórico exportado',
+      properties: ['openFile'],
+      filters: [{ name: 'Arquivo JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return { canceled: true };
+    sourcePath = result.filePaths[0];
+  }
+  const current = readJson(HISTORY_PATH, []);
+  const retention = normalizeHistoryRetention(prefs().history_max_entries);
+  return { canceled: false, preview: buildHistoryImportPreview(current, sourcePath, retention) };
+});
+handle('import-history', rawRequest => {
+  idle();
+  const { filePath, mode } = parseHistoryImportRequest(rawRequest);
+  const parsed = readHistoryImportFile(filePath);
+  const retention = normalizeHistoryRetention(prefs().history_max_entries);
+  let plan = { nextEntries: [] as Record<string, any>[], added: 0, duplicates: 0, trimmed: 0 };
+  updateJson(HISTORY_PATH, [], raw => {
+    if (!Array.isArray(raw)) throw new Error(`Histórico inválido: ${HISTORY_PATH}`);
+    plan = mergeOrReplaceHistory(raw, parsed.entries, mode, retention);
+    return plan.nextEntries;
+  });
+  return summarizeHistoryImportResult(mode, parsed.entries.length, plan, retention);
+});
+handle('list-checkpoints', () => listCheckpoints(CHECKPOINTS_DIR, activeQueueSourcePaths()));
+handle('preview-delete-checkpoints', rawKeys => previewDeleteCheckpoints(CHECKPOINTS_DIR, parseCheckpointKeys(rawKeys), activeQueueSourcePaths()));
+handle('delete-checkpoints', rawKeys => {
+  idle();
+  return deleteCheckpoints(CHECKPOINTS_DIR, parseCheckpointKeys(rawKeys));
+});
 handle('get-hardware-info', options => info('hardware', options === undefined ? {} : parseOptions(options, true))); handle('list-ollama-models', () => info('models'));
 handle('get-output-files', async (dir, rawOptions) => {
   const targetDir = absolute(dir);
