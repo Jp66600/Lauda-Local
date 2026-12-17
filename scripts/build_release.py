@@ -54,6 +54,20 @@ def tamanho_da_pasta(pasta: Path) -> int:
 
 def conferir_ambiente() -> None:
     """O venv de build define o pacote: um engano aqui vira 2 GB a mais."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from check_release_integrity import run_checks
+
+    integrity_errors = run_checks(RAIZ, check_env=True, check_build_env=True, check_installed=True)
+    if integrity_errors:
+        raise SystemExit(
+            "O ambiente de build falhou na verificação de versão/dependências:\n"
+            + "\n".join(f"  - {err}" for err in integrity_errors)
+            + "\nUse .venv-build com `pip install -r requirements.txt -r packaging\\requirements-build.txt` "
+            "e `pip install --no-deps -e .`."
+        )
+
     site = Path(sys.prefix) / "Lib" / "site-packages"
     achados = [nome for nome in PROIBIDOS if (site / nome).exists()]
     if achados:

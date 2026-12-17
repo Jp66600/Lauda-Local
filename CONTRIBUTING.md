@@ -20,8 +20,9 @@ git clone https://github.com/Jp66600/Lauda-Local.git
 cd Lauda-Local
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1        # no Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
-pip install -e ".[dev,desktop,docs]"
+pip install -r requirements.txt -r requirements-dev.txt
+pip install -c requirements.txt -c requirements-dev.txt --no-deps -e .
+# Opcional para regenerar PDFs: pip install -c requirements.txt -c requirements-dev.txt -e ".[docs]"
 ```
 
 A mídia de teste não vem no repositório (são megabytes de áudio gerado). Crie-a
@@ -47,12 +48,17 @@ python -m pytest tests -q
 ## Antes de abrir um pull request
 
 ```bash
+python scripts/check_release_integrity.py --check-env --check-dev-env
 ruff check src tests scripts
 mypy src --platform linux
 mypy src --platform win32
 mypy src --platform darwin
 python -m pytest tests -q
 ```
+
+Veja também [docs/RELEASE-VERSIONS.md](docs/RELEASE-VERSIONS.md) para a fonte
+única de versões, travas reproduzíveis por stack/hardware e o fluxo de
+atualização a partir do `upstream`.
 
 Todos precisam passar. É o mesmo que a integração contínua roda.
 Para o desktop Electron, rode também `npm run build` e `npm test`.

@@ -298,7 +298,7 @@ cd Lauda-Local
 ### Windows (PowerShell)
 
 ```bash
-py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt; pip install -e .
+py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt; pip install --no-deps -e .
 ```
 
 > **Atenção ao `&&`**: o Windows PowerShell 5.1 (o que vem no Windows) não
@@ -310,13 +310,13 @@ py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirement
 ### macOS / Linux
 
 ```bash
-python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && pip install -e .
+python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && pip install --no-deps -e .
 ```
 
 ### Com uv (opcional, mais rápido)
 
 ```bash
-uv venv --python 3.12; uv pip install -r requirements.txt; uv pip install -e .
+uv venv --python 3.12; uv pip install -r requirements.txt; uv pip install --no-deps -e .
 ```
 
 Copie o `.env.example` para `.env` se quiser mudar os padrões:
@@ -709,7 +709,7 @@ set LAUDA_OFFLINE=1
 Instale as dependências (só uma vez):
 
 ```bash
-pip install -r requirements-diarize.txt
+pip install -c requirements.txt -r requirements-diarize.txt
 ```
 
 Depois basta ligar a flag:
@@ -868,14 +868,18 @@ Se ainda estiver devagar, o que sobra é escolher um modelo menor na qualidade
 ### Instalando o motor da placa a partir do código
 
 O instalador do Windows já vem com ele dentro. Quem roda do código precisa de
-um passo a mais, e nesta ordem:
+um ambiente separado (não misture `-r requirements.txt -r requirements-amd.txt`,
+pois `transformers<5` exige `huggingface-hub<1` e `onnxruntime-directml`
+substitui `onnxruntime`; stack ainda não validada em hardware nesta base):
 
 ```bash
-pip install -r requirements.txt -r requirements-amd.txt
+pip install -r requirements-amd.txt
+pip install --force-reinstall --no-deps "onnxruntime-directml>=1.20,<2"
+pip install --no-deps -e .
 ```
 
 A ordem importa: o `onnxruntime-directml` ocupa a mesma pasta que o
-`onnxruntime` comum (que vem com o faster-whisper), e vale o último instalado.
+`onnxruntime` comum (que vem com o `faster-whisper`), e vale o último instalado.
 O pacote DirectML também traz o provedor de CPU, então nada se perde.
 
 **Conflito conhecido:** o `transformers` exige `huggingface-hub<1` e o `gradio`
@@ -896,7 +900,7 @@ Instale (seção acima) e abra um terminal novo, ou aponte `LAUDA_FFMPEG` /
 O CTranslate2 4.x precisa de CUDA 12 + cuDNN 9. Caminho mais simples:
 
 ```bash
-pip install -r requirements-gpu.txt
+pip install -c requirements.txt -r requirements-gpu.txt
 ```
 
 Se ainda falhar, o app cai sozinho para CPU e registra
@@ -1042,12 +1046,16 @@ Para gerar o instalador que vai para outra pessoa — executável sem Python,
 ffmpeg embutido e atalhos:
 
 ```bash
-py -3.12 -m venv .venv-build; .\.venv-build\Scripts\python.exe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu; .\.venv-build\Scripts\python.exe -m pip install ".[desktop,diarize]" pyinstaller -e .
+py -3.12 -m venv .venv-build; .\.venv-build\Scripts\python.exe -m pip install -r requirements.txt -r packaging\requirements-build.txt; .\.venv-build\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu -c requirements.txt -r requirements-diarize.txt; .\.venv-build\Scripts\python.exe -m pip install --no-deps -e .
 ```
 
 ```bash
 .\.venv-build\Scripts\python.exe scripts\build_release.py
 ```
+
+Consulte [docs/RELEASE-VERSIONS.md](docs/RELEASE-VERSIONS.md) para travas por
+stack/hardware, verificação de versão (`scripts/check_release_integrity.py`) e
+atualização a partir do `upstream`.
 
 Sai em `dist/`: a pasta portátil **Lauda Local** (~600 MB) e o instalador
 **Lauda Local-<versão>-setup.exe**.

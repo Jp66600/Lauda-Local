@@ -341,7 +341,8 @@ No Windows, com Python 3.12, dependências já instaladas e ffmpeg disponível:
 npm run build
 npm test
 npm run test:desktop
-.venv/Scripts/python.exe -m pytest tests/test_amd_workflows.py tests/test_summarize.py tests/test_runner.py tests/test_gpu_engine.py
+.venv/Scripts/python.exe scripts/check_release_integrity.py --check-env --check-dev-env
+.venv/Scripts/python.exe -m pytest tests/test_amd_workflows.py tests/test_summarize.py tests/test_runner.py tests/test_gpu_engine.py tests/test_release_integrity.py
 .venv/Scripts/python.exe -m ruff check src tests scripts
 .venv/Scripts/python.exe -m mypy src --platform win32
 ```
