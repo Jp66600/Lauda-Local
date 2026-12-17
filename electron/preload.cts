@@ -10,7 +10,7 @@ const api: LaudaAPI = {
   selectFile: filters => ipcRenderer.invoke('select-file', filters),
   selectFiles: () => ipcRenderer.invoke('select-files'), selectFolder: () => ipcRenderer.invoke('select-folder'),
   mediaFromPaths: paths => ipcRenderer.invoke('media-from-paths', paths),
-  getHardwareInfo: () => ipcRenderer.invoke('get-hardware-info'), getPrefs: () => ipcRenderer.invoke('get-prefs'),
+  getHardwareInfo: options => ipcRenderer.invoke('get-hardware-info', options), getPrefs: () => ipcRenderer.invoke('get-prefs'),
   savePrefs: prefs => ipcRenderer.invoke('save-prefs', prefs), getHistory: () => ipcRenderer.invoke('get-history'),
   clearHistory: () => ipcRenderer.invoke('clear-history'), getOutputFiles: dir => ipcRenderer.invoke('get-output-files', dir),
   readFile: file => ipcRenderer.invoke('read-file', file), openPath: file => ipcRenderer.invoke('open-path', file),

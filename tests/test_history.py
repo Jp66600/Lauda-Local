@@ -93,10 +93,11 @@ def test_limite_de_entradas():
     assert entradas[-1].file_name == f"{history.MAX_ENTRIES + 4}.wav"  # o mais novo ficou
 
 
-def test_arquivo_corrompido_nao_derruba():
+def test_arquivo_corrompido_nao_parece_historico_vazio():
     history.HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     history.HISTORY_PATH.write_text("{isso não é json", encoding="utf-8")
-    assert history.load() == []
+    with pytest.raises(OSError, match="corrompido"):
+        history.load()
 
 
 def test_campo_desconhecido_de_versao_mais_nova_e_ignorado():

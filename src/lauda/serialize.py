@@ -60,6 +60,7 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
                 "avg_logprob": segment.avg_logprob,
                 "no_speech_prob": segment.no_speech_prob,
                 "compression_ratio": segment.compression_ratio,
+                "temperature": segment.temperature,
             }
             for segment in result.segments
         ],
@@ -74,25 +75,44 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
 
 
 def write_json(path: Path, result: JobResult) -> Path:
+    from .json_store import _atomic
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = to_json_dict(result)
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    # Cancellation during a repeat must leave the previous exported result readable.
+    _atomic(path, to_json_dict(result))
     return path
 
 
 # --------------------------------------------------------------------------- #
 # Leitura de volta (usada pelos pontos de retomada e pelo processo filho)
 # --------------------------------------------------------------------------- #
+def _expect_dict(value: Any, name: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Resultado JSON inválido: {name} deve ser objeto.")
+    return value
+
+
+def _expect_list(value: Any, name: str) -> list[Any]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"Resultado JSON inválido: {name} deve ser lista.")
+    return value
+
+
 def _build(cls, data: Any):
     """Reconstrói uma dataclass a partir do dicionário, ignorando campos extras."""
     if data is None:
         return None
+    if not isinstance(data, dict):
+        raise ValueError(f"Resultado JSON inválido ({cls.__name__}): esperado objeto.")
     fields = {f.name for f in dataclasses.fields(cls)}
-    return cls(**{k: v for k, v in data.items() if k in fields})
+    try:
+        return cls(**{k: v for k, v in data.items() if k in fields})
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Resultado JSON inválido ({cls.__name__}): {exc}") from exc
 
 
 def from_json_dict(payload: dict[str, Any]) -> JobResult:
@@ -101,56 +121,86 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
     A ida e volta precisa ser fiel: é ela que permite retomar um trabalho
     interrompido sem refazer a transcrição.
     """
-    probe_data = dict(payload.get("probe") or {})
+    if not isinstance(payload, dict):
+        raise ValueError("Resultado JSON inválido: esperado objeto.")
+    version = payload.get("schema_version", SCHEMA_VERSION)
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise ValueError("Versão do resultado JSON desconhecida")
+
+    probe_data = _expect_dict(payload.get("probe"), "probe")
+    probe_tags = _expect_dict(probe_data.get("tags"), "probe.tags")
+    probe_raw = _expect_dict(probe_data.get("raw"), "probe.raw")
+    nb_streams = probe_data.get("nb_streams", 0)
+    if type(nb_streams) is not int or nb_streams < 0:
+        raise ValueError("Resultado JSON inválido: probe.nb_streams deve ser inteiro não negativo.")
     probe = ProbeResult(
         format_name=probe_data.get("format_name"),
         format_long_name=probe_data.get("format_long_name"),
         duration=probe_data.get("duration"),
         bit_rate=probe_data.get("bit_rate"),
-        nb_streams=probe_data.get("nb_streams", 0),
-        tags=probe_data.get("tags") or {},
-        video=[_build(VideoStreamInfo, item) for item in probe_data.get("video") or []],
-        audio=[_build(AudioStreamInfo, item) for item in probe_data.get("audio") or []],
-        subtitles=[_build(SubtitleStreamInfo, item) for item in probe_data.get("subtitles") or []],
-        chapters=[_build(ChapterInfo, item) for item in probe_data.get("chapters") or []],
-        raw=probe_data.get("raw") or {},
+        nb_streams=nb_streams,
+        tags=probe_tags,
+        video=[_build(VideoStreamInfo, item) for item in _expect_list(probe_data.get("video"), "probe.video")],
+        audio=[_build(AudioStreamInfo, item) for item in _expect_list(probe_data.get("audio"), "probe.audio")],
+        subtitles=[_build(SubtitleStreamInfo, item) for item in _expect_list(probe_data.get("subtitles"), "probe.subtitles")],
+        chapters=[_build(ChapterInfo, item) for item in _expect_list(probe_data.get("chapters"), "probe.chapters")],
+        raw=probe_raw,
     )
 
     segments: list[SegmentInfo] = []
-    for item in payload.get("segments") or []:
+    for item in _expect_list(payload.get("segments"), "segments"):
+        if not isinstance(item, dict):
+            raise ValueError("Resultado JSON inválido: segmento deve ser objeto.")
         segment = _build(SegmentInfo, item)
-        segment.words = [_build(WordInfo, word) for word in item.get("words") or []]
+        segment.words = [_build(WordInfo, word) for word in _expect_list(item.get("words"), "segment.words")]
         segments.append(segment)
 
-    diarization_data = dict(payload.get("diarization") or {})
+    diarization_data = _expect_dict(payload.get("diarization"), "diarization")
     diarization = DiarizationInfo(
         available=bool(diarization_data.get("available")),
         backend=diarization_data.get("backend"),
-        speakers=[_build(SpeakerStat, item) for item in payload.get("speakers") or []],
+        speakers=[_build(SpeakerStat, item) for item in _expect_list(payload.get("speakers"), "speakers")],
         speaker_count=diarization_data.get("speaker_count"),
         reason=diarization_data.get("reason"),
     )
 
-    stats = _build(TextStats, payload.get("stats") or {})
-    stats.top_words = [tuple(item) for item in stats.top_words]
+    stats = _build(TextStats, _expect_dict(payload.get("stats"), "stats"))
+    top_words_raw = _expect_list(stats.top_words, "stats.top_words")
+    top_words: list[tuple[str, int]] = []
+    for entry in top_words_raw:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2 or type(entry[0]) is not str or type(entry[1]) is not int:
+            raise ValueError("Resultado JSON inválido: stats.top_words deve conter pares [texto, inteiro].")
+        top_words.append((entry[0], entry[1]))
+    stats.top_words = top_words
 
-    processing = _build(ProcessingInfo, payload.get("processing") or {})
-    processing.stages = [_build(StageTiming, item) for item in (processing.stages or [])]
+    processing_data = _expect_dict(payload.get("processing"), "processing")
+    processing = _build(ProcessingInfo, processing_data)
+    processing.stages = [_build(StageTiming, item) for item in _expect_list(processing.stages, "processing.stages")]
+
+    text = payload.get("text", "")
+    if type(text) is not str:
+        raise ValueError("Resultado JSON inválido: text deve ser string.")
+    partial_failures = _expect_list(payload.get("partial_failures"), "partial_failures")
+    if any(type(entry) is not str for entry in partial_failures):
+        raise ValueError("Resultado JSON inválido: partial_failures deve conter strings.")
+    outputs = _expect_dict(payload.get("outputs"), "outputs")
+    if any(type(k) is not str or type(v) is not str for k, v in outputs.items()):
+        raise ValueError("Resultado JSON inválido: outputs deve mapear strings.")
 
     return JobResult(
-        source=_build(SourceInfo, payload.get("source") or {}),
+        source=_build(SourceInfo, _expect_dict(payload.get("source"), "source")),
         probe=probe,
         processing=processing,
-        language=_build(LanguageInfo, payload.get("language") or {}),
-        diagnostics=_build(AudioDiagnostics, payload.get("diagnostics") or {}),
-        text=payload.get("text", ""),
+        language=_build(LanguageInfo, _expect_dict(payload.get("language"), "language")),
+        diagnostics=_build(AudioDiagnostics, _expect_dict(payload.get("diagnostics"), "diagnostics")),
+        text=text,
         segments=segments,
         diarization=diarization,
         stats=stats,
-        summary=_build(SummaryInfo, payload.get("summary") or {}),
-        visual=_build(VisualInfo, payload.get("visual") or {}),
-        partial_failures=list(payload.get("partial_failures") or []),
-        outputs=dict(payload.get("outputs") or {}),
+        summary=_build(SummaryInfo, _expect_dict(payload.get("summary"), "summary")),
+        visual=_build(VisualInfo, _expect_dict(payload.get("visual"), "visual")),
+        partial_failures=list(partial_failures),
+        outputs=dict(outputs),
     )
 
 

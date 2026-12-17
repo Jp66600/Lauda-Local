@@ -13,12 +13,13 @@ Três decisões que importam aqui:
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from . import json_store
 
 log = logging.getLogger("lauda.theme")
 
@@ -163,32 +164,15 @@ def resolve(choice: str) -> Theme:
 
 def load_choice() -> str:
     """Preferência guardada. "auto" quando nunca foi escolhida."""
-    try:
-        data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-        choice = str(data.get("theme", "auto"))
-        return choice if choice in THEME_CHOICES else "auto"
-    except (OSError, json.JSONDecodeError, ValueError):
-        return "auto"
+    choice = str(load_value("theme", "auto"))
+    return choice if choice in THEME_CHOICES else "auto"
 
 
 def save_choice(choice: str) -> None:
-    """Guarda a preferência. Falha em disco não pode derrubar a interface."""
+    """Guarda a preferência; falhas são tratadas pela interface chamadora."""
     if choice not in THEME_CHOICES:
         return
-    try:
-        PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        data: dict[str, object] = {}
-        if PREFS_PATH.exists():
-            try:
-                data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                data = {}
-        data["theme"] = choice
-        PREFS_PATH.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError as exc:  # pragma: no cover - disco cheio, permissão
-        log.debug("Não consegui salvar a preferência de tema: %s", exc)
+    save_value("theme", choice)
 
 
 
@@ -196,32 +180,22 @@ def load_value(name: str, default: Any = None) -> Any:
     """Lê uma preferência qualquer do `ui.json`.
 
     Este arquivo é a casa de tudo que o usuário escolheu e espera reencontrar:
-    tema, limites de máquina e as opções da tela de trabalho. Nunca levanta —
-    perfil corrompido volta ao padrão em vez de impedir a abertura.
+    tema, limites de máquina e as opções da tela de trabalho. Falhas de leitura
+    são propagadas para não apresentar um perfil ilegível como perfil novo.
     """
-    try:
-        data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, ValueError):
-        return default
+    data = json_store.read(PREFS_PATH, {})
+    if not isinstance(data, dict):
+        raise ValueError(f"Preferências inválidas: {PREFS_PATH}")
     return data.get(name, default)
 
 
 def save_value(name: str, value: Any) -> None:
     """Guarda uma preferência sem apagar as outras chaves do arquivo."""
-    try:
-        PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        data: dict[str, object] = {}
-        if PREFS_PATH.exists():
-            try:
-                data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                data = {}
-        data[name] = value
-        PREFS_PATH.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError as exc:  # pragma: no cover - disco cheio, permissão
-        log.debug("Não consegui salvar a preferência '%s': %s", name, exc)
+    def patch(data):
+        if not isinstance(data, dict):
+            raise ValueError("Preferências inválidas")
+        return {**data, name: value}
+    json_store.update(PREFS_PATH, {}, patch)
 
 
 def load_flag(name: str, default: bool = False) -> bool:

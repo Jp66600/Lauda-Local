@@ -504,8 +504,9 @@ def gpu_explanation(hardware: HardwareInfo) -> str:
     return (
         f"{tipo} desta máquina é {fabricante} ({placa.name}), e o motor de "
         "transcrição só acelera em NVIDIA — não existe caminho CUDA para ela. Não "
-        "é defeito de instalação: a transcrição vai para o processador, que aqui é "
-        "o caminho mais rápido disponível."
+        "é defeito de instalação. O caminho ASR DirectML depende de runtime, "
+        "modelo compatível e medição favorável; caso contrário usa CPU. "
+        "A seleção de dispositivo do Ollama é independente."
     )
 
 
@@ -560,7 +561,7 @@ def select_runtime(
     # A placa que o CTranslate2 não sabe abrir ainda pode trabalhar, pelo
     # segundo motor. Só se chega aqui quando o caminho CUDA já foi descartado.
     if device == "cpu" and (limits is None or limits.use_gpu):
-        pela_placa = _try_onnx(hardware, model, requested_device)
+        pela_placa = _try_onnx(hardware, model, requested_device, notes)
         if pela_placa is not None:
             return pela_placa
 
@@ -575,7 +576,7 @@ def select_runtime(
 
 
 def _try_onnx(
-    hardware: HardwareInfo, model: str, requested_device: str
+    hardware: HardwareInfo, model: str, requested_device: str, notes: list[str]
 ) -> RuntimeChoice | None:
     """A escolha pelo segundo motor, quando ela faz sentido e é possível.
 
@@ -593,11 +594,11 @@ def _try_onnx(
 
     repo = onnx_engine.supported_model(model)
     if repo is None:
-        log.debug("Sem build ONNX do modelo '%s'; fica no processador.", model)
+        notes.append(f"ASR em CPU: o modelo '{model}' não tem build ONNX suportado.")
         return None
     pronto, motivo = onnx_engine.available()
     if not pronto:
-        log.debug("Segundo motor indisponível: %s", motivo)
+        notes.append(f"ASR em CPU: DirectML indisponível ({motivo}).")
         return None
 
     # "A placa é mais rápida que o processador?" não tem resposta única: um
@@ -608,10 +609,10 @@ def _try_onnx(
 
     medido = gpu_bench.load(placa.name, model)
     if medido is None:
-        log.debug("Sem medição para %s: fica no processador por ora.", placa.name)
+        notes.append(f"ASR em CPU: sem medição DirectML para {placa.name} com o modelo '{model}'.")
         return None
     if medido.winner != "onnx":
-        log.debug("Nesta máquina a medição deu o processador como mais rápido.")
+        notes.append(f"ASR em CPU: a medição favoreceu o processador. {medido.describe()}")
         return None
 
     return RuntimeChoice(
@@ -758,8 +759,9 @@ def _gpu_finding(hardware: HardwareInfo) -> Finding:
     return Finding(
         "Placa de vídeo", f"{placa.vendor_label} {placa.label}".strip(), "ok",
         "O motor de transcrição só acelera em NVIDIA, então esta placa não entra "
-        "no trabalho. Não é defeito nem driver faltando — o processador é o "
-        "caminho mais rápido que esta máquina tem.",
+        "no caminho CTranslate2. Não é defeito nem driver faltando. O DirectML "
+        "para ASR depende de runtime, modelo compatível e medição favorável; "
+        "o Ollama tem seleção de dispositivo independente.",
     )
 
 

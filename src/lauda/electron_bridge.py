@@ -3,15 +3,61 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 from .config import JobOptions
 from .worker import emit
 
 
-def hardware_info() -> dict:
+def _start_parent_watchdog(cancel_event: threading.Event | None = None, *, grace_seconds: float = 5.0) -> None:
+    """Monitora a morte do processo pai (Electron) para evitar processos órfãos."""
+    raw_pid = os.environ.get("LAUDA_PARENT_PID", "").strip()
+    if not raw_pid:
+        return
+    try:
+        parent_pid = int(raw_pid)
+    except ValueError:
+        return
+    if parent_pid <= 0:
+        return
+
+    def wait_parent() -> None:
+        if sys.platform == "win32":
+            from .win_process import terminate_descendants, wait_for_pid_exit
+
+            wait_for_pid_exit(parent_pid)
+            if cancel_event is not None:
+                cancel_event.set()
+                time.sleep(grace_seconds)
+            terminate_descendants(os.getpid())
+            os._exit(1)
+        else:
+            while True:
+                try:
+                    os.kill(parent_pid, 0)
+                except OSError:
+                    break
+                time.sleep(0.2)
+            if cancel_event is not None:
+                cancel_event.set()
+                time.sleep(grace_seconds)
+            import signal
+
+            try:
+                if os.getpgrp() == os.getpid():
+                    os.killpg(os.getpid(), signal.SIGKILL)
+            except OSError:
+                pass
+            os._exit(1)
+
+    threading.Thread(target=wait_parent, daemon=True).start()
+
+
+def hardware_info(options: JobOptions | None = None) -> dict:
     from dataclasses import asdict
 
     from . import theme
@@ -26,7 +72,10 @@ def hardware_info() -> dict:
         directml = "DmlExecutionProvider" in onnxruntime.get_available_providers()
     except ImportError:
         directml = False
+    from .environment_check import check_environment
+    environment = check_environment(options or JobOptions(input_path=Path("."), output_dir=Path(".")), hardware=hw)
     return {
+        "environment": environment,
         "cpu_count": hw.cores,
         "ram_gb": round(hw.ram_gb, 1) if hw.ram_gb is not None else None,
         "gpus": [{"name": g.name, "vram_gb": g.vram_gb, "vendor": g.vendor} for g in hw.gpus],
@@ -58,6 +107,7 @@ def run_job(
             options, progress=progress, cancel=cancel_event, pause=pause_event,
             checkpoint_root=checkpoint.CHECKPOINT_ROOT,
             on_event=lambda kind, message: emit({"t": "state", "kind": kind, "message": message}),
+            on_outputs=lambda outputs: emit({"t": "outputs", "result": outputs}),
         )
     except Exception as exc:
         if cancel_event.is_set():
@@ -67,13 +117,14 @@ def run_job(
         emit({"t": "error", "message": str(exc), "kind": type(exc).__name__})
         return 1
     history.record(history.entry_from_result(result, options.output_dir))
-    emit({"t": "done", "result": result.outputs})
+    event = {"t": "done", "result": result.outputs}
+    if result.partial_failures:
+        event["message"] = "Concluído com avisos: " + "; ".join(result.partial_failures)[:4000]
+    emit(event)
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    import os
-
     from dotenv import load_dotenv
 
     load_dotenv()
@@ -91,47 +142,74 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     except AttributeError:
         pass
+    cancel = threading.Event()
+    pause = threading.Event()
+    bridge_job: int | None = None
+    if sys.platform == "win32":
+        from .win_process import assign_self_to_kill_on_close_job
+
+        bridge_job = assign_self_to_kill_on_close_job()
+    _start_parent_watchdog(cancel if args and args[0] == "run" else None)
     try:
         if args and args[0] == "hardware":
-            emit(hardware_info())
+            saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para hardware: esperado objeto.")
+            emit(hardware_info(JobOptions.from_dict({"input_path": ".", "output_dir": ".", **saved})))
             return 0
         if args and args[0] == "models":
-            from .summarize import list_models
+            from .ollama_runtime import diagnose
 
             saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para models: esperado objeto.")
             options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **saved})
-            names, reason = list_models(options)
-            emit({"models": names or [], "available": names is not None, "reason": reason})
+            diagnosis = diagnose(options)
+            reason = "; ".join(f"{route}: {error}" for route, error in diagnosis["errors"].items())
+            emit({"models": diagnosis["models"], "available": diagnosis["available"], "reason": reason, "diagnosis": diagnosis})
             return 0
         if len(args) == 2 and args[0] == "task":
             from .desktop_services import run_task
 
             task = json.loads(Path(args[1]).read_text(encoding="utf-8"))
-            result = run_task(task["action"], task.get("payload", {}))
+            if not isinstance(task, dict) or type(task.get("action")) is not str:
+                raise ValueError("Payload inválido para task: esperado objeto com action.")
+            task_payload = task.get("payload", {})
+            if not isinstance(task_payload, dict):
+                raise ValueError("Payload inválido para task: payload deve ser objeto.")
+            result = run_task(task["action"], task_payload)
             emit({"t": "task-done", "result": result})
             return 0
         if len(args) != 2 or args[0] != "run":
             raise ValueError("uso: python -m lauda.electron_bridge hardware|models|run <job.json>")
         payload = json.loads(Path(args[1]).read_text(encoding="utf-8"))
-        cancel = threading.Event()
-        pause = threading.Event()
+        if not isinstance(payload, dict):
+            raise ValueError("Payload inválido para run: esperado objeto.")
 
         def listen() -> None:
-            for line in sys.stdin:
-                if line.strip() == "cancel":
-                    cancel.set()
-                    return
-                if line.strip() == "pause":
-                    pause.set()
-                elif line.strip() == "resume":
-                    pause.clear()
-            cancel.set()  # O Electron fechou: encerra o worker também.
+            try:
+                for line in sys.stdin:
+                    if line.strip() == "cancel":
+                        cancel.set()
+                        return
+                    if line.strip() == "pause":
+                        pause.set()
+                    elif line.strip() == "resume":
+                        pause.clear()
+            except OSError:
+                pass
+            cancel.set()  # O Electron fechou ou o canal quebrou: encerra o worker também.
 
         threading.Thread(target=listen, daemon=True).start()
         return run_job(payload, cancel, pause)
     except Exception as exc:
         emit({"t": "error", "message": str(exc), "kind": type(exc).__name__})
         return 2
+    finally:
+        if bridge_job is not None:
+            from .win_process import close_job
+
+            close_job(bridge_job)
 
 
 if __name__ == "__main__":  # pragma: no cover

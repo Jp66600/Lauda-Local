@@ -69,7 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) =
       </div>
 
       <div className="px-3 py-2 text-[11px] text-lauda-inkSoft border-t border-lauda-line">
-        Processamento local e privado
+        Áudio local · Ollama configurável
       </div>
     </aside>
   );

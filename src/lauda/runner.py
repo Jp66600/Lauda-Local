@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -34,9 +35,10 @@ from .checkpoint import CheckpointStore, job_key
 from .config import JobOptions
 from .errors import LaudaError
 from .ffmpeg_tools import hidden_console
-from .serialize import read_json
+from .serialize import read_json, write_json
 from .types import JobResult
 from .utils import sha256_file
+from .win_process import assign_process_to_job, close_job, create_kill_on_close_job
 
 log = logging.getLogger("lauda.runner")
 
@@ -51,6 +53,7 @@ DEFAULT_STALL_TIMEOUT = 300.0
 #: fixo aqui faria o supervisor ignorar o limite escolhido por quem chamou.
 ASR_STALL_FACTOR = 3.0
 DEFAULT_MAX_ATTEMPTS = 3
+STDERR_TAIL_MAX_CHARS = 128 * 1024
 
 _SMALLER_MODEL = {
     "large-v3": "large-v3-turbo",
@@ -96,9 +99,8 @@ def _degrade(
         )
     if stage == "visual" and options.visual:
         return replace(options, visual=False), "desligando as miniaturas"
-    if stage == "summarize" and options.summarize:
-        return replace(options, summarize=False), "desligando o resumo do Ollama"
-
+    if stage in ("summarize", "title"):
+        return replace(options, summarize=False, auto_title=False), "desligando resumo/título, mantendo ASR salvo"
     if attempt == 2 and options.limits.use_gpu:
         return (
             replace(options, limits=replace(options.limits, gpu_percent=0)),
@@ -142,6 +144,7 @@ def run_with_recovery(
     checkpoint_root: Path | None = None,
     cancel: threading.Event | None = None,
     pause: threading.Event | None = None,
+    on_outputs: Callable[[dict[str, str]], None] | None = None,
 ) -> tuple[JobResult, list[Attempt]]:
     """Processa com supervisão. Devolve o resultado e o histórico de tentativas."""
     report = progress or (lambda stage, fraction, message: None)
@@ -149,17 +152,39 @@ def run_with_recovery(
 
     # Calculado UMA vez e repassado ao filho: reler um arquivo de 4 GB duas
     # vezes por execucao era desperdicio puro.
-    digest = sha256_file(options.input_path)
+    digest = sha256_file(Path(options.postprocess_from) if options.postprocess_from else options.input_path)
     store = CheckpointStore(job_key(digest, options), root=checkpoint_root)
     attempts: list[Attempt] = []
     current = options
     last_error = "sem detalhes"
     etapa_ruim = ""
+    latest_outputs: dict[str, str] = {}
+
+    def remember_outputs(outputs: dict[str, str]) -> None:
+        latest_outputs.update(outputs)
+        if on_outputs:
+            on_outputs(outputs)
 
     with tempfile.TemporaryDirectory(prefix="lauda_run_") as workdir:
         work = Path(workdir)
         for number in range(1, max_attempts + 1):
+            if cancel is not None and cancel.is_set():
+                raise RecoveryFailed("Processamento cancelado.")
             if number > 1:
+                # A title crash must not rebuild from an older ASR checkpoint and
+                # overwrite the summary already committed to the exported JSON.
+                exported = latest_outputs.get("data.json")
+                if etapa_ruim in ("summarize", "title") and exported:
+                    saved_result = read_json(Path(exported))
+                    if options.postprocess_from or saved_result.source.sha256 == digest:
+                        label = "Resumo" if etapa_ruim == "summarize" else "Nome da pasta"
+                        saved_result.partial_failures.append(
+                            f"{label}: worker interrompido ({last_error}); parada da inferência "
+                            "no servidor não confirmada. Resultado anterior preservado; "
+                            "use Repetir resumo/título para tentar novamente."
+                        )
+                        write_json(Path(exported), saved_result)
+                        current = replace(current, postprocess_from=exported)
                 current, how = _degrade(current, number, etapa_ruim)
                 notify(
                     "reiniciando",
@@ -187,6 +212,7 @@ def run_with_recovery(
             outcome = _run_once(
                 job_path, report, attempt, stall_timeout=stall_timeout,
                 cancel=cancel, pause=pause, notify=notify,
+                on_outputs=remember_outputs,
             )
             if outcome == "cancelado":
                 raise RecoveryFailed("Processamento cancelado.")
@@ -224,6 +250,7 @@ def _run_once(
     cancel: threading.Event | None,
     pause: threading.Event | None = None,
     notify: EventFn | None = None,
+    on_outputs: Callable[[dict[str, str]], None] | None = None,
 ) -> str:
     """Uma tentativa. Devolve "ok", "travou", "falhou" ou "cancelado"."""
     command = _worker_command(job_path)
@@ -234,6 +261,8 @@ def _run_once(
     environment.setdefault("PYTHONUNBUFFERED", "1")
 
     startupinfo, creationflags = hidden_console()
+    job_handle: int | None = create_kill_on_close_job() if sys.platform == "win32" else None
+
     process = subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -250,6 +279,38 @@ def _run_once(
         # matar ele e os netos (ffmpeg) de uma vez so.
         start_new_session=sys.platform != "win32",
     )
+    if job_handle is not None:
+        assign_process_to_job(job_handle, process)
+
+    stderr_tail: deque[str] = deque()
+    stderr_chars = 0
+    stderr_lock = threading.Lock()
+
+    def drain_stderr() -> None:
+        nonlocal stderr_chars
+        if process.stderr is None:
+            return
+        while True:
+            chunk = process.stderr.readline(4096)
+            if not chunk:
+                break
+            with stderr_lock:
+                if len(chunk) >= STDERR_TAIL_MAX_CHARS:
+                    stderr_tail.clear()
+                    tail = chunk[-STDERR_TAIL_MAX_CHARS:]
+                    stderr_tail.append(tail)
+                    stderr_chars = len(tail)
+                else:
+                    stderr_tail.append(chunk)
+                    stderr_chars += len(chunk)
+                    while stderr_chars > STDERR_TAIL_MAX_CHARS and stderr_tail:
+                        stderr_chars -= len(stderr_tail.popleft())
+            stripped = chunk.rstrip()
+            if stripped:
+                log.debug("worker stderr: %s", stripped)
+
+    error_reader = threading.Thread(target=drain_stderr, daemon=True)
+    error_reader.start()
 
     events: list[dict] = []
     last_signal = time.monotonic()
@@ -267,7 +328,8 @@ def _run_once(
             except json.JSONDecodeError:
                 continue
             with lock:
-                events.append(event)
+                if isinstance(event, dict):
+                    events.append(event)
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
@@ -281,115 +343,145 @@ def _run_once(
             "rodando. Para parar de verdade, use o cancelamento.",
         )
 
+    def finish_pipes() -> None:
+        reader.join(timeout=1)
+        error_reader.join(timeout=2)
+        if not reader.is_alive() and process.stdout is not None:
+            try:
+                process.stdout.close()
+            except OSError:
+                pass
+        if not error_reader.is_alive() and process.stderr is not None:
+            try:
+                process.stderr.close()
+            except OSError:
+                pass
+
     outcome = "falhou"
     done = False
     pausado = False
     pediu_pausa = False
-    while True:
-        if cancel is not None and cancel.is_set():
-            # Matar um processo congelado deixa zumbi em alguns sistemas:
-            # descongela primeiro, mata depois. Sem condição: se a tentativa de
-            # congelar falhou pela metade, descongelar de novo não custa nada e
-            # o contrário custa um processo preso.
-            if pediu_pausa:
-                _resume(process)
-            _kill(process)
-            return "cancelado"
+    try:
+        while True:
+            if cancel is not None and cancel.is_set():
+                # Matar um processo congelado deixa zumbi em alguns sistemas:
+                # descongela primeiro, mata depois. Sem condição: se a tentativa de
+                # congelar falhou pela metade, descongelar de novo não custa nada e
+                # o contrário custa um processo preso.
+                if pediu_pausa:
+                    _resume(process)
+                _kill(process)
+                finish_pipes()
+                if attempt.stage in ("summarize", "title"):
+                    aviso("cancelado_local", "Worker cancelado; parada da inferência no servidor Ollama não confirmada. O serviço compartilhado continua ativo.")
+                return "cancelado"
 
-        # Não suspende o lançador do Python durante a criação do interpretador
-        # (Microsoft Store/venv no Windows). O primeiro progresso confirma que
-        # o worker já entrou no pipeline; a pausa pedida antes continua pendente.
-        if pause is not None and pause.is_set() and attempt.stage:
-            if not pediu_pausa:
-                pediu_pausa = True
-                pausado = _suspend(process)
+            # Não suspende o lançador do Python durante a criação do interpretador
+            # (Microsoft Store/venv no Windows). O primeiro progresso confirma que
+            # o worker já entrou no pipeline; a pausa pedida antes continua pendente.
+            if pause is not None and pause.is_set() and attempt.stage in ("summarize", "title"):
+                if not pediu_pausa:
+                    pediu_pausa = True
+                    aviso("pausa_falhou", "Ollama executa no servidor: esta inferência continua até o prazo; os próximos arquivos ficam pausados. Use cancelar para parar o worker local.")
+            elif pause is not None and pause.is_set() and attempt.stage:
+                if not pediu_pausa:
+                    pediu_pausa = True
+                    pausado = _suspend(process)
+                    if pausado:
+                        log.info("Processamento pausado (processo %s congelado).", process.pid)
+                        aviso("pausado", "Processamento pausado. O processo foi congelado.")
+                    else:
+                        # Sem poder congelar, o trabalho CONTINUA. Dizer "pausado"
+                        # numa tela enquanto a máquina segue a todo vapor seria
+                        # mentira — então quem chamou fica sabendo.
+                        log.warning(
+                            "Não consegui congelar o processo %s; o trabalho continua.",
+                            process.pid,
+                        )
+                        notify_pause_failed()
                 if pausado:
-                    log.info("Processamento pausado (processo %s congelado).", process.pid)
-                    aviso("pausado", "Processamento pausado. O processo foi congelado.")
-                else:
-                    # Sem poder congelar, o trabalho CONTINUA. Dizer "pausado"
-                    # numa tela enquanto a máquina segue a todo vapor seria
-                    # mentira — então quem chamou fica sabendo.
-                    log.warning(
-                        "Não consegui congelar o processo %s; o trabalho continua.",
-                        process.pid,
-                    )
-                    notify_pause_failed()
-            if pausado:
-                # Só uma suspensão confirmada interrompe a leitura dos eventos.
-                # Se a pausa falhar (por exemplo, o worker já terminou), ainda
-                # precisamos recolher seu resultado e permitir o encerramento.
-                last_signal = time.monotonic()
-                time.sleep(0.1)
-                continue
-
-        if pediu_pausa and (pause is None or not pause.is_set()):
-            if pausado:
-                pausado = not _resume(process)
-                if pausado:
-                    aviso("retoma_falhou", "Não consegui retomar o processo; tentando novamente.")
+                    # Só uma suspensão confirmada interrompe a leitura dos eventos.
+                    # Se a pausa falhar (por exemplo, o worker já terminou), ainda
+                    # precisamos recolher seu resultado e permitir o encerramento.
                     last_signal = time.monotonic()
                     time.sleep(0.1)
                     continue
-            else:
-                _resume(process)          # inofensivo se nunca congelou
-            pediu_pausa = False
-            last_signal = time.monotonic()
-            log.info("Processamento retomado.")
-            aviso("retomado", "Processamento retomado do mesmo ponto.")
 
-        with lock:
-            pending, events[:] = list(events), []
-
-        for event in pending:
-            kind = event.get("t")
-            if kind == "progress":
+            if pediu_pausa and (pause is None or not pause.is_set()):
+                if pausado:
+                    pausado = not _resume(process)
+                    if pausado:
+                        aviso("retoma_falhou", "Não consegui retomar o processo; tentando novamente.")
+                        last_signal = time.monotonic()
+                        time.sleep(0.1)
+                        continue
+                else:
+                    _resume(process)          # inofensivo se nunca congelou
+                pediu_pausa = False
                 last_signal = time.monotonic()
-                attempt.stage = str(event.get("stage", attempt.stage))
-                report(
-                    attempt.stage,
-                    float(event.get("fraction", 0.0)),
-                    str(event.get("message", "")),
+                log.info("Processamento retomado.")
+                aviso("retomado", "Processamento retomado do mesmo ponto.")
+
+            with lock:
+                pending, events[:] = list(events), []
+
+            for event in pending:
+                kind = event.get("t")
+                if kind == "progress":
+                    last_signal = time.monotonic()
+                    attempt.stage = str(event.get("stage", attempt.stage))
+                    report(
+                        attempt.stage,
+                        float(event.get("fraction", 0.0)),
+                        str(event.get("message", "")),
+                    )
+                elif kind == "done":
+                    outcome, done = "ok", True
+                elif kind == "outputs" and on_outputs:
+                    on_outputs(event["result"])
+                elif kind == "error":
+                    attempt.reason = str(event.get("message", ""))[:500]
+                    outcome, done = "falhou", True
+
+            if done:
+                break
+
+            if process.poll() is not None:
+                break
+
+            # A transcrição pode ficar muda por muito tempo na primeira execução
+            # (download do modelo); por isso a etapa `asr` ganha um teto maior.
+            limit = stall_timeout * (ASR_STALL_FACTOR if attempt.stage == "asr" else 1.0)
+            if time.monotonic() - last_signal > limit:
+                attempt.stalled = True
+                attempt.reason = (
+                    f"nenhum sinal por {limit:.0f}s na etapa '{attempt.stage or '?'}'"
                 )
-            elif kind == "done":
-                outcome, done = "ok", True
-            elif kind == "error":
-                attempt.reason = str(event.get("message", ""))[:500]
-                outcome, done = "falhou", True
+                _kill(process)
+                finish_pipes()
+                return "travou"
 
-        if done:
-            break
+            time.sleep(0.1)
 
-        if process.poll() is not None:
-            break
-
-        # A transcrição pode ficar muda por muito tempo na primeira execução
-        # (download do modelo); por isso a etapa `asr` ganha um teto maior.
-        limit = stall_timeout * (ASR_STALL_FACTOR if attempt.stage == "asr" else 1.0)
-        if time.monotonic() - last_signal > limit:
-            attempt.stalled = True
-            attempt.reason = (
-                f"nenhum sinal por {limit:.0f}s na etapa '{attempt.stage or '?'}'"
-            )
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:  # pragma: no cover - filho preso no fim
             _kill(process)
-            return "travou"
 
-        time.sleep(0.1)
-
-    try:
-        process.wait(timeout=20)
-    except subprocess.TimeoutExpired:  # pragma: no cover - filho preso no fim
-        _kill(process)
-
-    attempt.exit_code = process.returncode
-    if outcome != "ok" and not attempt.reason:
-        stderr = (process.stderr.read() if process.stderr else "") or ""
-        attempt.reason = (
-            stderr.strip().splitlines()[-1][:500]
-            if stderr.strip()
-            else f"o processo terminou com código {process.returncode}"
-        )
-    return outcome
+        finish_pipes()
+        attempt.exit_code = process.returncode
+        if outcome != "ok" and not attempt.reason:
+            with stderr_lock:
+                stderr = "".join(stderr_tail)
+            attempt.reason = (
+                stderr.strip().splitlines()[-1][:500]
+                if stderr.strip()
+                else f"o processo terminou com código {process.returncode}"
+            )
+        return outcome
+    finally:
+        if job_handle is not None:
+            close_job(job_handle)
 
 
 def _suspend(process: subprocess.Popen) -> bool:

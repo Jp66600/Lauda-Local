@@ -73,6 +73,28 @@ test('falha ao congelar é honesta e a pausa ainda bloqueia os próximos arquivo
   workers[0].event({ t: 'done' }); workers[0].finish(); await settle();
   assert.equal(workers.length, 1); assert.equal(queue.snapshot().items[1].status, 'pending');
 });
+
+test('cancelar Ollama preserva saídas e aviso de parada remota e inicia o próximo uma vez', async () => {
+  const { queue, workers } = harness(); queue.enqueue(['a.wav','b.wav'].map(opts)); queue.start();
+  const outputs = { 'data.json': path.resolve('a.data.json') };
+  workers[0].event({ t: 'outputs', result: outputs });
+  workers[0].event({ t: 'progress', stage: 'summarize', fraction: .9 });
+  queue.cancel();
+  workers[0].event({ t: 'state', kind: 'cancelado_local', message: 'Parada no servidor não confirmada.' });
+  workers[0].event({ t: 'cancelled' }); workers[0].finish(); await settle();
+  const item = queue.snapshot().items[0];
+  assert.equal(item.status, 'cancelled'); assert.deepEqual(item.outputs, outputs);
+  assert.match(item.message, /não confirmada/); assert.equal(workers.length, 2);
+  assert.deepEqual(workers[0].controls, ['cancel']);
+});
+
+test('falha parcial do Ollama fica visível com transcrição concluída e fila avança', async () => {
+  const { queue, workers } = harness(); queue.enqueue(['a.wav','b.wav'].map(opts)); queue.start();
+  workers[0].event({ t: 'done', result: { 'data.json': path.resolve('a.data.json') }, message: 'Concluído com avisos: Resumo: prazo esgotado' });
+  workers[0].finish(); await settle();
+  assert.equal(queue.snapshot().items[0].status, 'done');
+  assert.match(queue.snapshot().items[0].message, /Resumo: prazo/); assert.equal(workers.length, 2);
+});
 test('reordenações inválidas ou desatualizadas são atômicas', () => {
   const { queue } = harness(); queue.enqueue(['a.wav','b.wav'].map(opts)); const ids = pending(queue), before = queue.snapshot();
   for (const invalid of [[ids[0],ids[0]], ['inexistente',ids[1]], [ids[0]], null]) assert.throws(() => queue.reorderPending(invalid));

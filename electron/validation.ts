@@ -1,0 +1,434 @@
+import path from 'node:path';
+import type { JobOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+
+const MAX_OPTIONS_BYTES = 500_000;
+const MAX_STORE_BYTES = 10_000_000;
+const MAX_EVENT_BYTES = 500_000;
+const MAX_TASK_EVENT_BYTES = 2_000_000;
+const MAX_COPY_TEXT_CHARS = 10_000_000;
+
+const MODEL_CHOICES = new Set(['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo', 'distil-large-v3']);
+const OPTION_STRINGS = new Set(['input_path', 'output_dir', 'model', 'language', 'device', 'compute_type', 'initial_prompt', 'diarize_backend', 'models_dir', 'ollama_host', 'ollama_model', 'ollama_fallback_model', 'ollama_think', 'subtitle_density', 'ollama_device', 'processing_profile', 'postprocess_from']);
+const OPTION_BOOLEANS = new Set(['diarize', 'visual', 'summarize', 'auto_title', 'move_original', 'vad', 'word_timestamps', 'write_txt', 'write_transcript', 'write_json', 'write_srt', 'write_vtt', 'condition_on_previous_text', 'ollama_allow_fallback', 'ollama_unload']);
+const OPTION_RANGES: Record<string, [number, number]> = {
+  beam_size: [1, 20],
+  temperature: [0, 2],
+  batch_size: [0, 32],
+  cpu_threads: [0, 1024],
+  num_speakers: [1, 128],
+  min_speakers: [1, 128],
+  max_speakers: [1, 128],
+  speaker_threshold: [0, 1],
+  asr_chunk_seconds: [0, 300],
+  ollama_num_ctx: [0, 131_072],
+  ollama_timeout: [0, 14_400],
+  ollama_title_timeout: [1, 1800],
+  ollama_retries: [0, 2],
+};
+const OPTION_ENUMS: Record<string, string[]> = {
+  device: ['auto', 'cpu', 'cuda'],
+  compute_type: ['auto', 'int8', 'int8_float16', 'int8_float32', 'float16', 'float32'],
+  diarize_backend: ['auto', 'pyannote', 'ecapa'],
+  subtitle_density: ['curta', 'equilibrada', 'longa'],
+  ollama_think: ['off', 'low', 'medium', 'high', 'max'],
+  ollama_device: ['auto', 'cpu'],
+  processing_profile: ['auto', 'cpu_only'],
+};
+const ALLOWED_OPTION_KEYS = new Set<string>([...OPTION_STRINGS, ...OPTION_BOOLEANS, ...Object.keys(OPTION_RANGES), 'limits', 'hf_token']);
+const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
+const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder']);
+const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
+const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule']);
+const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs']);
+const ALLOWED_SCHEDULE_KEYS = new Set(['id', 'startsAt', 'launchWhenClosed', 'wakeComputer', 'taskName']);
+const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set(['startsAt', 'launchWhenClosed', 'wakeComputer']);
+const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration']);
+const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
+  backfill: new Set(['output_dir', 'formats', 'density']),
+  benchmark: new Set(['options']),
+  'pull-model': new Set(['model', 'options']),
+  'plan-migration': new Set(['old_root', 'new_root', 'media_dirs', 'auto_title', 'move_original', 'options']),
+  'apply-migration': new Set(['planToken']),
+};
+
+function cloneDefined<T extends Record<string, any>>(data: T): T {
+  const out: Record<string, any> = {};
+  for (const [key, val] of Object.entries(data)) {
+    if (val !== undefined) out[key] = structuredClone(val);
+  }
+  return out as T;
+}
+
+function object(value: unknown, label = 'Objeto inválido.'): Record<string, any> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(label);
+  return value as Record<string, any>;
+}
+
+function assertMaxJsonBytes(value: unknown, maxBytes: number, message: string): void {
+  let encoded: string;
+  try { encoded = JSON.stringify(value) ?? ''; }
+  catch { throw new Error(message); }
+  if (encoded.length > maxBytes) throw new Error(message);
+}
+
+function assertKnownKeys(data: Record<string, any>, allowed: Set<string>, label: string): void {
+  for (const key of Object.keys(data)) {
+    if (!allowed.has(key)) throw new Error(`Campo desconhecido em ${label}: ${key}`);
+  }
+}
+
+function string(value: unknown, key: string, max = 8192, { nonEmpty = false, singleLine = false } = {}): string {
+  if (typeof value !== 'string' || value.length > max || value.includes('\0')) throw new Error(`Texto inválido: ${key}`);
+  if (singleLine && /[\r\n]/.test(value)) throw new Error(`Texto inválido: ${key}`);
+  if (nonEmpty && !value.trim()) throw new Error(`Texto obrigatório: ${key}`);
+  return value;
+}
+
+export function parseAbsolutePath(value: unknown, key = 'caminho'): string {
+  const text = string(value, key, 4096, { nonEmpty: true, singleLine: true });
+  if (!path.isAbsolute(text)) throw new Error(`Caminho completo obrigatório: ${key}`);
+  return path.resolve(text);
+}
+
+export function parseBoolean(value: unknown, key: string): boolean {
+  if (typeof value !== 'boolean') throw new Error(`Booleano inválido: ${key}`);
+  return value;
+}
+
+function parseLimits(value: unknown): ResourceLimits {
+  const limits = object(value, 'Limites inválidos.');
+  assertKnownKeys(limits, ALLOWED_LIMIT_KEYS, 'limites');
+  for (const key of ALLOWED_LIMIT_KEYS) {
+    const num = limits[key];
+    const min = key === 'gpu_percent' ? 0 : 10;
+    if (typeof num !== 'number' || !Number.isInteger(num) || num < min || num > 100) {
+      throw new Error(`Limite inválido: ${key}`);
+    }
+  }
+  return structuredClone(limits) as ResourceLimits;
+}
+
+function parseOutputsMap(value: unknown, label: string): Record<string, string> {
+  const outputs = object(value, `Mapa inválido: ${label}`);
+  const entries = Object.entries(outputs);
+  if (entries.length > 64) throw new Error(`Mapa excede o limite: ${label}`);
+  for (const [k, v] of entries) {
+    string(k, `${label}.chave`, 128, { nonEmpty: true, singleLine: true });
+    string(v, label, 4096, { singleLine: true });
+  }
+  return structuredClone(outputs) as Record<string, string>;
+}
+
+export function parseOptions(value: unknown, partial = false): JobOptions {
+  const data = object(value, 'Opções inválidas.');
+  assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Opções excedem o tamanho permitido.');
+  assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
+
+  for (const [key, val] of Object.entries(data)) {
+    if (val === undefined) continue;
+    if (key === 'hf_token') throw new Error('HF_TOKEN deve vir do ambiente.');
+    if (OPTION_STRINGS.has(key) && !(val === null && (key === 'language' || key === 'initial_prompt'))) {
+      const max = key === 'initial_prompt' ? 8192 : ['input_path', 'output_dir', 'models_dir', 'postprocess_from', 'model'].includes(key) ? 4096 : key === 'ollama_host' ? 2048 : 256;
+      string(val, key, max, { singleLine: key !== 'initial_prompt' });
+    }
+    if (OPTION_BOOLEANS.has(key)) parseBoolean(val, key);
+    if (key in OPTION_RANGES && !(val === null && (key === 'num_speakers' || key === 'min_speakers' || key === 'max_speakers'))) {
+      const [min, max] = OPTION_RANGES[key];
+      const allowFloat = key === 'temperature' || key === 'speaker_threshold';
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max || (!allowFloat && !Number.isInteger(val))) {
+        throw new Error(`Número inválido: ${key}`);
+      }
+    }
+  }
+
+  for (const key of ['input_path', 'output_dir', 'models_dir', 'postprocess_from']) {
+    if (data[key] !== undefined) parseAbsolutePath(data[key], key);
+  }
+  if (data.model !== undefined) {
+    if (!MODEL_CHOICES.has(data.model) && !path.isAbsolute(data.model)) {
+      throw new Error(`Modelo inválido: ${data.model}`);
+    }
+  }
+  if (data.ollama_model !== undefined) {
+    if (!data.ollama_model || /\s/.test(data.ollama_model)) throw new Error('Modelo Ollama inválido: ollama_model');
+  }
+  if (data.ollama_fallback_model !== undefined) {
+    if (/\s/.test(data.ollama_fallback_model)) throw new Error('Modelo reserva inválido: ollama_fallback_model');
+  }
+  if (typeof data.min_speakers === 'number' && typeof data.max_speakers === 'number' && data.min_speakers > data.max_speakers) {
+    throw new Error('min_speakers não pode ser maior que max_speakers.');
+  }
+  if (data.ollama_num_ctx > 0 && data.ollama_num_ctx < 512) throw new Error('Contexto mínimo: 512 tokens.');
+  if (data.asr_chunk_seconds > 0 && data.asr_chunk_seconds < 30) throw new Error('Janela ASR mínima: 30 segundos.');
+  if (!partial && (!data.input_path || !data.output_dir)) throw new Error('Entrada e saída obrigatórias.');
+
+  for (const [key, choices] of Object.entries(OPTION_ENUMS)) {
+    if (data[key] !== undefined && !choices.includes(data[key])) throw new Error(`Opção inválida: ${key}`);
+  }
+  if (data.ollama_host !== undefined) {
+    let url: URL;
+    try { url = new URL(data.ollama_host); }
+    catch { throw new Error('Endpoint Ollama inválido.'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !url.hostname || url.search || url.hash) {
+      throw new Error('Endpoint Ollama inválido.');
+    }
+  }
+  if (data.limits !== undefined) parseLimits(data.limits);
+  return cloneDefined(data) as JobOptions;
+}
+
+export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false } = {}): Preferences {
+  const data = object(value, 'Preferências inválidas.');
+  assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Preferências excedem o tamanho permitido.');
+  assertKnownKeys(data, allowLegacyDiskKeys ? LEGACY_DISK_PREF_KEYS : ALLOWED_PREF_KEYS, 'preferências');
+  if (data.theme !== undefined && !['auto', 'claro', 'escuro'].includes(data.theme)) throw new Error('Tema inválido.');
+  if (data.open_folder !== undefined) parseBoolean(data.open_folder, 'open_folder');
+  if (data.options !== undefined) parseOptions(data.options, true);
+  if (allowLegacyDiskKeys) {
+    if (data.job !== undefined) object(data.job, 'Preferências legadas (job) inválidas.');
+    if (data.gpu_bench !== undefined) object(data.gpu_bench, 'Medição de GPU (gpu_bench) inválida.');
+  }
+  parseOptions(Object.fromEntries(Object.entries(data).filter(([k]) => ['limits', 'ollama_model', 'ollama_think'].includes(k))), true);
+  const clean = cloneDefined(data);
+  if (clean.options !== undefined) clean.options = parseOptions(clean.options, true);
+  return clean as Preferences;
+}
+
+function parseScheduleObject(value: unknown): QueueSchedule {
+  const schedule = object(value, 'Agendamento inválido.');
+  assertKnownKeys(schedule, ALLOWED_SCHEDULE_KEYS, 'agendamento');
+  string(schedule.id, 'schedule.id', 128, { nonEmpty: true, singleLine: true });
+  string(schedule.startsAt, 'schedule.startsAt', 128, { nonEmpty: true, singleLine: true });
+  if (!Number.isFinite(Date.parse(schedule.startsAt))) throw new Error('Agendamento inválido.');
+  parseBoolean(schedule.launchWhenClosed, 'schedule.launchWhenClosed');
+  parseBoolean(schedule.wakeComputer, 'schedule.wakeComputer');
+  if (schedule.taskName !== undefined) string(schedule.taskName, 'schedule.taskName', 256, { nonEmpty: true, singleLine: true });
+  return structuredClone(schedule) as QueueSchedule;
+}
+
+export function migrateStore(value: unknown): { store: QueueStore; migrated: boolean } {
+  assertMaxJsonBytes(value, MAX_STORE_BYTES, 'Fila excede o tamanho permitido.');
+  const legacy = Array.isArray(value);
+  const data = legacy ? { version: 2, items: value, paused: false, schedule: null } : object(value, 'Formato da fila inválido ou versão desconhecida.');
+  assertKnownKeys(data, ALLOWED_STORE_KEYS, 'fila');
+  if (data.version !== 2 || !Array.isArray(data.items) || data.items.length > 10_000 || typeof data.paused !== 'boolean') {
+    throw new Error('Formato da fila inválido ou versão desconhecida.');
+  }
+  const ids = new Set<string>();
+  const items: QueueItem[] = [];
+  for (const rawItem of data.items) {
+    const item = object(rawItem, 'Item de fila inválido.');
+    assertKnownKeys(item, ALLOWED_ITEM_KEYS, 'item da fila');
+    string(item.id, 'id', 128, { nonEmpty: true, singleLine: true });
+    if (ids.has(item.id)) throw new Error('Identificador de fila ausente ou duplicado.');
+    ids.add(item.id);
+    string(item.name, 'name', 1024, { nonEmpty: true, singleLine: true });
+    string(item.stage, 'stage', 128, { singleLine: true });
+    string(item.message, 'message', 100_000);
+    if (typeof item.fraction !== 'number' || !Number.isFinite(item.fraction) || item.fraction < 0 || item.fraction > 1) {
+      throw new Error('Progresso persistido inválido.');
+    }
+    if (item.outputs !== undefined) parseOutputsMap(item.outputs, 'outputs');
+    parseOptions(item.options);
+    if (!['pending', 'running', 'paused', 'done', 'error', 'cancelled'].includes(item.status)) {
+      throw new Error('Status da fila inválido.');
+    }
+    items.push(structuredClone(item) as QueueItem);
+  }
+  const schedule = data.schedule === null ? null : parseScheduleObject(data.schedule);
+  return { store: { version: 2, items, paused: data.paused, schedule }, migrated: legacy };
+}
+
+export function parseStore(value: unknown): QueueItem[] | QueueStore {
+  const { store, migrated } = migrateStore(value);
+  return migrated ? store.items : store;
+}
+
+export function parseEvent(value: unknown): WorkerEvent {
+  const data = object(value, 'Evento do worker inválido.');
+  assertMaxJsonBytes(data, MAX_EVENT_BYTES, 'Evento do worker excede o tamanho permitido.');
+  assertKnownKeys(data, ALLOWED_EVENT_KEYS, 'evento');
+  if (!['progress', 'state', 'outputs', 'done', 'error', 'cancelled'].includes(data.t)) throw new Error('Evento do worker inválido.');
+  if (data.stage !== undefined) string(data.stage, 'stage', 128, { nonEmpty: true, singleLine: true });
+  if (data.fraction !== undefined && (typeof data.fraction !== 'number' || !Number.isFinite(data.fraction) || data.fraction < 0 || data.fraction > 1)) {
+    throw new Error('Progresso inválido.');
+  }
+  if (data.message !== undefined) string(data.message, 'message', 100_000);
+  if (data.t === 'state') {
+    if (!['pausado', 'retomado', 'pausa_falhou', 'retoma_falhou', 'cancelado_local', 'travou', 'reiniciando', 'desistiu'].includes(data.kind)) throw new Error('Estado do worker inválido.');
+  } else if (data.kind !== undefined) {
+    string(data.kind, 'kind', 128, { nonEmpty: true, singleLine: true });
+  }
+  if (data.t === 'done' || data.t === 'outputs') parseOutputsMap(data.result, 'result');
+  return structuredClone(data) as WorkerEvent;
+}
+
+export function parseTaskEvent(value: unknown): Record<string, any> {
+  const data = object(value, 'Evento de manutenção inválido.');
+  assertMaxJsonBytes(data, MAX_TASK_EVENT_BYTES, 'Evento de manutenção excede o tamanho permitido.');
+  if (!['task-progress', 'task-done', 'error'].includes(data.t)) throw new Error('Evento de manutenção inválido.');
+  if (data.t === 'task-progress') {
+    assertKnownKeys(data, new Set(['t', 'fraction', 'message']), 'evento de progresso de manutenção');
+    if (data.fraction !== undefined && data.fraction !== null && (typeof data.fraction !== 'number' || !Number.isFinite(data.fraction) || data.fraction < 0 || data.fraction > 1)) {
+      throw new Error('Progresso de manutenção inválido.');
+    }
+    if (data.message !== undefined) string(data.message, 'message', 100_000);
+  } else if (data.t === 'task-done') {
+    assertKnownKeys(data, new Set(['t', 'result']), 'resultado de manutenção');
+    const result = object(data.result, 'Resultado de manutenção inválido.') as TaskResult;
+    parseBoolean(result.ok, 'result.ok');
+  } else {
+    assertKnownKeys(data, new Set(['t', 'message', 'kind']), 'erro de manutenção');
+    if (data.message !== undefined) string(data.message, 'message', 100_000);
+    if (data.kind !== undefined) string(data.kind, 'kind', 128, { nonEmpty: true, singleLine: true });
+  }
+  return structuredClone(data);
+}
+
+export function parseInfoResult(action: string, value: unknown): Record<string, any> {
+  const data = object(value, `Resposta inválida de ${action}.`);
+  assertMaxJsonBytes(data, MAX_TASK_EVENT_BYTES, `Resposta de ${action} excede o tamanho permitido.`);
+  if (data.t === 'error') return data;
+  if (action === 'models') {
+    if (!Array.isArray(data.models) || typeof data.available !== 'boolean') {
+      throw new Error('Resposta inválida da listagem de modelos.');
+    }
+    for (const name of data.models) string(name, 'models[]', 256, { nonEmpty: true, singleLine: true });
+    if (data.diagnosis !== undefined) {
+      const diagnosis = object(data.diagnosis, 'Diagnóstico Ollama inválido.');
+      const endpoint = object(diagnosis.endpoint, 'Destino Ollama inválido.');
+      string(endpoint.host, 'endpoint.host', 2048, { nonEmpty: true, singleLine: true });
+      parseBoolean(endpoint.local, 'endpoint.local');
+      if (!['loopback', 'externo'].includes(endpoint.scope)) throw new Error('Escopo Ollama inválido.');
+      parseBoolean(diagnosis.available, 'diagnosis.available');
+      if (!Array.isArray(diagnosis.loaded) || !Array.isArray(diagnosis.models)) throw new Error('Modelos do diagnóstico inválidos.');
+      for (const item of diagnosis.loaded) object(item, 'Modelo carregado inválido.');
+    }
+  } else if (action === 'hardware') {
+    if (typeof data.cpu_count !== 'number' || !Number.isFinite(data.cpu_count)) {
+      throw new Error('Resposta inválida do diagnóstico de hardware.');
+    }
+    if (data.environment !== undefined) {
+      const environment = object(data.environment, 'Verificação do ambiente inválida.');
+      parseBoolean(environment.ready, 'environment.ready');
+      if (!Array.isArray(environment.checks) || environment.checks.length > 100) throw new Error('Itens do ambiente inválidos.');
+      for (const rawCheck of environment.checks) {
+        const check = object(rawCheck, 'Item do ambiente inválido.');
+        string(check.item, 'check.item', 256, { nonEmpty: true, singleLine: true });
+        parseBoolean(check.required, 'check.required'); parseBoolean(check.ok, 'check.ok');
+        for (const key of ['path', 'version', 'reason', 'fix']) if (check[key] !== undefined && check[key] !== null) string(check[key], `check.${key}`, 100_000);
+        if (check.free_bytes !== undefined && (typeof check.free_bytes !== 'number' || !Number.isFinite(check.free_bytes) || check.free_bytes < 0)) throw new Error('Espaço livre inválido.');
+      }
+    }
+  }
+  return data;
+}
+
+export function parseScheduleRequest(value: unknown): { startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean } {
+  const data = object(value, 'Agendamento inválido.');
+  assertKnownKeys(data, ALLOWED_SCHEDULE_REQUEST_KEYS, 'agendamento');
+  string(data.startsAt, 'startsAt', 128, { nonEmpty: true, singleLine: true });
+  if (!Number.isFinite(Date.parse(data.startsAt))) throw new Error('Horário de agendamento inválido.');
+  parseBoolean(data.launchWhenClosed, 'launchWhenClosed');
+  parseBoolean(data.wakeComputer, 'wakeComputer');
+  return { startsAt: data.startsAt, launchWhenClosed: data.launchWhenClosed, wakeComputer: data.wakeComputer };
+}
+
+export function parseTaskPayload(action: unknown, rawPayload: unknown): { action: TaskAction; payload: Record<string, unknown> } {
+  if (typeof action !== 'string' || !ALLOWED_TASK_ACTIONS.has(action as TaskAction)) {
+    throw new Error('Operação inválida.');
+  }
+  const typedAction = action as TaskAction;
+  const payload = object(rawPayload, 'Payload da operação inválido.');
+  assertMaxJsonBytes(payload, MAX_OPTIONS_BYTES, 'Payload da operação excede o tamanho permitido.');
+  assertKnownKeys(payload, ALLOWED_TASK_PAYLOAD_KEYS[typedAction], `operação ${typedAction}`);
+
+  if (typedAction === 'backfill') {
+    const out: Record<string, unknown> = { output_dir: parseAbsolutePath(payload.output_dir, 'output_dir') };
+    if (payload.formats !== undefined) {
+      if (!Array.isArray(payload.formats) || payload.formats.length === 0 || payload.formats.length > 2) {
+        throw new Error('Escolha SRT, VTT ou os dois formatos.');
+      }
+      const seen = new Set<string>();
+      for (const fmt of payload.formats) {
+        if (fmt !== 'srt' && fmt !== 'vtt') throw new Error('Formato de legenda inválido.');
+        seen.add(fmt);
+      }
+      out.formats = [...seen];
+    }
+    if (payload.density !== undefined) {
+      if (!OPTION_ENUMS.subtitle_density.includes(payload.density)) throw new Error('Densidade de legenda inválida.');
+      out.density = payload.density;
+    }
+    return { action: typedAction, payload: out };
+  }
+
+  if (typedAction === 'benchmark') {
+    return { action: typedAction, payload: { options: parseOptions(payload.options, false) } };
+  }
+
+  if (typedAction === 'pull-model') {
+    const model = string(payload.model, 'model', 256, { nonEmpty: true, singleLine: true }).trim();
+    if (/\s/.test(model)) throw new Error('Nome de modelo Ollama inválido.');
+    const out: Record<string, unknown> = { model };
+    if (payload.options !== undefined) out.options = parseOptions(payload.options, true);
+    return { action: typedAction, payload: out };
+  }
+
+  if (typedAction === 'plan-migration') {
+    const oldRoot = parseAbsolutePath(payload.old_root, 'old_root');
+    const newRoot = parseAbsolutePath(payload.new_root, 'new_root');
+    if (oldRoot === newRoot) throw new Error('Escolha uma pasta antiga e um destino diferente.');
+    const out: Record<string, unknown> = { old_root: oldRoot, new_root: newRoot };
+    if (payload.media_dirs !== undefined) {
+      if (!Array.isArray(payload.media_dirs) || payload.media_dirs.length > 256) throw new Error('Lista de pastas de mídia inválida.');
+      out.media_dirs = payload.media_dirs.map(entry => parseAbsolutePath(entry, 'media_dirs[]'));
+    }
+    if (payload.auto_title !== undefined) out.auto_title = parseBoolean(payload.auto_title, 'auto_title');
+    if (payload.move_original !== undefined) out.move_original = parseBoolean(payload.move_original, 'move_original');
+    if (payload.options !== undefined) out.options = parseOptions(payload.options, true);
+    return { action: typedAction, payload: out };
+  }
+
+  const planToken = string(payload.planToken, 'planToken', 128, { nonEmpty: true, singleLine: true });
+  return { action: typedAction, payload: { planToken } };
+}
+
+export function parseMediaPaths(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 10_000) throw new Error('Lista de caminhos inválida.');
+  return value.map(entry => parseAbsolutePath(entry, 'paths[]'));
+}
+
+export function parseDialogFilters(value: unknown): { name: string; extensions: string[] }[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 32) throw new Error('Filtros de arquivo inválidos.');
+  return value.map(entry => {
+    const item = object(entry, 'Filtro de arquivo inválido.');
+    assertKnownKeys(item, new Set(['name', 'extensions']), 'filtro de arquivo');
+    const name = string(item.name, 'filters[].name', 128, { nonEmpty: true, singleLine: true });
+    if (!Array.isArray(item.extensions) || item.extensions.length === 0 || item.extensions.length > 128) {
+      throw new Error('Extensões de filtro inválidas.');
+    }
+    const extensions = item.extensions.map((ext: unknown) => {
+      const clean = string(ext, 'filters[].extensions[]', 32, { nonEmpty: true, singleLine: true });
+      if (clean !== '*' && !/^[a-zA-Z0-9_-]+$/.test(clean)) throw new Error(`Extensão inválida: ${clean}`);
+      return clean;
+    });
+    return { name, extensions };
+  });
+}
+
+export function parseJobId(value: unknown): string {
+  return string(value, 'id', 128, { nonEmpty: true, singleLine: true });
+}
+
+export function parseReorderIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 10_000) throw new Error('Lista de reordenação inválida.');
+  return value.map(id => parseJobId(id));
+}
+
+export function parseCopyText(value: unknown): string {
+  if (typeof value !== 'string' || value.length > MAX_COPY_TEXT_CHARS) throw new Error('Texto inválido.');
+  return value;
+}

@@ -74,6 +74,7 @@ def options_fingerprint(options: JobOptions) -> str:
         "compute_type": options.compute_type,
         "beam_size": options.beam_size,
         "batch_size": options.batch_size,
+        "asr_chunk_seconds": options.asr_chunk_seconds,
         "temperature": options.temperature,
         "initial_prompt": options.initial_prompt,
         "vad": options.vad,

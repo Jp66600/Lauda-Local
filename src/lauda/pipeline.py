@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from . import APP_NAME, APP_VERSION
+from . import APP_NAME, APP_VERSION, inference
 from .align import refine_segment_boundaries
 from .archive import write_archive
 from .audio_stats import analyze_audio, apply_speech_stats, build_warnings
@@ -42,7 +42,7 @@ from .probe import probe_media
 from .report import write_plain_transcript, write_report
 from .serialize import write_json
 from .subtitles import write_srt, write_vtt
-from .summarize import suggest_title, summarize_transcript
+from .summarize import suggest_title, summarize_transcript, title_source
 from .textstats import compute_stats
 from .transcribe import transcribe_audio
 from .types import (
@@ -67,16 +67,16 @@ _SUMMARY_HEARTBEAT = 15.0
 
 
 @contextmanager
-def _summary_progress(report: ProgressFn) -> Iterator[None]:
+def _summary_progress(report: ProgressFn, stage: str = "summarize", label: str = "resumo") -> Iterator[None]:
     """Ollama pode pensar por minutos; o supervisor precisa distinguir isso de travar."""
     stop = threading.Event()
     started = time.monotonic()
-    report("summarize", 0.9, "Gerando resumo com o Ollama local...")
+    report(stage, 0.9, f"Gerando {label} com o Ollama configurado...")
 
     def heartbeat() -> None:
         while not stop.wait(_SUMMARY_HEARTBEAT):
             elapsed = round(time.monotonic() - started)
-            report("summarize", 0.9, f"Aguardando o resumo do Ollama ({elapsed}s)...")
+            report(stage, 0.9, f"Aguardando {label} do Ollama ({elapsed}s)...")
 
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
@@ -150,6 +150,7 @@ def process_media(
     resume: bool = True,
     checkpoint_root: Path | None = None,
     known_sha256: str | None = None,
+    on_outputs: Callable[[dict[str, str]], None] | None = None,
 ) -> JobResult:
     """Executa o pipeline completo e escreve os arquivos de saída.
 
@@ -157,6 +158,8 @@ def process_media(
     Se uma execução anterior do MESMO arquivo com as MESMAS opções morreu no
     meio, esta continua de onde parou em vez de transcrever tudo de novo.
     """
+    if options.postprocess_from:
+        return retry_postprocess(options, progress, on_outputs)
     report_progress = progress or _noop_progress
     started_at = iso_now_local()
     started_perf = time.perf_counter()
@@ -184,11 +187,13 @@ def process_media(
         word_timestamps=options.word_timestamps,
         subtitle_density=options.subtitle_density,
         batch_size=options.batch_size,
+        cpu_threads=options.effective_cpu_threads,
         started_at=started_at,
         ffmpeg_version=tools.version,
         python_version=sys.version.split()[0],
         platform=f"{platform.system()} {platform.release()} ({platform.machine()})",
         model_path=str(options.models_dir),
+        effective_options=options.to_dict(),
     )
 
     result = JobResult(
@@ -233,9 +238,11 @@ def process_media(
             )
             log.info("Retomando o trabalho: %s", saved.describe())
             if saved.result.processing.model:
+                processing.engine = saved.result.processing.engine
                 processing.model = saved.result.processing.model
                 processing.device = saved.result.processing.device
                 processing.device_name = saved.result.processing.device_name
+                processing.cpu_threads = saved.result.processing.cpu_threads
                 processing.compute_type = saved.result.processing.compute_type
                 processing.engine_version = saved.result.processing.engine_version
 
@@ -300,22 +307,36 @@ def process_media(
             clock.skip("vad")
 
         # ---------------------------------------------------------------- asr --
+        asr_complete = True
         if audio_ready and not already_done("asr"):
+            asr_complete = False
             report_progress("asr", 0.20, "carregando modelo de transcrição")
             try:
                 with clock.measure("asr"):
-                    output = transcribe_audio(
-                        wav_path,
-                        options,
-                        media_duration=probe.duration,
-                        progress=lambda fraction, message: report_progress(
-                            "asr", 0.20 + fraction * 0.6, message
-                        ),
-                    )
+                    if options.asr_chunk_seconds:
+                        from .incremental_asr import transcribe_windows
+
+                        output = transcribe_windows(
+                            wav_path, options,
+                            store.directory / "asr-windows.json" if store else None,
+                            progress=lambda fraction, message: report_progress(
+                                "asr", 0.20 + fraction * 0.6, message
+                            ),
+                        )
+                    else:
+                        output = transcribe_audio(
+                            wav_path,
+                            options,
+                            media_duration=probe.duration,
+                            progress=lambda fraction, message: report_progress(
+                                "asr", 0.20 + fraction * 0.6, message
+                            ),
+                        )
                 result.segments = output.segments
                 result.text = output.text
                 result.language = output.language
                 if output.runtime:
+                    processing.engine = output.runtime.engine
                     processing.model = output.runtime.model
                     processing.device = output.runtime.device
                     processing.device_name = output.runtime.device_name
@@ -329,10 +350,12 @@ def process_media(
                         partial_failures.append(
                             "Tempo das palavras: o motor da placa de vídeo "
                             "(DirectML) não o calcula. Para ter o BLOCO C, "
-                            "processe no processador."
+                            "processe no processador. As legendas usam tempos dos "
+                            "segmentos; a divisão do texto não tem precisão por palavra."
                         )
                 processing.engine_version = output.engine_version
                 processing.model_path = output.model_path
+                asr_complete = True
                 # O ponto mais importante de todos: daqui em diante, uma queda
                 # não custa mais a transcrição inteira.
                 if store is not None:
@@ -391,6 +414,13 @@ def process_media(
                 ),
             )
 
+    # Models are scoped to ASR/diarization calls. Collect cycles before loading Ollama.
+    import gc
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     # A partir daqui o WAV temporário já foi removido.
 
     # ------------------------------------------------------------- diagnósticos --
@@ -420,23 +450,35 @@ def process_media(
     else:
         result.visual = VisualInfo(enabled=False, reason="desligada (use --visual).")
 
+    # Persist ASR formats before any HTTP request: cancellation/OOM cannot hide them.
+    paths.base_dir.mkdir(parents=True, exist_ok=True)
+    result.partial_failures = partial_failures
+    result.outputs = _write_outputs(paths, result, options)
+    if on_outputs:
+        on_outputs(result.outputs)
+
     # --------------------------------------------------------------- resumo --
     if options.summarize:
-        with _summary_progress(report_progress):
+        with clock.measure("summarize"), _summary_progress(report_progress):
             result.summary = summarize_transcript(result.text, options)
         if not result.summary.available and result.summary.reason:
-            partial_failures.append(f"Resumo local: {result.summary.reason}")
+            partial_failures.append(f"Resumo: {result.summary.reason}")
     else:
         result.summary = SummaryInfo(available=False, reason="desligado (use --summarize).")
+
+    # A later title cancellation must not discard a completed summary.
+    result.outputs = _write_outputs(paths, result, options)
 
     # ------------------------------------------------------- pasta do trabalho --
     # Antes de gravar: o zip já nasce em Lauda-Transcrições/<assunto>_<data>/ e
     # o laudo cita o caminho certo. Sem título, vale o nome do arquivo.
     titulo: str | None = None
     if options.auto_title:
-        report_progress("render", 0.9, "descobrindo o assunto para nomear a pasta")
+        report_progress("title", 0.9, "descobrindo o assunto para nomear a pasta")
         base_titulo = result.summary.summary if result.summary.available else ""
-        titulo, motivo = suggest_title(base_titulo or result.text, options)
+        with clock.measure("title"), _summary_progress(report_progress, "title", "título"):
+            titulo, motivo = suggest_title(title_source(result.text, base_titulo), options)
+        result.processing.title_runtime = inference.last.get() or {}
         if titulo is None:
             partial_failures.append(f"Nome da pasta: nome provisório ({motivo})")
     job_dir = resolve_job_dir(
@@ -504,7 +546,7 @@ def process_media(
 
     # O original só sai do lugar com o zip pronto: se algo falhou antes, o
     # arquivo continua onde o usuário o deixou.
-    if options.move_original and "zip" in outputs and paths.job_dir is not None:
+    if options.move_original and asr_complete and "zip" in outputs and paths.job_dir is not None:
         try:
             outputs["original"] = str(move_into(options.input_path, paths.job_dir))
         except OSError as exc:
@@ -512,7 +554,7 @@ def process_media(
             result.partial_failures.append(f"Original: não foi movido ({exc}).")
 
     # Concluiu: o ponto de retomada vira lixo e sai do disco.
-    if store is not None:
+    if store is not None and asr_complete and not ((options.summarize and not result.summary.available) or (options.auto_title and titulo is None)):
         store.clear()
 
     report_progress("render", 1.0, "concluído")
@@ -529,3 +571,64 @@ def ensure_processable(options: JobOptions) -> None:
     if not options.input_path.exists():
         raise UnsupportedMediaError(f"Arquivo não encontrado: {options.input_path}")
     resolve_tools()
+
+
+def _write_outputs(paths: OutputPaths, result: JobResult, options: JobOptions) -> dict[str, str]:
+    outputs: dict[str, str] = {}
+    if options.write_txt:
+        outputs["report.txt"] = str(write_report(paths.report_txt, result))
+    if options.write_transcript:
+        outputs["transcript.txt"] = str(write_plain_transcript(paths.transcript_txt, result))
+    if options.write_srt and result.segments:
+        outputs["srt"] = str(write_srt(paths.srt, result.segments, density=options.subtitle_density))
+    if options.write_vtt and result.segments:
+        outputs["vtt"] = str(write_vtt(paths.vtt, result.segments, density=options.subtitle_density))
+    result.outputs = outputs
+    if options.write_json:
+        outputs["data.json"] = str(paths.data_json)
+        write_json(paths.data_json, result)
+    return outputs
+
+
+def retry_postprocess(
+    options: JobOptions, progress: ProgressFn | None = None,
+    on_outputs: Callable[[dict[str, str]], None] | None = None,
+) -> JobResult:
+    """Reuse exported ASR even if its original was moved. No media/ASR operation."""
+    from .serialize import read_json
+    saved = Path(options.postprocess_from)
+    result = read_json(saved)
+    report = progress or _noop_progress
+    if not result.text.strip():
+        raise ValueError("O resultado salvo não contém transcrição")
+    if on_outputs:
+        on_outputs(result.outputs)
+    result.processing.effective_options = options.to_dict()
+    if options.summarize:
+        result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Resumo:", "Resumo local:", "Repetição do resumo:"))]
+        with _summary_progress(report):
+            summary = summarize_transcript(result.text, options)
+        if summary.available or not result.summary.available:
+            result.summary = summary
+        if not summary.available:
+            result.partial_failures.append(f"Repetição do resumo: {summary.reason}")
+        # Commit this completed stage before another optional HTTP request.
+        write_json(saved, result)
+    if options.auto_title:
+        result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith("Nome da pasta:")]
+        report("title", 0.9, "repetindo somente o título")
+        with _summary_progress(report, "title", "título"):
+            title, reason = suggest_title(title_source(result.text, result.summary.summary if result.summary.available else ""), options)
+        result.processing.title_runtime = {**(inference.last.get() or {}), "suggested_title": title, "reason": reason}
+        if title is None:
+            result.partial_failures.append(f"Nome da pasta: repetição falhou ({reason})")
+        # Existing folders/archives keep their identity; no second move of the media.
+    for key, file in result.outputs.items():
+        if key == "report.txt":
+            write_report(Path(file), result)
+    write_json(saved, result)
+    if result.outputs.get("zip"):
+        archive = Path(result.outputs["zip"])
+        stem = saved.name.removesuffix(".data.json")
+        write_archive(OutputPaths(base_dir=saved.parent, stem=stem, job_dir=archive.parent, job_name=archive.stem))
+    return result

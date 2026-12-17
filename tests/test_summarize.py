@@ -162,7 +162,7 @@ def test_modelo_ausente_diz_qual_baixar(tmp_path: Path, monkeypatch):
         def __exit__(self, *_):
             return False
 
-        def read(self):
+        def read(self, _size=-1):
             return json.dumps({"models": [{"name": "llama3.1:8b"}]}).encode()
 
     monkeypatch.setattr("lauda.summarize.urllib.request.urlopen",

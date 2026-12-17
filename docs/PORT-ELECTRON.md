@@ -62,9 +62,54 @@ como um identificador. O backend confere tamanho e data de cada origem/destino
 antes de aplicar. Datas em nanosegundos são strings para manter a precisão ao
 atravessar JavaScript. Nenhuma cópia é apagada por esse fluxo.
 
-Preferências e histórico continuam em `~/.lauda`. `LAUDA_PROFILE_DIR` isola o
-perfil da ponte para testes. Tokens HF são herdados pelo ambiente; não entram
-nos arquivos temporários de opções nem na fila persistida.
+Preferências e histórico continuam em `~/.lauda`. `--lauda-profile-dir=<caminho>`
+e `LAUDA_PROFILE_DIR` isolam o perfil ativo; o Electron deriva `userData` e o
+lock de instância única por perfil (`uma instância por perfil`), sem bloquear
+outros perfis nem iniciar workers duplicados no mesmo perfil (detalhes em
+[fila e agendamento](FILA-AGENDAMENTO.md)). Tokens HF são herdados pelo
+ambiente; não entram nos arquivos temporários de opções nem na fila persistida.
+
+## Diagnóstico inicial
+
+Novo trabalho consulta o ambiente ao abrir e após alterar as opções da seleção.
+O botão **Verificar ambiente** refaz a consulta. A fila existente mantém suas
+opções capturadas; o diagnóstico da seleção não homologa os jobs já enfileirados.
+Desempenho também oferece o relatório das opções e limites salvos.
+
+O relatório mostra o Python efetivamente usado (caminho/versão), ffmpeg e
+ffprobe, build do renderer/main/preload, pesos do motor/modelo ASR efetivo,
+dependências necessárias e opcionais, GPU/alternativa CPU e espaço livre nos
+volumes de resultados/cache. Usa a revisão atual do cache Hugging Face e os
+aliases do faster-whisper instalado. Arquivos vazios ou ausentes são pendência;
+arquivos presentes não comprovam carga, integridade, memória suficiente ou
+permissão para gravar. Falhas mostram correção antes de iniciar uma fila longa.
+A consulta é orientativa: permite processar mídia sem áudio ou sem resumo,
+sem bloquear a fila por uma etapa que pode não ser necessária naquele arquivo.
+
+O endereço Ollama vem da opção salva, de `OLLAMA_HOST` quando ausente ou de
+`http://127.0.0.1:11434`. O diagnóstico distingue loopback (incluindo IPv6) de
+servidor externo e preserva o destino quando o serviço não responde. Resumo e
+título enviam texto a esse endereço. As consultas GET de versão, modelos
+instalados e carregados não iniciam serviço, inferência nem download. Respostas
+inválidas aparecem como erros por rota, preservando as demais informações.
+
+Em Configurações, **Verificar** e **Baixar modelo** usam o destino salvo: salve
+edições antes de verificar/baixar. Downloads exigem comando explícito e exibem
+progresso enquanto a operação acontece. Espaço do servidor e downloads iniciados
+por outros clientes não são verificáveis por estas consultas. GPU/driver do
+servidor também não são deduzidos do hardware do cliente.
+
+Para repetir as regressões e o fluxo Electron/Python sem modelos:
+
+```powershell
+python -m pytest tests/test_environment_check.py tests/test_amd_workflows.py
+npm run build
+node scripts/desktop-smoke.mjs --run09
+```
+
+O cenário `--run09` usa um servidor HTTP de teste, perfis e pastas temporários;
+confere destino salvo, limites/opções, avisos iniciais, IPC inválido e ausência
+do serviço. Não é homologação de inferência Ollama, CPU ou AMD.
 
 ## Validação
 
@@ -73,10 +118,55 @@ compatibilidade de histórico, fila serial, erros, confirmação de pausa e
 restauração. A suíte Python verifica serviços de legendas/reorganização,
 supervisor real e seleção do inicializador principal.
 
-O teste de integração no Electron foi executado com perfil e mídia sintéticos:
-pausa e retomada, dois vídeos válidos e um inválido na mesma fila, histórico,
-backfill SRT/VTT, prévia/aplicação de reorganização e navegação das nove páginas.
-Não representa avaliação de qualidade de reconhecimento nem benchmark de GPU.
+Para reproduzir o teste integrado em um clone preparado, rode:
+
+```powershell
+npm ci
+python -m pip install -e .
+npm run test:desktop
+```
+
+Requer Node 22.12+, Python 3.11–3.13 com as dependências do projeto e
+ffmpeg/ffprobe. O comando instala o binário da versão Electron do lockfile
+quando ausente (pode usar rede/cache) e compila renderer, preload e main;
+usa `.venv` por padrão, ou o interpretador indicado em `LAUDA_PYTHON`.
+No Linux, execute `xvfb-run -a npm run test:desktop` em uma sessão sem display.
+
+O harness versionado em `scripts/desktop-smoke*.mjs` usa dois perfis temporários
+e dois vídeos sem áudio gerados pelo ffmpeg. Exercita preload/IPC/supervisor e
+pipeline Python reais, preferências, reordenação por botão e Alt+seta, nove
+páginas, rejeição de payload, instância duplicada, início por horário, erro de
+arquivo ausente seguido de trabalhos válidos e persistência após reabertura.
+Uma fixture em `tests/fixtures/desktop_smoke` retém o início do ffprobe para
+confirmar que o worker vivo é suspenso e retomado sem reinício. O ffprobe e as
+demais etapas executam normalmente após liberar essa espera. Não usa ASR,
+Ollama, pesos ou downloads de modelos nesse cenário padrão; não homologa inferência CPU/AMD.
+
+`node scripts/desktop-smoke.mjs --run11` acrescenta seleção de modelos/limites
+pela tela, contexto inválido recusado, captura das opções e reinício antes do
+worker. Com `LAUDA_OLLAMA_TEST_MODEL`, `LAUDA_CPU_TEST_MODEL` e
+`LAUDA_CPU_TEST_MEDIA` definidos, executa ainda duas entradas distintas de
+áudio/vídeo com ASR/resumo/título reais, reserva autorizada, alocação CPU,
+contexto/raciocínio efetivos e seis formatos. Verifica que cada JSON pertence
+à sua entrada. Exige servidor/pesos já disponíveis e não baixa modelos.
+Veja [o roteiro e as evidências CPU/AMD](CPU-AMD-VALIDATION.md).
+
+`node scripts/desktop-smoke.mjs --run12` valida pausa durante HTTP, cancelamento
+local com aviso de parada remota desconhecida, saídas ASR preservadas, avanço
+único da fila e repetição de título pelo botão da interface. Usa transcrição
+sintética salva e um servidor HTTP de fixture, sem pesos. Trabalhos cancelados
+com JSON salvo também oferecem **Repetir resumo/título**; a ação preserva o ASR
+e o original e registra falhas parciais. Cancelar a inferência local não encerra
+um serviço Ollama compartilhado. Ensaios opt-in com Ollama/ASR reais e seus
+limites estão no guia CPU/AMD acima.
+
+Um processo supervisor limita os cenários a 120 segundos, incluindo chamadas
+síncronas e conexões CDP; a preparação e o build antecedem esse prazo. Só imprime aprovação
+depois de encerrar processos e remover fixtures. Falha, timeout ou interrupção
+tratada também executam a limpeza; falhas de limpeza produzem saída não zero e
+informam a pasta preservada. `npm test` inclui regressões de sucesso, falha,
+bloqueio síncrono e interrupção com processos descendentes reais. O harness
+mantém a janela oculta, usa outro `appData` e não altera o perfil pessoal.
 
 O Tkinter permanece acessível por `Lauda Local Tkinter.bat`,
 `lauda app --tkinter` e `python -m lauda.desktop`; não é chamado pelo desktop

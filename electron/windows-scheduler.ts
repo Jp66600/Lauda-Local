@@ -27,11 +27,11 @@ export function taskXml(schedule: QueueSchedule, executable: string, args: strin
 }
 export class WindowsQueueScheduler {
   private tool = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe');
-  constructor(private profile: string, private executable: string, private args: string[], private workingDirectory: string) {}
+  constructor(private profile: string, private executable: string, private args: string[], private workingDirectory: string, private run = execute) {}
   async register(schedule: QueueSchedule): Promise<QueueSchedule> {
     if (process.platform !== 'win32') throw new Error('A abertura automática com o aplicativo fechado está disponível no Windows.');
     const whoami = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe');
-    const identity = await execute(whoami, ['/user', '/fo', 'csv', '/nh'], { windowsHide: true, timeout: 10000 });
+    const identity = await this.run(whoami, ['/user', '/fo', 'csv', '/nh'], { windowsHide: true, timeout: 10000 });
     const sid = identity.stdout.match(/S-\d-(?:\d+-)+\d+/)?.[0];
     if (!sid) throw new Error('Não consegui identificar a sessão do usuário no Windows.');
     const name = taskName(this.profile, schedule.id);
@@ -40,7 +40,7 @@ export class WindowsQueueScheduler {
     try {
       const content = taskXml(schedule, this.executable, [...this.args, `--run-scheduled-queue=${schedule.id}`], this.workingDirectory, sid);
       fs.writeFileSync(file, '\ufeff' + content, 'utf16le');
-      await execute(this.tool, ['/Create', '/TN', name, '/XML', file, '/F'], { windowsHide: true, timeout: 20000 });
+      await this.run(this.tool, ['/Create', '/TN', name, '/XML', file, '/F'], { windowsHide: true, timeout: 20000 });
       return { ...schedule, taskName: name };
     } catch {
       throw new Error('O Windows não permitiu criar o agendamento. Tente novamente ou desmarque a abertura automática e mantenha o Lauda aberto.');
@@ -49,10 +49,10 @@ export class WindowsQueueScheduler {
   async remove(name: string) {
     const prefix = taskName(this.profile, '');
     if (!name.startsWith(prefix) || !/^LaudaLocal-Queue-[a-f0-9]{12}-[a-f0-9-]{36}$/.test(name)) throw new Error('Agendamento externo ao perfil do Lauda.');
-    try { await execute(this.tool, ['/Delete', '/TN', name, '/F'], { windowsHide: true, timeout: 20000 }); }
+    try { await this.run(this.tool, ['/Delete', '/TN', name, '/F'], { windowsHide: true, timeout: 20000 }); }
     catch {
       // Não depende do idioma da mensagem do schtasks para aceitar uma tarefa já removida.
-      const list = await execute(this.tool, ['/Query', '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 20000 });
+      const list = await this.run(this.tool, ['/Query', '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 20000 });
       if (list.stdout.toLowerCase().includes(name.toLowerCase())) throw new Error(`Não consegui remover a tarefa ${name} do Agendador do Windows.`);
     }
   }

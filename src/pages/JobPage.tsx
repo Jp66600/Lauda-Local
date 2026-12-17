@@ -3,6 +3,7 @@ import { Play, Plus, FolderOpen, FileAudio, X } from 'lucide-react';
 import type { JobOptions } from '../types';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, primaryClass } from '../desktop';
 import { QueuePanel } from '../components/QueuePanel';
+import { EnvironmentPanel } from '../components/EnvironmentPanel';
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
 export const JobPage: React.FC = () => {
   const desktop = useDesktop();
@@ -35,6 +36,8 @@ export const JobPage: React.FC = () => {
   const disabled = Boolean(desktop.task) || adding;
   return <div className="mx-auto max-w-6xl space-y-5">
     <QueuePanel />
+    {form.processing_profile === 'cpu_only' && <p role="status" className="text-xs text-lauda-inkSoft">Perfil Somente CPU: transcrição e diarização usarão o processador. Resumo e título solicitarão CPU ao Ollama; confira o dispositivo observado no laudo e no JSON. As opções serão capturadas ao adicionar os arquivos à fila.</p>}
+    <EnvironmentPanel options={{ ...form, input_path: undefined, output_dir: form.output_dir || desktop.outputDir || undefined, limits: desktop.prefs.limits, ollama_model: desktop.prefs.ollama_model, ollama_think: desktop.prefs.ollama_think }} />
     <div onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={event => { event.preventDefault(); setDrag(false); const paths = [...event.dataTransfer.files].map(file => api().getPathForFile(file)).filter(Boolean); void addPaths(paths); }} className={`rounded-xl border-2 border-dashed p-7 text-center ${drag ? 'border-lauda-accent bg-lauda-accent/10' : 'border-lauda-line bg-lauda-surface'}`}>
       <FileAudio className="mx-auto mb-3 text-lauda-accent" size={30} /><h2 className="font-bold">Arraste arquivos ou uma pasta de áudio e vídeo</h2><p className="mt-1 text-xs text-lauda-inkSoft">Os arquivos entram em uma fila e são processados um por vez, neste computador.</p>
       <div className="mt-4 flex justify-center gap-2"><button className={buttonClass} onClick={() => void selectFiles()}><Plus size={14} />Selecionar arquivos</button><button className={buttonClass} onClick={() => void selectFolder()}><FolderOpen size={14} />Adicionar pasta</button></div>
@@ -49,7 +52,7 @@ export const JobPage: React.FC = () => {
       </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         <Toggle label="Identificar quem fala" checked={form.diarize} onChange={value => update('diarize', value)} hint="Diarização com SpeechBrain ou pyannote." />
-        <Toggle label="Resumo com Ollama" checked={form.summarize} onChange={value => update('summarize', value)} hint="Usa o modelo local das Configurações." />
+        <Toggle label="Resumo com Ollama" checked={form.summarize} onChange={value => update('summarize', value)} hint="Usa o modelo e o endpoint definidos em Configurações." />
         <Toggle label="Cenas e miniaturas" checked={form.visual} onChange={value => update('visual', value)} hint="Análise visual leve para arquivos de vídeo." />
         <Toggle label="Nome da pasta pelo assunto" checked={!!form.auto_title} onChange={value => update('auto_title', value)} hint="Ollama; usa o nome do arquivo se indisponível." />
         <Toggle label="Mover o arquivo original" checked={!!form.move_original} onChange={value => update('move_original', value)} hint="Depois do ZIP pronto, leva a mídia para a pasta do trabalho." />
@@ -58,7 +61,7 @@ export const JobPage: React.FC = () => {
       <Field label="Pasta de saída" hint="Cada trabalho terá sua pasta e seu ZIP. O original só é movido se a opção acima estiver marcada."><div className="flex gap-2"><input required className={fieldClass} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen size={16} />Alterar</button></div></Field>
       <fieldset className="space-y-2"><legend className="mb-2 text-xs font-semibold">Formatos de saída</legend><div className="flex flex-wrap gap-4 text-xs">{([['write_txt','Laudo TXT'],['write_transcript','Texto corrido'],['write_json','JSON'],['write_srt','SRT'],['write_vtt','VTT']] as const).map(([key,label]) => <label key={key} className="flex gap-2"><input type="checkbox" checked={!!form[key]} onChange={event => update(key, event.target.checked)} />{label}</label>)}</div></fieldset>
       <details className="rounded-lg border border-lauda-line p-4"><summary className="cursor-pointer text-xs font-semibold">Opções avançadas e identificação de falantes</summary><div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-3">
-        <Field label="Dispositivo"><select className={fieldClass} value={form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option></select></Field>
+        <Field label="Dispositivo" hint={form.processing_profile === 'cpu_only' ? 'Definido pelo perfil Somente CPU salvo em Configurações.' : undefined}><select aria-label="Dispositivo da transcrição" className={fieldClass} disabled={form.processing_profile === 'cpu_only'} value={form.processing_profile === 'cpu_only' ? 'cpu' : form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option></select></Field>
         <Field label="Precisão numérica"><select className={fieldClass} value={form.compute_type} onChange={event => update('compute_type', event.target.value)}>{['auto','int8','int8_float16','int8_float32','float16','float32'].map(value => <option key={value}>{value}</option>)}</select></Field>
         <Field label="Inferência em lote" hint="0 usa o modo sequencial, com menor uso de memória."><input className={fieldClass} type="number" min={0} max={32} value={form.batch_size || 0} onChange={event => update('batch_size', Number(event.target.value))} /></Field>
         <Field label="Beam size"><input className={fieldClass} type="number" min={1} max={20} value={form.beam_size} onChange={event => update('beam_size', Number(event.target.value))} /></Field>

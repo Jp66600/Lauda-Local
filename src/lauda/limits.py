@@ -67,7 +67,7 @@ class ResourceLimits:
     def __post_init__(self) -> None:
         for field, value in asdict(self).items():
             low = 0 if field == "gpu_percent" else MIN_PERCENT
-            if not isinstance(value, int) or not low <= value <= MAX_PERCENT:
+            if type(value) is not int or not low <= value <= MAX_PERCENT:
                 raise ValueError(
                     f"{field} deve ser um inteiro entre {low} e {MAX_PERCENT} "
                     f"(recebido: {value!r})"
@@ -229,11 +229,21 @@ def save(limits: ResourceLimits) -> None:
 
 def from_dict(data: dict | None) -> ResourceLimits:
     """Constrói a partir de um dicionário (usado pelo processo filho)."""
+    if data is None:
+        return DEFAULT
+    if not isinstance(data, dict):
+        raise ValueError("Limites inválidos: esperado objeto.")
     if not data:
         return DEFAULT
-    return ResourceLimits(
-        cpu_percent=int(data.get("cpu_percent", DEFAULT.cpu_percent)),
-        ram_percent=int(data.get("ram_percent", DEFAULT.ram_percent)),
-        gpu_percent=int(data.get("gpu_percent", DEFAULT.gpu_percent)),
-        vram_percent=int(data.get("vram_percent", DEFAULT.vram_percent)),
-    )
+    values: dict[str, int] = {}
+    for field_name, default_val in (
+        ("cpu_percent", DEFAULT.cpu_percent),
+        ("ram_percent", DEFAULT.ram_percent),
+        ("gpu_percent", DEFAULT.gpu_percent),
+        ("vram_percent", DEFAULT.vram_percent),
+    ):
+        raw = data.get(field_name, default_val)
+        if type(raw) is not int:
+            raise ValueError(f"{field_name} deve ser um inteiro (recebido: {raw!r})")
+        values[field_name] = raw
+    return ResourceLimits(**values)

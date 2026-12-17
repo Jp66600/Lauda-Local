@@ -266,8 +266,10 @@ def build() -> Path:
             ["Extrair miniaturas",
              "quiser uma noção rápida do ritmo de edição do vídeo."],
             ["Integrar com Ollama",
-             "você já tiver o Ollama instalado. Sem ele, essa opção simplesmente não faz "
-             "nada — não quebra nada."],
+             "você já tiver servidor e modelo instalados. No Electron, Configurações "
+             "permite escolher preferido/reserva, contexto, raciocínio e prazos. "
+             "A memória exibida antes da carga é estimativa. Se o Ollama falhar, "
+             "o motivo fica registrado e a transcrição é preservada."],
         ],
         widths=[48 * mm, CONTENT_WIDTH - 48 * mm],
         mono_columns=(),

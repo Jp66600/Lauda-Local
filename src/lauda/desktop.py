@@ -3584,7 +3584,17 @@ def main(theme: str | None = None) -> int:
             log.debug("Sem consciencia de DPI (%s); o texto pode ficar borrado.", exc)
 
     root = Tk()
-    app = LaudaApp(root, theme_choice=theme)
+    try:
+        app = LaudaApp(root, theme_choice=theme)
+    except (OSError, ValueError) as exc:
+        log.exception("Não foi possível carregar o perfil")
+        messagebox.showerror(
+            APP_NAME, f"Não foi possível carregar o perfil.\n\n{exc}\n\n"
+            f"Os arquivos foram preservados. Consulte o registro em {LOG_PATH}.",
+            parent=root,
+        )
+        root.destroy()
+        return 1
     # Depois da janela aparecer: o diagnóstico não pode atrasar a abertura.
     root.after(300, app.check_machine)
     root.after(600, app.check_ollama)

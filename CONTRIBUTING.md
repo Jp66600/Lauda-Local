@@ -1,8 +1,8 @@
 # Como contribuir com o Lauda Local
 
 Obrigado por aparecer. Este é um projeto pequeno e opinativo: um aplicativo que
-transforma áudio e vídeo em laudo de texto **sem que um byte saia da máquina**.
-Quase todas as regras abaixo existem por causa dessa frase.
+transforma áudio e vídeo em laudo de texto com processamento local da mídia.
+Resumo e título opcionais usam o endpoint Ollama configurado, que recebe texto.
 
 Contribuição não precisa ser código. Relatar um arquivo que transcreveu mal,
 mandar o log de um erro ou dizer que uma tela ficou confusa vale tanto quanto um
@@ -56,6 +56,38 @@ python -m pytest tests -q
 
 Todos precisam passar. É o mesmo que a integração contínua roda.
 Para o desktop Electron, rode também `npm run build` e `npm test`.
+Rode `npm run test:desktop` para validar a integração real Electron/Python com
+perfis e mídia temporários, sem baixar modelos. O comando inclui o build;
+preparo, dependências e limites estão em [PORT-ELECTRON.md](docs/PORT-ELECTRON.md#validação).
+
+### Integração contínua
+
+A [CI](.github/workflows/ci.yml) roda em pushes de `main` e `dev_giordano`,
+em pull requests e por execução manual. Build/Node, pytest e o teste integrado
+Electron/Python cobrem Linux e Windows; Ruff e mypy (Linux, Windows e macOS)
+rodam no job de qualidade. O teste integrado tem job independente: uma falha
+em pytest não impede seu diagnóstico. Não há publicação de pacotes ou releases.
+
+O check **CI obrigatória** exige sucesso de todos esses jobs, inclusive das
+duas plataformas. Falha, cancelamento ou job pulado recusam o check. Após a
+primeira execução no GitHub, configure esse nome como check obrigatório nas
+regras de proteção de `main` e `dev_giordano`; mantenha a branch atualizada com
+a base antes de integrar. O arquivo YAML disponibiliza o check, mas não altera
+as regras do repositório. Veja a [documentação de proteção de branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
+
+Novas execuções do mesmo evento e referência cancelam as anteriores por
+`concurrency`, evitando rodadas obsoletas concorrentes. Push e PR são mantidos
+separados: o push testa a ponta da branch e o PR testa o merge com a base,
+inclusive em PR interno e em fork. Pular o PR só pelo nome da branch poderia
+aprovar integração sem testar esse merge. Esse comportamento de checkout está
+descrito nos [eventos do GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+
+Para validar uma alteração da CI no GitHub, faça um push solicitado para
+`dev_giordano`, confira os sete jobs de validação e **CI obrigatória** e seus
+logs. Uma falha proposital em branch temporária com PR deve recusar o check
+final; reverta a falha e confirme sua recuperação. Testes locais e lint do YAML
+não substituem essa execução remota. O fluxo usa permissões `contents: read`
+e não precisa de secrets para validar PRs.
 
 **Por que o mypy roda três vezes.** Ele analisa um sistema operacional de cada
 vez: o que está dentro de `if sys.platform == "win32"` ele simplesmente não lê
@@ -96,8 +128,9 @@ Vieram do pedido original ou de defeitos já pagos. Quebrar qualquer uma é
 regressão, não escolha de estilo. A versão longa está em
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
-1. **Nada sai da máquina.** Sem API paga, sem upload, sem telemetria. O Ollama
-   é opcional, escuta em `127.0.0.1` e o esquema da URL é validado.
+1. **Mídia processada na máquina.** Sem API paga, upload de mídia ou telemetria.
+   O Ollama é opcional e usa loopback por padrão. Um endpoint externo recebe
+   texto para resumo/título; seu destino efetivo deve ficar explícito na interface.
 2. **O arquivo de mídia nunca é executado** — só lido pelo ffmpeg, sempre por
    lista de argumentos, nunca por shell.
 3. **Bloco que falha vira `[INDISPONÍVEL] <bloco>: <motivo>`** no laudo. Nunca

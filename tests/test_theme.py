@@ -70,10 +70,11 @@ def test_preferencia_invalida_e_ignorada():
     assert load_choice() == "escuro"
 
 
-def test_arquivo_corrompido_nao_derruba(tmp_path: Path):
+def test_arquivo_corrompido_nao_parece_perfil_novo(tmp_path: Path):
     theme_module.PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
     theme_module.PREFS_PATH.write_text("{isto não é json", encoding="utf-8")
-    assert load_choice() == "auto"
+    with pytest.raises(OSError, match="corrompido"):
+        load_choice()
 
 
 def test_salvar_preserva_outras_chaves():

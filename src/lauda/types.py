@@ -209,6 +209,7 @@ class TextStats:
 
 @dataclass
 class SummaryInfo:
+    runtime: dict[str, Any] = field(default_factory=dict)
     available: bool = False
     provider: str | None = None
     model: str | None = None
@@ -260,10 +261,13 @@ class ProcessingInfo:
     word_timestamps: bool = False
     subtitle_density: str = ""
     batch_size: int = 0          # 0 = sequencial; >0 = modo rápido (lotes)
+    cpu_threads: int = 0        # 0 = resultados antigos sem registro de threads
     started_at: str = ""
     finished_at: str = ""
     elapsed_seconds: float = 0.0
     realtime_factor: float | None = None
+    title_runtime: dict[str, Any] = field(default_factory=dict)
+    effective_options: dict[str, Any] = field(default_factory=dict)
     stages: list[StageTiming] = field(default_factory=list)
     ffmpeg_version: str | None = None
     python_version: str = ""

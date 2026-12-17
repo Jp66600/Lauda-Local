@@ -135,7 +135,7 @@ def _run_pyannote(wav_path: Path, options: JobOptions) -> list[SpeakerTurn]:
             "o Hugging Face devolveu None: normalmente significa que os termos do "
             f"{PYANNOTE_PIPELINE} não foram aceitos com a conta deste token."
         )
-    if torch.cuda.is_available() and options.device != "cpu":
+    if options.effective_device != "cpu" and torch.cuda.is_available():
         pipeline.to(torch.device("cuda"))
 
     kwargs: dict[str, int] = {}
@@ -291,7 +291,7 @@ def _run_ecapa(
         return []
 
     audio, rate = _read_wav_mono(wav_path)
-    device = "cuda" if (torch.cuda.is_available() and options.device != "cpu") else "cpu"
+    device = "cuda" if (options.effective_device != "cpu" and torch.cuda.is_available()) else "cpu"
     if device == "cpu":
         _limit_torch_threads(options)
     savedir = options.models_dir / "speechbrain" / "spkrec-ecapa-voxceleb"

@@ -268,6 +268,14 @@ def build() -> Path:
             widths=[40 * mm, W - 40 * mm - 46 * mm, 23 * mm, 23 * mm],
         ),
         PageBreak(),
+        para(
+            "No desktop Electron, SettingsPage envia preferido/reserva, contexto, "
+            "raciocínio e prazos por preferências validadas. A fila captura as opções "
+            "ao adicionar cada job. Diagnóstico compara pesos estimados e capacidade "
+            "do cliente em loopback; JSON/laudo registram modelo efetivo, troca "
+            "autorizada, alocação e contexto observados. O harness --run11 valida "
+            "a passagem tela/IPC/worker e pode usar modelos reais previamente instalados."
+        ),
         h("O que mais mora em theme.py", "h2"),
         *bullets([
             "<font name='Mono' size='9'>detect_system_theme()</font> — lê a chave "

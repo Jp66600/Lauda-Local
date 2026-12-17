@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Cpu, RefreshCw, Gauge, FolderOpen } from 'lucide-react';
 import type { HardwareInfo, ResourceLimits } from '../types';
+import { EnvironmentSummary } from '../components/EnvironmentPanel';
 import { api, useDesktop, Field, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
 export const LimitsPage: React.FC = () => {
   const desktop = useDesktop();
@@ -26,8 +27,9 @@ export const LimitsPage: React.FC = () => {
       {hw?.findings?.map(finding => <div key={finding.item} className="border-t border-lauda-line pt-3 text-xs"><p><strong>{finding.item}:</strong> {finding.value} <span className="text-lauda-accent">({finding.level})</span></p>{finding.note && <p className="mt-1 text-lauda-inkSoft">{finding.note}</p>}</div>)}
       {hw?.advice.map(text => <p key={text} className="text-xs text-lauda-inkSoft">{text}</p>)}
     </section>
+    {hw?.environment && <section className={cardClass}><h3 className="text-sm font-bold">Verificação do ambiente</h3><p className="text-xs">Opções e limites salvos.</p><EnvironmentSummary report={hw.environment} /></section>}
     <section className={cardClass}><h3 className="text-sm font-bold">Quanto da máquina o Lauda pode usar</h3><div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{hw?.presets?.map(preset => <button key={preset.key} onClick={() => setLimits(preset.limits)} className={`${buttonClass} flex-col items-start text-left ${JSON.stringify(preset.limits) === JSON.stringify(limits) ? '!border-lauda-accent' : ''}`}><span>{preset.label}</span><span className="text-[11px] font-normal text-lauda-inkSoft">{preset.blurb}</span></button>)}</div>
-      <div className="grid grid-cols-2 gap-5">{([['cpu_percent','CPU',10,'Controla o número de núcleos e a prioridade do processo.'],['ram_percent','RAM',10,'Orçamento usado para escolher um modelo que caiba na memória.'],['gpu_percent','GPU',0,'0% desliga a GPU; valores maiores ajustam o paralelismo.'],['vram_percent','VRAM',10,'Orçamento de memória da placa ao escolher o modelo.']] as const).map(([key,label,min,hint]) => <Field key={key} label={`${label}: ${limits[key]}%`} hint={hint}><input type="range" min={min} max={100} step={5} value={limits[key]} onChange={event => setLimits(old => ({ ...old, [key]: Number(event.target.value) }) as ResourceLimits)} className="w-full accent-teal-600" /></Field>)}</div>
+      <div className="grid grid-cols-2 gap-5">{([['cpu_percent','CPU',10,'Controla threads e prioridade; Ollama recebe threads, sem teto rígido de CPU.'],['ram_percent','RAM',10,'Orçamento estimado do ASR; não limita o processo separado do Ollama.'],['gpu_percent','GPU',0,'0% desliga a GPU da transcrição. Ollama tem escolha independente em Configurações.'],['vram_percent','VRAM',10,'Orçamento da transcrição, não é limite rígido de VRAM do Ollama.']] as const).map(([key,label,min,hint]) => <Field key={key} label={`${label}: ${limits[key]}%`} hint={hint}><input type="range" min={min} max={100} step={5} value={limits[key]} onChange={event => setLimits(old => ({ ...old, [key]: Number(event.target.value) }) as ResourceLimits)} className="w-full accent-teal-600" /></Field>)}</div>
       <div className="flex justify-end"><button className={primaryClass} onClick={() => void save()}>Salvar limites</button></div>
     </section>
     <section className={cardClass}><h3 className="flex items-center gap-2 text-sm font-bold"><Gauge size={18} />Medir CPU e DirectML</h3><p className="text-xs text-lauda-inkSoft">A medição usa 20 segundos de um arquivo escolhido. O motor mais rápido fica salvo por placa e modelo; sem medição, AMD/Intel continuam na CPU. Na primeira vez pode ser necessário baixar os modelos.</p>

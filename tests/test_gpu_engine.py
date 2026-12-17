@@ -74,6 +74,7 @@ def test_sem_medicao_o_trabalho_fica_no_processador(com_directml):
 
     assert escolha.engine == "ctranslate2"
     assert escolha.device == "cpu"
+    assert "sem medição DirectML" in " ".join(escolha.notes)
 
 
 def test_com_a_placa_ganhando_o_trabalho_vai_para_ela(com_directml):
@@ -95,6 +96,7 @@ def test_com_o_processador_ganhando_a_placa_fica_de_fora(com_directml):
 
     assert escolha.engine == "ctranslate2"
     assert escolha.device == "cpu"
+    assert "medição favoreceu o processador" in " ".join(escolha.notes)
 
 
 def test_a_medicao_e_por_placa_e_por_modelo(com_directml):
@@ -151,6 +153,7 @@ def test_modelo_sem_build_onnx_fica_no_processador(com_directml):
     escolha = select_runtime(requested_model="large-v3", hardware=_maquina([RADEON]))
 
     assert escolha.engine == "ctranslate2"
+    assert "não tem build ONNX" in " ".join(escolha.notes)
 
 
 def test_maquina_sem_placa_nenhuma_nao_tenta_o_segundo_motor(com_directml):
@@ -224,3 +227,4 @@ def test_sem_directml_instalado_o_programa_segue_no_processador(monkeypatch):
 
     assert escolha.engine == "ctranslate2"
     assert escolha.device == "cpu"
+    assert "DirectML indisponível" in " ".join(escolha.notes)

@@ -15,13 +15,13 @@ e um erro é exatamente o que se quer rever depois.
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import json_store
 from .types import JobResult, SegmentInfo
 
 log = logging.getLogger("lauda.history")
@@ -148,16 +148,10 @@ def entry_from_failure(path: Path | str, detail: str) -> HistoryEntry:
 
 
 def load() -> list[HistoryEntry]:
-    """Lê o histórico. Arquivo ausente, vazio ou corrompido devolve lista vazia."""
-    try:
-        bruto = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
-    except (OSError, json.JSONDecodeError) as exc:
-        log.warning("Histórico ilegível (%s); começando um novo.", exc)
-        return []
+    """Lê o histórico; somente arquivo ausente representa histórico vazio."""
+    bruto = json_store.read(HISTORY_PATH, [])
     if not isinstance(bruto, list):
-        return []
+        raise ValueError(f"Histórico inválido: {HISTORY_PATH}")
     entradas: list[HistoryEntry] = []
     for item in bruto:
         if isinstance(item, dict):
@@ -169,35 +163,24 @@ def load() -> list[HistoryEntry]:
 
 
 def save(entries: list[HistoryEntry]) -> None:
-    """Grava o histórico. Falha de escrita não pode derrubar o trabalho."""
-    try:
-        HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        HISTORY_PATH.write_text(
-            json.dumps([e.to_dict() for e in entries], ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-    except OSError as exc:
-        log.warning("Não consegui gravar o histórico em %s: %s", HISTORY_PATH, exc)
+    """Substitui o histórico explicitamente; falhas chegam ao chamador."""
+    json_store.write(HISTORY_PATH, [e.to_dict() for e in entries])
 
 
 def record(entry: HistoryEntry) -> list[HistoryEntry]:
     """Acrescenta uma linha e devolve o histórico já cortado no limite."""
-    entradas = load()
-    entradas.append(entry)
-    if len(entradas) > MAX_ENTRIES:
-        entradas = entradas[-MAX_ENTRIES:]
-    save(entradas)
-    return entradas
+    def append(raw):
+        if not isinstance(raw, list):
+            raise ValueError("Histórico inválido")
+        return [*raw, entry.to_dict()][-MAX_ENTRIES:]
+    raw = json_store.update(HISTORY_PATH, [], append)
+    return [HistoryEntry.from_dict(item) for item in raw]
+
 
 
 def clear() -> None:
     """Apaga o histórico inteiro (botão da página "Arquivos")."""
-    try:
-        HISTORY_PATH.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError as exc:  # pragma: no cover - arquivo travado
-        log.warning("Não consegui apagar o histórico: %s", exc)
+    json_store.write(HISTORY_PATH, [])
 
 
 # --------------------------------------------------------------------------- #

@@ -11,7 +11,8 @@ from pathlib import Path
 def main() -> int:
     root = Path(__file__).resolve().parents[2]
     binary = root / "node_modules" / "electron" / "dist" / ("electron.exe" if sys.platform == "win32" else "electron")
-    if not binary.is_file() or not (root / "dist" / "electron" / "main.js").is_file():
+    compiled = [root / "dist" / name for name in ("renderer/index.html", "electron/main.js", "electron/preload.cjs")]
+    if not binary.is_file() or not all(file.is_file() for file in compiled):
         message = "A interface Electron ainda não foi preparada. Na pasta do Lauda, execute: npm ci e npm run build."
         if sys.platform == "win32":
             import ctypes

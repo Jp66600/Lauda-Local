@@ -1,6 +1,6 @@
 """Resumo local opcional via Ollama (Fase 5).
 
-Nenhuma chamada sai da máquina: o Ollama escuta em 127.0.0.1. Se ele não
+O texto é enviado ao endpoint Ollama configurado (loopback ou externo). Se ele não
 estiver no ar, ou o modelo não estiver baixado, o bloco é omitido do relatório
 com o motivo — o pipeline nunca quebra por causa disto.
 
@@ -10,6 +10,7 @@ estourar a janela de contexto de modelos pequenos.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -21,6 +22,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from . import inference, ollama_runtime
 from .config import JobOptions
 from .types import SummaryInfo
 
@@ -65,6 +67,7 @@ def _safe_url(host: str, path: str) -> str:
         raise ValueError(
             f"OLLAMA_HOST precisa comecar com http:// ou https:// (recebido: {host!r})"
         )
+    ollama_runtime.endpoint(host)
     return url
 
 
@@ -80,14 +83,15 @@ def list_models(options: JobOptions) -> tuple[list[str] | None, str]:
         return None, str(exc)
 
     try:
-        with urllib.request.urlopen(url, timeout=_PROBE_TIMEOUT) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return None, f"Ollama não respondeu em {options.ollama_host} ({exc.__class__.__name__})."
-    except json.JSONDecodeError:
-        return None, f"Resposta inesperada do Ollama em {options.ollama_host}."
+        payload = inference.bounded_json(urllib.request.Request(url), inference.remaining(_PROBE_TIMEOUT))
+    except (OSError, http.client.HTTPException) as exc:
+        return None, f"Ollama não respondeu em {options.ollama_host} ({exc.__class__.__name__}: {exc})."
+    except ValueError as exc:
+        return None, f"Resposta inesperada do Ollama em {options.ollama_host}: {exc}"
 
-    return [str(model.get("name", "")) for model in payload.get("models", [])], "ok"
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list) or any(not isinstance(m, dict) for m in payload["models"]):
+        return None, "Resposta de modelos inválida no endpoint Ollama."
+    return [str(model.get("name", "")) for model in payload["models"]], "ok"
 
 
 def ollama_available(options: JobOptions) -> tuple[bool, str]:
@@ -99,6 +103,16 @@ def ollama_available(options: JobOptions) -> tuple[bool, str]:
     return escolhido is not None, motivo
 
 
+def _resolve_model(wanted: str, names: list[str]) -> str | None:
+    if wanted in names:
+        return wanted
+    if ":" in wanted:
+        return None
+    if wanted + ":latest" in names:
+        return wanted + ":latest"
+    return next((name for name in names if name.split(":")[0] == wanted), None)
+
+
 def _listed(wanted: str, names: list[str]) -> bool:
     """O modelo pedido está entre os baixados?
 
@@ -107,9 +121,7 @@ def _listed(wanted: str, names: list[str]) -> bool:
     respondeu foi o 8B. Pedido **sem** tag (`qwen3`) aceita qualquer versão da
     família, que é o que a pessoa quis dizer.
     """
-    if ":" in wanted:
-        return wanted in names
-    return any(name.split(":")[0] == wanted for name in names)
+    return _resolve_model(wanted, names) is not None
 
 
 def pick_model(options: JobOptions, names: list[str]) -> tuple[str | None, str]:
@@ -120,13 +132,13 @@ def pick_model(options: JobOptions, names: list[str]) -> tuple[str | None, str]:
     serve — desde que o relatório registre a troca.
     """
     wanted = options.ollama_model
-    if _listed(wanted, names):
-        return wanted, "ok"
+    if resolved := _resolve_model(wanted, names):
+        return resolved, "ok"
 
     reserva = options.ollama_fallback_model
-    if reserva and reserva != wanted and _listed(reserva, names):
+    if options.ollama_allow_fallback and reserva and reserva != wanted and _listed(reserva, names):
         log.info("Modelo '%s' não está baixado; usando '%s'.", wanted, reserva)
-        return reserva, (
+        return _resolve_model(reserva, names), (
             f"o modelo '{wanted}' não está baixado; o resumo saiu com '{reserva}'. "
             f"Para usar o maior: ollama pull {wanted}"
         )
@@ -238,7 +250,9 @@ def _chat(
     para um título curto, pensar só gasta tempo.
     """
     url = _safe_url(options.ollama_host, "/api/chat")
-    modelo = model or options.ollama_model
+    current = inference.state.get()
+    # Once a candidate loads, keep it for all parts of this stage.
+    modelo = (current or {}).get("selected_model") or model or options.ollama_model
     selected_think = _think_value(options.ollama_think, modelo) if think is None else think
     corpo: dict[str, Any] = {
         "model": modelo,
@@ -251,31 +265,84 @@ def _chat(
         ],
     }
     corpo["think"] = selected_think
-    reasoning = selected_think is not False
-    if reasoning:
+    reasoning = selected_think is not False and think is not False
+    if options.ollama_num_ctx:
+        corpo["options"]["num_ctx"] = options.ollama_num_ctx
+    elif reasoning:
         corpo["options"]["num_ctx"] = _THINK_NUM_CTX
-    body = json.dumps(corpo).encode("utf-8")
+    if options.effective_ollama_device == "cpu":
+        corpo["options"]["num_gpu"] = 0
+    corpo["options"]["num_thread"] = options.effective_cpu_threads
+    # Retain briefly to sample /api/ps; unload this model after evidence capture.
+    corpo["keep_alive"] = "1m"
 
-    request = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"}, method="POST"
-    )
-    with urllib.request.urlopen(
-        request, timeout=timeout or (_THINK_TIMEOUT if reasoning else _GENERATE_TIMEOUT)
-    ) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    return str((payload.get("message") or {}).get("content", ""))
+    candidates = [modelo]
+    reserva = options.ollama_fallback_model
+    if options.ollama_allow_fallback and reserva and reserva != modelo:
+        names, _ = list_models(options)
+        if names and (resolved := _resolve_model(reserva, names)) and resolved != modelo:
+            candidates.append(resolved)
+    last_error: Exception = ValueError("Nenhum modelo disponível")
+    for candidate in candidates:
+        assessment = (current or {}).get("assessments", {}).get(candidate, {})
+        for attempt in range(options.ollama_retries + 1):
+            try:
+                corpo["model"] = candidate
+                corpo["think"] = _think_value(options.ollama_think if think is None else "off", candidate) if think is not True else True
+                request = urllib.request.Request(url, data=json.dumps(corpo).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                budget = inference.remaining(timeout or options.ollama_timeout or (_THINK_TIMEOUT if reasoning else _GENERATE_TIMEOUT))
+                payload = inference.bounded_json(request, budget)
+                content = (payload.get("message") or {}).get("content", "")
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("Resposta de inferência vazia")
+                _parse_json_block(content)
+                if current is not None:
+                    # Optional metadata must not delay the first inference, especially
+                    # a title with its own short deadline. UI diagnosis is the preflight.
+                    assessment = ollama_runtime.assess_model(options, candidate)
+                    current["selected_model"] = candidate
+                    evidence = ollama_runtime.execution(options, payload.get("model") or candidate, payload)
+                    requested_ctx = corpo["options"].get("num_ctx")
+                    observed_ctx = evidence.get("context_length")
+                    evidence.update({"attempt": attempt + 1, "fallback": not _listed(options.ollama_model, [candidate]), "context_requested": requested_ctx, "threads_requested": corpo["options"]["num_thread"], "num_gpu_requested": corpo["options"].get("num_gpu"), "think": corpo["think"], "assessment": assessment})
+                    evidence["context_policy"] = (
+                        "não verificável" if type(observed_ctx) is not int or requested_ctx is None
+                        else "confirmada" if requested_ctx == observed_ctx else "divergente"
+                    )
+                    if evidence["fallback"]:
+                        evidence["fallback_reason"] = current["evidence"].get("failures") or "Modelo preferido não instalado; reserva autorizada."
+                    current["evidence"]["calls"].append(evidence)
+                if options.ollama_unload:
+                    ok, note = ollama_runtime.unload(options, candidate)
+                    if current is not None:
+                        evidence["unload"] = {"requested": ok, "note": note}
+                return content
+            except (OSError, ValueError, http.client.HTTPException) as exc:
+                last_error = exc
+                if current is not None:
+                    current["evidence"].setdefault("failures", []).append({"model": candidate, "attempt": attempt + 1, "reason": str(exc), "assessment": assessment})
+                if isinstance(exc, OSError | http.client.HTTPException):
+                    # Do not start another inference while the old server request may still run.
+                    raise
+    raise last_error
 
 
 def _parse_json_block(raw: str) -> dict[str, Any]:
     """Extrai o objeto JSON mesmo que o modelo tenha falado antes ou depois."""
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("o modelo não devolveu objeto JSON")
+        return value
     except json.JSONDecodeError:
         pass
     match = _JSON_RE.search(raw or "")
     if not match:
         raise ValueError("o modelo não devolveu JSON.")
-    return json.loads(match.group(0))
+    value = json.loads(match.group(0))
+    if not isinstance(value, dict):
+        raise ValueError("o modelo não devolveu objeto JSON")
+    return value
 
 
 def _as_list(value: Any, limit: int = 12) -> list[str]:
@@ -303,6 +370,7 @@ def _split_chunks(text: str, size: int = _CHUNK_CHARS) -> list[str]:
     return [chunk for chunk in chunks if chunk]
 
 
+@inference.stage("summary")
 def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
     """Gera resumo/tópicos/ações/citações com o modelo local."""
     if not text.strip():
@@ -318,7 +386,8 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
         return SummaryInfo(available=False, provider="ollama", reason=motivo)
     nota = "" if motivo == "ok" else motivo
 
-    chunks = _split_chunks(text)
+    chunk_size = min(_CHUNK_CHARS, max(512, options.ollama_num_ctx // 2)) if options.ollama_num_ctx else _CHUNK_CHARS
+    chunks = _split_chunks(text, chunk_size)
     try:
         if len(chunks) == 1:
             data = _parse_json_block(
@@ -342,23 +411,37 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
                     )
                 )
                 partials.append(str(partial.get("resumo", "")).strip())
+            combined = "\n\n".join(partials)
+            for _reduction in range(3):
+                if len(combined) <= chunk_size:
+                    break
+                reduced: list[str] = []
+                for part in _split_chunks(combined, chunk_size):
+                    item = _parse_json_block(_chat(options, f"Condense estes resumos no formato {_SCHEMA_HINT}:\n{part}", modelo))
+                    reduced.append(str(item.get("resumo", "")).strip())
+                shorter = "\n\n".join(reduced)
+                if not shorter or len(shorter) >= len(combined):
+                    raise ValueError("O modelo não condensou os resumos para o contexto configurado")
+                combined = shorter
+            if len(combined) > chunk_size:
+                raise ValueError("Resumos excedem o contexto após três reduções; aumente o contexto ou escolha outro modelo")
             data = _parse_json_block(
                 _chat(
                     options,
                     "Abaixo estão resumos parciais de uma mesma gravação, em ordem. "
                     f"Consolide tudo em um único resultado no formato {_SCHEMA_HINT}\n\n"
-                    "RESUMOS PARCIAIS:\n" + "\n\n".join(partials),
+                    "RESUMOS PARCIAIS:\n" + combined,
                     modelo,
                 )
             )
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         return SummaryInfo(
             available=False,
             provider="ollama",
             model=modelo,
             reason=f"falha de comunicação com o Ollama: {exc.__class__.__name__}: {exc}",
         )
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, TypeError, AttributeError) as exc:
         return SummaryInfo(
             available=False,
             provider="ollama",
@@ -375,6 +458,11 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
             reason="o modelo devolveu um resumo vazio.",
         )
 
+    current = inference.state.get()
+    if current and current["evidence"]["calls"]:
+        effective = current["evidence"]["calls"][-1]
+        if effective.get("fallback"):
+            nota = f"Modelo solicitado: {options.ollama_model}; efetivo: {effective.get('model')}. Reserva autorizada após indisponibilidade/falha de carregamento."
     return SummaryInfo(
         available=True,
         provider="ollama",
@@ -397,6 +485,11 @@ _TITLE_TIMEOUT = 120.0
 _TITLE_MIN_WORDS = 20
 
 
+def title_source(transcript: str, summary: str | None = "") -> str:
+    # A valid concise summary must not disable the independent title stage.
+    return summary if summary and len(summary.split()) >= _TITLE_MIN_WORDS else transcript
+
+
 def ensure_ollama(
     options: JobOptions, wait: float = 30.0
 ) -> tuple[bool, subprocess.Popen[bytes] | None]:
@@ -407,12 +500,26 @@ def ensure_ollama(
     """
     if list_models(options)[0] is not None:
         return True, None
+    try:
+        if not options.ollama_autostart or not ollama_runtime.endpoint(options.ollama_host)["local"]:
+            return False, None
+    except ValueError:
+        return False, None
+    inference.remaining(wait)
     binario = shutil.which("ollama")
     if not binario:
         return False, None
+    import os
+
+    from .ffmpeg_tools import hidden_console
+    startupinfo, creationflags = hidden_console()
+    environment = {**os.environ, "OLLAMA_HOST": options.ollama_host}
+    if options.effective_ollama_device == "cpu":
+        environment.update({"CUDA_VISIBLE_DEVICES": "-1", "ROCR_VISIBLE_DEVICES": "-1"})
     try:
         proc = subprocess.Popen(
             [binario, "serve"],
+            env=environment, startupinfo=startupinfo, creationflags=creationflags,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -421,11 +528,16 @@ def ensure_ollama(
         log.warning("Não consegui ligar o Ollama: %s", exc)
         return False, None
     prazo = time.monotonic() + wait
-    while time.monotonic() < prazo:
-        if list_models(options)[0] is not None:
-            log.info("Ollama ligado pelo Lauda.")
-            return True, proc
-        time.sleep(0.5)
+    try:
+        while time.monotonic() < prazo:
+            inference.remaining(0.5)
+            if list_models(options)[0] is not None:
+                log.info("Ollama ligado pelo Lauda.")
+                return True, proc
+            time.sleep(inference.remaining(min(0.5, max(0.001, prazo - time.monotonic()))))
+    except BaseException:
+        stop_ollama(proc)
+        raise
     stop_ollama(proc)
     return False, None
 
@@ -434,26 +546,24 @@ def stop_ollama(proc: subprocess.Popen[bytes] | None) -> None:
     """Desliga só o Ollama que o Lauda ligou."""
     if proc is None:
         return
-    try:
-        proc.terminate()
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    except (OSError, AttributeError):
-        return
+    from .runner import _kill
+
+    _kill(proc)
 
 
+@inference.stage("title")
 def suggest_title(text: str, options: JobOptions) -> tuple[str | None, str]:
     """Título curto do assunto principal, para nomear a pasta. Nunca levanta."""
     if len(text.split()) < _TITLE_MIN_WORDS:
         return None, "transcrição curta demais para descobrir o assunto."
 
-    ok, proc = ensure_ollama(options)
-    if not ok:
-        return None, (
-            f"Ollama não respondeu em {options.ollama_host} e não deu para ligá-lo."
-        )
+    proc = None
     try:
+        ok, proc = ensure_ollama(options)
+        if not ok:
+            # Keep the actionable probe failure, including an uncertain remote stop.
+            _, reason = list_models(options)
+            return None, reason
         names, motivo = list_models(options)
         if names is None:
             return None, motivo
@@ -463,18 +573,24 @@ def suggest_title(text: str, options: JobOptions) -> tuple[str | None, str]:
         prompt = (
             "Dê um título de 3 a 6 palavras, em português do Brasil, que diga o "
             "assunto principal desta transcrição. Sem data, sem aspas. Responda "
-            'só com {"titulo": "..."}.\n\nTRANSCRIÇÃO:\n' + text[:_TITLE_CHARS]
+            'só com {"titulo": "..."}.\n\nTRANSCRIÇÃO:\n' + text[:min(_TITLE_CHARS, options.ollama_num_ctx // 2) if options.ollama_num_ctx else _TITLE_CHARS]
         )
         try:
             resposta = _parse_json_block(
-                _chat(options, prompt, modelo, think=False, timeout=_TITLE_TIMEOUT)
+                _chat(options, prompt, modelo, think=False, timeout=options.ollama_title_timeout)
             )
         except Exception as exc:  # nunca derruba o trabalho por causa do nome
-            return None, f"o modelo não respondeu direito ({exc.__class__.__name__})."
+            return None, f"o modelo não respondeu direito ({exc.__class__.__name__}: {str(exc)[:300]})."
         bruto = resposta.get("titulo") if isinstance(resposta, dict) else None
         titulo = str(bruto or "").strip()
         if not titulo:
             return None, "o modelo não devolveu um título."
+        current = inference.state.get()
+        calls = current["evidence"]["calls"] if current else []
+        if calls and calls[-1].get("fallback"):
+            return titulo, f"Modelo solicitado: {options.ollama_model}; título com reserva autorizada: {calls[-1]['model']}."
         return titulo, "ok"
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        return None, f"Ollama indisponível para título: {exc}"
     finally:
         stop_ollama(proc)

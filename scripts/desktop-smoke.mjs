@@ -1,0 +1,22 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runDesktopHarness } from './desktop-smoke-runtime.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const controller = new AbortController();
+const stop = () => controller.abort();
+process.once('SIGINT', stop);
+process.once('SIGTERM', stop);
+try {
+  const report = await runDesktopHarness(process.execPath, [path.join(root, 'scripts/desktop-smoke-scenarios.mjs'), ...process.argv.slice(2)], {
+    cwd: root, signal: controller.signal,
+    env: { ...process.env, PYTHONPATH: path.join(root, 'src') },
+  });
+  console.log(report);
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+} finally {
+  process.removeListener('SIGINT', stop);
+  process.removeListener('SIGTERM', stop);
+}

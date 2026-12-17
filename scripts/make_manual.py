@@ -490,6 +490,16 @@ def section_interface() -> list:
             "ali mesmo, com a porcentagem e os gigabytes na tela — são cerca de 9 GB, "
             "e uma barra parada por vinte minutos seria indistinguível de travamento."
         ),
+        para(
+            "No desktop Electron, Configurações permite escolher modelo preferido e "
+            "reserva, autorizar a troca, definir contexto, raciocínio, threads e prazos "
+            "separados para resumo e título. Verificar consulta o destino salvo: pesos "
+            "em disco são apenas uma estimativa mínima; a alocação real e o contexto "
+            "observado ficam no JSON/laudo após a resposta. Modelo de reserva só é "
+            "confirmado quando responde. Não há download nem redução de contexto "
+            "implícitos durante o processamento. Se o resumo for curto demais para "
+            "gerar o título, essa etapa usa a transcrição preservada."
+        ),
         heading("Sua placa de vídeo vai ser usada?", "h2"),
         para(
             "Depende do fabricante, e o programa diz qual é o seu caso na aba "

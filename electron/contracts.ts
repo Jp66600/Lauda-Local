@@ -10,6 +10,9 @@ export interface JobOptions {
   batch_size?: number; condition_on_previous_text?: boolean; write_txt?: boolean; write_transcript?: boolean;
   write_json?: boolean; write_srt?: boolean; write_vtt?: boolean; auto_title?: boolean; move_original?: boolean;
   ollama_model?: string; ollama_fallback_model?: string; ollama_host?: string; ollama_think?: ThinkLevel;
+  processing_profile?: 'auto' | 'cpu_only'; ollama_device?: 'auto' | 'cpu'; cpu_threads?: number;
+  ollama_num_ctx?: number; ollama_timeout?: number; ollama_title_timeout?: number; ollama_retries?: number;
+  ollama_allow_fallback?: boolean; ollama_unload?: boolean; postprocess_from?: string; asr_chunk_seconds?: number;
   limits?: ResourceLimits; models_dir?: string;
 }
 export interface Preferences {
@@ -17,12 +20,20 @@ export interface Preferences {
   ollama_model?: string; ollama_think?: ThinkLevel; open_folder?: boolean;
   [key: string]: unknown;
 }
+export interface EnvironmentCheck {
+  item: string; required: boolean; ok: boolean; path?: string | null; version?: string | null;
+  reason?: string; fix?: string; free_bytes?: number;
+}
+export interface EnvironmentReport {
+  ready: boolean; checks: EnvironmentCheck[]; ollama?: Record<string, any>;
+}
 export interface HardwareInfo {
   cpu_count: number; ram_gb: number | null; primary_gpu: string | null;
   gpus: { name: string; vram_gb: number | null; vendor: string }[];
   level: string; headline: string; advice: string[];
   findings: { item: string; value: string; level: string; note: string }[];
   presets: { key: string; label: string; blurb: string; limits: ResourceLimits }[];
+  environment?: EnvironmentReport;
   directml_available: boolean; bench: Record<string, unknown>; error?: string;
 }
 export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string }
@@ -44,7 +55,7 @@ export interface LaudaAPI {
   getPathForFile(file: File): string;
   selectFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
   selectFiles(): Promise<string[]>; selectFolder(): Promise<string | null>; mediaFromPaths(paths: string[]): Promise<string[]>;
-  getHardwareInfo(): Promise<HardwareInfo>; getPrefs(): Promise<Preferences>; savePrefs(prefs: Partial<Preferences>): Promise<boolean>;
+  getHardwareInfo(options?: Partial<JobOptions>): Promise<HardwareInfo>; getPrefs(): Promise<Preferences>; savePrefs(prefs: Partial<Preferences>): Promise<boolean>;
   getHistory(): Promise<HistoryItem[]>; clearHistory(): Promise<boolean>; getOutputFiles(dirPath: string): Promise<OutputFileEntry[]>;
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
   getQueue(): Promise<QueueState>; enqueueJobs(options: JobOptions[]): Promise<QueueState>; startQueue(): Promise<QueueState>;
@@ -61,5 +72,5 @@ export interface LaudaAPI {
   getLogs(): Promise<{ appLog: string; workerLog: string }>;
   openLogsFolder(): Promise<boolean>;
   copyText(text: string): Promise<void>;
-  listOllamaModels(): Promise<{ models: string[]; available: boolean; reason?: string }>;
+  listOllamaModels(): Promise<{ models: string[]; available: boolean; reason?: string; diagnosis?: Record<string, any> }>;
 }

@@ -112,6 +112,7 @@ def _section_identity(result: JobResult) -> list[str]:
         _kv("Modelo", processing.model),
         _kv("Device", f"{processing.device} ({processing.device_name or 'desconhecido'})"),
         _kv("compute_type", processing.compute_type),
+        _kv("Threads ASR", processing.cpu_threads or "não registradas"),
         _kv(
             "Modo",
             f"rápido (lotes de {processing.batch_size})"
@@ -122,6 +123,16 @@ def _section_identity(result: JobResult) -> list[str]:
         _kv("Plataforma", processing.platform),
         _kv("ffmpeg", processing.ffmpeg_version),
     ]
+    if processing.effective_options.get("processing_profile") == "cpu_only":
+        lines.append(_kv("Perfil", "Somente CPU (transcrição, diarização e solicitação ao Ollama)"))
+    if processing.title_runtime.get("calls"):
+        evidence = processing.title_runtime["calls"][-1]
+        lines.append(_kv("Ollama título", f"{evidence.get('model')} | dispositivo: {evidence.get('device', 'desconhecido')}"))
+        lines.append(_kv("Modelo solicitado", processing.title_runtime.get("requested_model", "não registrado")))
+        if evidence.get("fallback"):
+            lines.append(_kv("Troca no título", "reserva autorizada; consulte motivo no JSON"))
+        if evidence.get("cpu_policy"):
+            lines.append(_kv("CPU no título", evidence["cpu_policy"]))
     return lines
 
 
@@ -471,7 +482,18 @@ def _section_structure(result: JobResult) -> list[str]:
     lines.append("")
     summary = result.summary
     if summary.available:
-        lines.append(f"  Resumo local ({summary.provider} / {summary.model})")
+        lines.append(f"  Resumo ({summary.provider} / {summary.model})")
+        if summary.runtime.get("calls"):
+            evidence = summary.runtime["calls"][-1]
+            lines.append(f"  Solicitado: {summary.runtime.get('requested_model')} | Efetivo: {evidence.get('model')} | Dispositivo: {evidence.get('device', 'desconhecido')}")
+            lines.append(f"  Destino: {evidence.get('endpoint', {}).get('host', 'não verificável')} | Backend/fabricante: {evidence.get('backend', 'não verificável')}")
+            if evidence.get("cpu_policy"):
+                lines.append(f"  Solicitação CPU: {evidence['cpu_policy']} | Threads solicitadas: {evidence.get('threads_requested', 'não registradas')}")
+            lines.append(f"  Contexto solicitado: {evidence.get('context_requested') or 'automático'} | Observado: {evidence.get('context_length', 'não verificável')} | Verificação: {evidence.get('context_policy', 'não verificável')}")
+            assessment = evidence.get("assessment", {})
+            lines.append(f"  Memória: {assessment.get('fit', 'não verificável')} | Pesos em disco (estimativa mínima): {assessment.get('weights_bytes', 'não verificável')} bytes | Alocação observada: {evidence.get('size_bytes', 'não verificável')} bytes")
+        if summary.reason:
+            lines += wrap_text(summary.reason, width=WIDTH - 4, indent="    ")
         for paragraph in (summary.summary or "").split("\n"):
             lines += wrap_text(paragraph, width=WIDTH - 4, indent="    ")
         if summary.topics:
@@ -484,7 +506,7 @@ def _section_structure(result: JobResult) -> list[str]:
             lines += ["", "  Citações"]
             lines += [f"    - {quote}" for quote in summary.quotes]
     else:
-        lines += _unavailable("Resumo com LLM local", summary.reason or "bloco desativado.")
+        lines += _unavailable("Resumo com LLM", summary.reason or "bloco desativado.")
     return lines
 
 

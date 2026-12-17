@@ -27,6 +27,7 @@ Três regras valem para os três alvos, e são o motivo deste módulo existir:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 
 from .types import SegmentInfo, WordInfo
@@ -140,69 +141,82 @@ def _join(
     return resultado
 
 
+def _timed_text_units(cue: Cue) -> list[Cue]:
+    """Alinha limites comuns das duas tokenizações, sem reescrever o texto.
+
+    Compara os caracteres sem espaços, de forma exata (inclusive Unicode e
+    pontuação). Só corta onde terminam tanto um token do texto quanto um
+    WordInfo. Assim `guarda`, `-`, `chuva` ficam juntos em `guarda-chuva`, e
+    um WordInfo que cobre várias palavras nunca ganha timestamps duplicados.
+    Sem correspondência ou com tempos inválidos, o chamador usa a estimativa
+    por texto; não tenta adivinhar palavras, pontuação ou contrações.
+    """
+    tokens = cue.text.split()
+    timed_tokens = ["".join(word.word.split()) for word in cue.words]
+    if not tokens or "".join(tokens) != "".join(timed_tokens):
+        return []
+
+    previous_end = cue.start
+    for word in cue.words:
+        if (
+            not math.isfinite(word.start)
+            or not math.isfinite(word.end)
+            or word.start < previous_end
+            or word.start < 0
+            or word.end > cue.end
+            or round(word.end * 1000) <= round(word.start * 1000)
+        ):
+            return []
+        previous_end = word.end
+
+    # Offset no texto sem espaços -> número de tokens originais consumidos.
+    boundaries: dict[int, int] = {}
+    offset = 0
+    for index, token in enumerate(tokens, start=1):
+        offset += len(token)
+        boundaries[offset] = index
+
+    units: list[Cue] = []
+    offset = token_start = word_start = 0
+    for index, token in enumerate(timed_tokens, start=1):
+        offset += len(token)
+        token_end = boundaries.get(offset)
+        if token_end is None:
+            continue
+        words = cue.words[word_start:index]
+        units.append(Cue(
+            start=words[0].start,
+            end=words[-1].end,
+            text=" ".join(tokens[token_start:token_end]),
+            speaker=cue.speaker,
+            words=list(words),
+        ))
+        token_start = token_end
+        word_start = index
+    return units
+
+
 def _split_by_words(cue: Cue, maximo: float, max_chars: int) -> list[Cue]:
-    """Parte pelo tempo real das palavras — o corte cai onde a fala respira."""
-    grupos_palavras: list[list[WordInfo]] = []
-    atual: list[WordInfo] = []
-    letras = 0
-    for palavra in cue.words:
-        tamanho = len(palavra.word.strip()) + 1
-        longo_demais = atual and (palavra.end - atual[0].start) > maximo
-        cheio_demais = atual and letras + tamanho > max_chars
-        if longo_demais or cheio_demais:
-            grupos_palavras.append(atual)
-            atual = []
-            letras = 0
-        atual.append(palavra)
-        letras += tamanho
-    if atual:
-        grupos_palavras.append(atual)
+    """Agrupa texto original pelos tempos alinhados, com fallback sem invenção."""
+    units = _timed_text_units(cue)
+    if not units:
+        return _split_evenly(cue, maximo, max_chars)
 
-    if not grupos_palavras:
-        return [cue]
-
-    palavras_texto = cue.text.split()
-    total_palavras_texto = len(palavras_texto)
-    total_words_info = len(cue.words)
-
-    pedacos: list[Cue] = []
-    w_index = 0
-    words_info_acumuladas = 0
-
-    for idx, grupo in enumerate(grupos_palavras):
-        words_info_acumuladas += len(grupo)
-        if total_words_info > 0 and total_palavras_texto > 0:
-            if idx == len(grupos_palavras) - 1:
-                next_w_index = total_palavras_texto
-            else:
-                next_w_index = round(total_palavras_texto * words_info_acumuladas / total_words_info)
-            chunk_words = palavras_texto[w_index:next_w_index]
-            w_index = next_w_index
-            text = " ".join(chunk_words) if chunk_words else " ".join(p.word.strip() for p in grupo)
+    chunks: list[Cue] = []
+    for unit in units:
+        if chunks and (
+            unit.end - chunks[-1].start <= maximo
+            and len(chunks[-1].text) + 1 + len(unit.text) <= max_chars
+        ):
+            previous = chunks[-1]
+            previous.end = unit.end
+            previous.text += " " + unit.text
+            previous.words.extend(unit.words)
         else:
-            text = " ".join(p.word.strip() for p in grupo)
-
-        pedacos.append(
-            Cue(
-                start=grupo[0].start,
-                end=grupo[-1].end,
-                text=text.strip(),
-                speaker=cue.speaker,
-                words=list(grupo),
-            )
-        )
-
-    return pedacos
-
-
-def _cue_de_palavras(palavras: list[WordInfo], speaker: str | None) -> Cue:
-    return Cue(
-        start=palavras[0].start,
-        end=palavras[-1].end,
-        text=" ".join(p.word.strip() for p in palavras).strip(),
-        speaker=speaker,
-        words=list(palavras),
-    )
+            # Uma unidade indivisível pode exceder o alvo, como no caminho
+            # sem timestamps: preservar a palavra tem prioridade.
+            chunks.append(unit)
+    return chunks
 
 
 def _split_evenly(cue: Cue, maximo: float, max_chars: int) -> list[Cue]:

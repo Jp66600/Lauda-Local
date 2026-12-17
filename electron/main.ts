@@ -8,6 +8,28 @@ import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { historyItems, mergePrefs, outputFiles } from './storage.js';
+import { readJson as readStoredJson, writeJson as writeStoredJson, updateJson as updateStoredJson, storageIssues } from './json-store.js';
+import { backendConsumer } from './backend-events.js';
+import { logMainError } from './error-log.js';
+import { terminateTree, terminateTreeSync } from './process-tree.js';
+import { resolveProfileDir, resolveProfileUserDataDir, shouldTriggerScheduleOnSecondInstance } from './profile-instance.js';
+import {
+  migrateStore,
+  parseAbsolutePath,
+  parseBoolean,
+  parseCopyText,
+  parseDialogFilters,
+  parseEvent,
+  parseInfoResult,
+  parseJobId,
+  parseMediaPaths,
+  parseOptions,
+  parsePreferences,
+  parseReorderIds,
+  parseScheduleRequest,
+  parseTaskEvent,
+  parseTaskPayload,
+} from './validation.js';
 import { JobQueue } from './jobs.js';
 import { WindowsQueueScheduler } from './windows-scheduler.js';
 import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
@@ -15,15 +37,45 @@ import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, Tas
 const SOURCE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const APP_ROOT = app.isPackaged ? app.getAppPath() : SOURCE_ROOT;
 const ROOT_DIR = app.isPackaged ? path.dirname(process.execPath) : SOURCE_ROOT;
-const profileArgument = process.argv.find(arg => arg.startsWith('--lauda-profile-dir='))?.slice('--lauda-profile-dir='.length);
-const USER_DIR = path.resolve(profileArgument || process.env.LAUDA_PROFILE_DIR || path.join(os.homedir(), '.lauda'));
+const USER_DIR = resolveProfileDir(process.argv, process.env, os.homedir());
 const PREFS_PATH = path.join(USER_DIR, 'ui.json');
 const QUEUE_PATH = path.join(USER_DIR, 'electron-queue.json');
 const HISTORY_PATH = path.join(USER_DIR, 'history.json');
+const MAIN_LOG_PATH = path.join(USER_DIR, 'logs', 'electron-main.log');
 const OUTPUT_DIR = path.join(app.getPath('documents'), 'Lauda-Transcrições');
 const DEV_URL = !app.isPackaged && process.argv.includes('--dev') ? 'http://localhost:5173' : undefined;
-if (process.env.LAUDA_TEST_USER_DATA) app.setPath('userData', process.env.LAUDA_TEST_USER_DATA);
+if (process.env.LAUDA_TEST_APP_DATA) app.setPath('appData', process.env.LAUDA_TEST_APP_DATA);
+app.setPath('userData', resolveProfileUserDataDir(app.getPath('appData'), USER_DIR, process.env.LAUDA_TEST_USER_DATA));
+
+const ownInstance = app.requestSingleInstanceLock({ profileDir: USER_DIR });
+if (!ownInstance) {
+  app.quit();
+} else {
+  startPrimaryInstance();
+}
+
+function startPrimaryInstance() {
 let mainWindow: BrowserWindow | null = null;
+let storageIssueCursor = 0;
+function reportMainError(label: string, error: unknown) {
+  logMainError(MAIN_LOG_PATH, label, error);
+  send('queue-error', error instanceof Error ? error.message : String(error));
+}
+function readJson(file: string, fallback: unknown): any {
+  try { return readStoredJson(file, fallback); }
+  finally { reportStorageIssues(); }
+}
+function writeJson(file: string, value: unknown) {
+  try { return writeStoredJson(file, value); }
+  finally { reportStorageIssues(); }
+}
+function updateJson(file: string, fallback: unknown, change: (value: any) => unknown) {
+  try { return updateStoredJson(file, fallback, change); }
+  finally { reportStorageIssues(); }
+}
+function reportStorageIssues() {
+  while (storageIssueCursor < storageIssues.length) reportMainError('Recuperação do perfil', storageIssues[storageIssueCursor++]);
+}
 let maintenance = false;
 let quitAfterWork = false;
 let taskWorker: { worker: ReturnType<typeof startBackend>; action: TaskAction; cancelled: boolean } | null = null;
@@ -32,24 +84,35 @@ const DEFAULT_LIMITS = { cpu_percent: 60, ram_percent: 50, gpu_percent: 60, vram
 const mediaSuffixes = new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg','.opus','.wma','.aiff','.mp4','.mkv','.webm','.mov','.avi','.m4v','.mpg','.mpeg','.wmv','.ts']);
 const mediaFilters = [{ name: 'Áudio e vídeo', extensions: [...mediaSuffixes].map(ext => ext.slice(1)) }, { name: 'Todos', extensions: ['*'] }];
 const windowsScheduler = new WindowsQueueScheduler(USER_DIR, process.execPath, [...(app.isPackaged ? [] : [APP_ROOT]), `--lauda-profile-dir=${USER_DIR}`], ROOT_DIR);
-const queueFile = readJson(QUEUE_PATH, []);
-const restoredQueue: QueueItem[] | QueueStore = Array.isArray(queueFile) || queueFile?.version === 2 ? queueFile : [];
-let previousSchedule: QueueSchedule | null = !Array.isArray(restoredQueue) ? restoredQueue.schedule || null : null;
-let schedulingEdit = false;
-let backupLegacyQueue = Array.isArray(queueFile) && fs.existsSync(QUEUE_PATH);
-
-function readJson(file: string, fallback: unknown): any { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
-function writeJson(file: string, data: unknown) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(`${file}.tmp`, file);
+let startupFailure: string | null = null;
+let queueFile: any = [];
+let restoredQueue: QueueStore = { version: 2, items: [], paused: false, schedule: null };
+let backupLegacyQueue = false;
+try {
+  queueFile = readJson(QUEUE_PATH, []);
+  const migrated = migrateStore(queueFile);
+  restoredQueue = migrated.store;
+  backupLegacyQueue = migrated.migrated && fs.existsSync(QUEUE_PATH);
 }
+catch (error) { startupFailure = `A fila não foi carregada; alterações bloqueadas para preservar o perfil. ${String(error)}`; reportMainError('Falha ao carregar fila', startupFailure); }
+let previousSchedule: QueueSchedule | null = restoredQueue.schedule || null;
+let schedulingEdit = false;
+
 function prefs(): Preferences {
   const saved = readJson(PREFS_PATH, {});
-  return mergePrefs({ theme: 'auto', limits: DEFAULT_LIMITS, options: { output_dir: OUTPUT_DIR } }, saved && typeof saved === 'object' ? saved : {});
+  parsePreferences(saved, { allowLegacyDiskKeys: true });
+  return mergePrefs({ theme: 'auto', limits: DEFAULT_LIMITS, options: { output_dir: OUTPUT_DIR } }, saved);
 }
-function savePrefs(patch: Partial<Preferences>) { writeJson(PREFS_PATH, mergePrefs(prefs(), patch)); return true; }
+function savePrefs(patch: Partial<Preferences>) {
+  const cleanPatch = parsePreferences(patch, { allowLegacyDiskKeys: false });
+  updateJson(PREFS_PATH, {}, saved => {
+    parsePreferences(saved, { allowLegacyDiskKeys: true });
+    return mergePrefs(mergePrefs({ theme:'auto', limits:DEFAULT_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
+  });
+  return true;
+}
 function send(channel: string, value: unknown) { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value); }
+const backendProcesses = new Set<ReturnType<typeof spawn>>();
 function backendCommand(action: string, file?: string): [string, string[]] {
   const packaged = path.join(process.resourcesPath, 'backend', 'lauda-worker.exe');
   if (app.isPackaged) {
@@ -67,25 +130,106 @@ function startBackend(action: string, payload: unknown, event: (value: any) => v
   try { [command, args] = backendCommand(action, file); }
   catch (error) { fs.rmSync(temporary, { recursive: true, force: true }); throw error; }
   const proc = spawn(command, args, {
-    cwd: ROOT_DIR, windowsHide: true,
-    env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', LAUDA_PROFILE_DIR: USER_DIR, LAUDA_LOG_DIR: path.join(USER_DIR, 'logs'),
+    cwd: ROOT_DIR, windowsHide: true, detached: process.platform !== 'win32',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', LAUDA_PARENT_PID: String(process.pid), LAUDA_PROFILE_DIR: USER_DIR, LAUDA_LOG_DIR: path.join(USER_DIR, 'logs'),
       LAUDA_MODELS_DIR: process.env.LAUDA_MODELS_DIR || (app.isPackaged ? path.join(USER_DIR, 'models') : path.join(ROOT_DIR, 'models')) },
   });
   let errors = '';
+  let closed = false;
+  let cancelling = false;
+  let receivedTerminal = false;
+  let brokenTimer: NodeJS.Timeout | null = null;
   proc.stdout.setEncoding('utf8'); proc.stderr.setEncoding('utf8');
   proc.stderr.on('data', chunk => { errors = (errors + chunk).slice(-8000); });
-  proc.stdin.on('error', () => { /* O processo pode ter terminado antes do controle. */ });
-  const lines = readline.createInterface({ input: proc.stdout });
-  lines.on('line', line => { try { event(JSON.parse(line)); } catch { /* Saída nativa fora do protocolo. */ } });
-  const done = new Promise<void>((resolve, reject) => {
-    proc.once('error', error => { event({ t: 'error', message: `Não foi possível iniciar o motor: ${error.message}` }); });
-    proc.once('close', code => {
-      lines.close(); fs.rmSync(temporary, { recursive: true, force: true });
-      if (code && code !== 0) reject(new Error(errors.trim() || `O motor encerrou com código ${code}.`));
-      else resolve();
-    });
+  const sendControl = (command: 'pause' | 'resume' | 'cancel'): boolean => {
+    if (closed || proc.exitCode !== null || !proc.stdin.writable || proc.stdin.destroyed) return false;
+    try { proc.stdin.write(`${command}\n`); return true; }
+    catch { return false; }
+  };
+  const cancelWorker = () => {
+    if (cancelling) return;
+    cancelling = true;
+    if (brokenTimer) { clearTimeout(brokenTimer); brokenTimer = null; }
+    void terminateTree(proc, { graceMs: 3000, requestGraceful: () => sendControl('cancel') });
+  };
+  const onChannelBroken = (reason: string, error?: unknown) => {
+    if (closed || proc.exitCode !== null || proc.signalCode !== null) return;
+    if (action === 'run' && !cancelling) {
+      queue.halt();
+      send('queue-changed', queue.snapshot());
+      reportMainError(reason, error ?? new Error(reason));
+    }
+    void terminateTree(proc);
+  };
+  proc.stdin.on('error', error => {
+    if (!closed && !cancelling && !receivedTerminal && proc.exitCode === null) {
+      onChannelBroken('Canal de controle do motor falhou', error);
+    }
   });
-  return { control: (command: 'pause' | 'resume' | 'cancel') => { if (proc.stdin.writable) proc.stdin.write(`${command}\n`); }, done, process: proc };
+  proc.stdin.on('close', () => {
+    if (closed || cancelling || receivedTerminal || proc.exitCode !== null || proc.signalCode !== null || action !== 'run') return;
+    brokenTimer = setTimeout(() => {
+      brokenTimer = null;
+      if (!closed && !cancelling && !receivedTerminal && proc.exitCode === null && proc.signalCode === null) {
+        onChannelBroken('Canal de controle do motor fechou inesperadamente');
+      }
+    }, 300);
+    brokenTimer.unref();
+  });
+  proc.stdout.on('error', error => onChannelBroken('Canal de eventos do motor falhou', error));
+  const lines = readline.createInterface({ input: proc.stdout });
+  const consumer = backendConsumer(value => {
+    if (action === 'run') parseEvent(value);
+    else if (action === 'task') parseTaskEvent(value);
+    else parseInfoResult(action, value);
+    if (value?.t === 'done' || value?.t === 'error' || value?.t === 'cancelled' || value?.t === 'task-done') receivedTerminal = true;
+    event(value);
+  }, error => {
+    cancelling = true;
+    if (action === 'run') { queue.halt(); send('queue-changed', queue.snapshot()); }
+    reportMainError('Falha interna do consumidor', error);
+    void terminateTree(proc);
+  });
+  lines.on('line', line => consumer.line(line));
+  backendProcesses.add(proc);
+  const done = new Promise<void>((resolve, reject) => {
+    let spawnError: Error | null = null;
+    let settled = false;
+    const finalize = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      settled = true;
+      closed = true;
+      if (brokenTimer) { clearTimeout(brokenTimer); brokenTimer = null; }
+      backendProcesses.delete(proc);
+      lines.close();
+      let cleanupError: unknown = null;
+      try { fs.rmSync(temporary, { recursive: true, force: true }); }
+      catch (error) { cleanupError = error; reportMainError('Falha na limpeza do worker', error); }
+      if (consumer.failure) reject(consumer.failure);
+      else if (spawnError) reject(spawnError);
+      else if (code && code !== 0) reject(new Error(errors.trim() || `O motor encerrou com código ${code}.`));
+      else if (signal) reject(new Error(errors.trim() || `O motor encerrou pelo sinal ${signal}.`));
+      else if (cleanupError) reject(cleanupError);
+      else resolve();
+    };
+    proc.once('error', error => {
+      spawnError = error;
+      consumer.accept({ t: 'error', message: `Não foi possível iniciar o motor: ${error.message}` });
+      if (!proc.pid) finalize(null, null);
+    });
+    proc.once('close', (code, signal) => finalize(code, signal));
+  });
+  return {
+    control: (command: 'pause' | 'resume' | 'cancel') => {
+      if (command === 'cancel') { cancelWorker(); return; }
+      if (cancelling) return;
+      if (!sendControl(command) && !closed && proc.exitCode === null) {
+        onChannelBroken('Canal de controle indisponível');
+      }
+    },
+    done,
+    process: proc,
+  };
 }
 const queue = new JobQueue((options, event) => startBackend('run', options, value => {
   event(value as WorkerEvent);
@@ -97,21 +241,27 @@ const queue = new JobQueue((options, event) => startBackend('run', options, valu
   }
   writeJson(QUEUE_PATH, queue.persisted());
   if (previousSchedule?.taskName && previousSchedule.id !== state.schedule?.id) {
-    void windowsScheduler.remove(previousSchedule.taskName).catch(error => send('queue-error', String(error)));
+    void windowsScheduler.remove(previousSchedule.taskName).catch(error => reportMainError('Falha ao remover tarefa agendada anterior', error));
   }
   previousSchedule = state.schedule;
   send('queue-changed', state);
   if (quitAfterWork && !queue.busy) app.quit();
-}, restoredQueue, { canStart: () => !maintenance && !schedulingEdit && !quitAfterWork });
+}, restoredQueue, {
+  canStart: () => !maintenance && !schedulingEdit && !quitAfterWork,
+  onError: error => { reportMainError('Falha ao finalizar worker', error); send('queue-changed', queue.snapshot()); },
+});
 function idle() { if (queue.busy || (queue.snapshot().running && !queue.snapshot().paused) || maintenance || schedulingEdit) throw new Error('Aguarde o trabalho ou a operação em andamento.'); }
 function handle(channel: string, fn: (...args: any[]) => any) {
-  ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: any[]) => {
+  ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: any[]) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Origem IPC não autorizada.');
-    return fn(...args);
+    if (startupFailure && !/^(get-|read-file|open-|reveal-path|copy-text|select-|list-ollama)/.test(channel)) throw new Error(startupFailure);
+    try { return await fn(...args); }
+    catch (error) { reportMainError(`IPC ${channel}`, error); throw error; }
   });
 }
-function absolute(value: unknown): string { if (typeof value !== 'string' || !path.isAbsolute(value)) throw new Error('Caminho inválido.'); return path.resolve(value); }
+function absolute(value: unknown): string { return parseAbsolutePath(value); }
 function collectMedia(paths: string[]): string[] {
+  const validated = parseMediaPaths(paths);
   const results = new Set<string>();
   function visit(entry: string, explicit = false) {
     const file = absolute(entry), stat = fs.lstatSync(file);
@@ -119,19 +269,21 @@ function collectMedia(paths: string[]): string[] {
     if (stat.isDirectory()) { for (const child of fs.readdirSync(file)) visit(path.join(file, child)); }
     else if (stat.isFile() && (explicit || mediaSuffixes.has(path.extname(file).toLowerCase()))) results.add(file);
   }
-  for (const entry of paths) visit(entry, true);
+  for (const entry of validated) visit(entry, true);
   return [...results].sort();
 }
-async function info(action: string) {
+async function info(action: string, overrides: Partial<JobOptions> = {}) {
   let value: any = null;
-  const worker = startBackend(action, prefs().options, event => { value = event; });
-  const timeout = setTimeout(() => worker.process.kill(), 60000);
+  const saved = prefs();
+  const worker = startBackend(action, { ...saved.options, limits: saved.limits, ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}), ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}), ...overrides }, event => { value = event; });
+  const timeout = setTimeout(() => void terminateTree(worker.process), 60000);
   try { await worker.done; if (!value || value.t === 'error') throw new Error(value?.message || 'O motor não respondeu.'); return value; }
   finally { clearTimeout(timeout); }
 }
-async function task(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult> {
+async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>): Promise<TaskResult> {
+  const { action, payload: validatedPayload } = parseTaskPayload(rawAction, rawPayload);
   idle();
-  if (!['backfill','benchmark','pull-model','plan-migration','apply-migration'].includes(action)) throw new Error('Operação inválida.');
+  let payload = validatedPayload;
   maintenance = true;
   let result: TaskResult = { ok: false, error: 'A operação encerrou sem resultado.' };
   let received = false;
@@ -149,7 +301,7 @@ async function task(action: TaskAction, payload: Record<string, unknown>): Promi
       if (event.t === 'error') { result = { ok: false, error: event.message }; received = true; }
     });
     taskWorker = { worker, action, cancelled: false };
-    const deadline = setTimeout(() => worker.process.kill(), 2 * 60 * 60 * 1000);
+    const deadline = setTimeout(() => void terminateTree(worker.process), 2 * 60 * 60 * 1000);
     try { await worker.done; } finally { clearTimeout(deadline); }
     if (action === 'plan-migration' && result.plan) {
       migrationPlans.clear();
@@ -163,12 +315,17 @@ async function task(action: TaskAction, payload: Record<string, unknown>): Promi
   finally { taskWorker = null; maintenance = false; send('task-progress', null); queue.checkSchedule(); }
 }
 function createWindow() {
-  mainWindow = new BrowserWindow({ width: 1280, height: 860, minWidth: 960, minHeight: 680, title: 'Lauda Local', autoHideMenuBar: true,
+  mainWindow = new BrowserWindow({ show: process.env.LAUDA_TEST_HIDE !== '1', width: 1280, height: 860, minWidth: 960, minHeight: 680, title: 'Lauda Local', autoHideMenuBar: true,
     icon: path.join(APP_ROOT, 'assets', 'lauda.ico'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1218' : '#F4F6FA',
     webPreferences: { preload: path.join(APP_ROOT, 'dist/electron/preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return;
+    haltAllWork('Falha no processo de renderização', new Error(`Renderer encerrou (${details.reason})`));
+  });
+  mainWindow.webContents.on('did-finish-load', () => { setTimeout(() => { for (const issue of [...storageIssues, ...(startupFailure ? [startupFailure] : [])]) send('queue-error', issue); }, 500); });
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   mainWindow.on('close', event => {
@@ -181,21 +338,56 @@ function createWindow() {
   });
   if (DEV_URL) void mainWindow.loadURL(DEV_URL); else void mainWindow.loadFile(path.join(APP_ROOT, 'dist/renderer/index.html'));
 }
-const ownInstance = app.requestSingleInstanceLock();
-if (!ownInstance) app.quit();
-else {
-  app.on('second-instance', (_event, argv) => {
-    mainWindow?.restore(); mainWindow?.show(); mainWindow?.focus();
-    const token = argv.find(arg => arg.startsWith('--run-scheduled-queue='))?.split('=')[1];
-    if (token && queue.snapshot().schedule?.id === token) queue.checkSchedule();
-  });
-  void app.whenReady().then(() => { createWindow(); queue.activateScheduling(); powerMonitor.on('resume', () => queue.checkSchedule()); });
+app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
+  if (process.env.LAUDA_TEST_HIDE !== '1') {
+    mainWindow?.restore();
+    mainWindow?.show();
+    mainWindow?.focus();
+  }
+  if (shouldTriggerScheduleOnSecondInstance({
+    argv,
+    currentProfileDir: USER_DIR,
+    activeScheduleId: queue.snapshot().schedule?.id,
+    startupFailure,
+    additionalData,
+  })) {
+    queue.checkSchedule();
+  }
+});
+void app.whenReady().then(() => { createWindow(); if (!startupFailure) queue.activateScheduling(); powerMonitor.on('resume', () => { if (!startupFailure) queue.checkSchedule(); }); });
+function haltAllWork(label: string, error: unknown) {
+  queue.halt();
+  reportMainError(label, error);
+  send('queue-changed', queue.snapshot());
+  for (const child of backendProcesses) void terminateTree(child);
 }
-app.on('will-quit', () => queue.dispose());
+let quittingCleaned = false;
+app.on('will-quit', event => {
+  queue.dispose();
+  if (quittingCleaned || backendProcesses.size === 0) return;
+  event.preventDefault();
+  quittingCleaned = true;
+  const children = [...backendProcesses];
+  void Promise.race([
+    Promise.allSettled(children.map(child => terminateTree(child))),
+    new Promise(resolve => setTimeout(resolve, 10000)),
+  ]).finally(() => app.quit());
+});
+process.on('uncaughtException', error => haltAllWork('Exceção no processo principal', error));
+process.on('unhandledRejection', error => haltAllWork('Rejeição no processo principal', error));
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => {
+    queue.dispose();
+    for (const child of backendProcesses) terminateTreeSync(child);
+    app.exit(0);
+  });
+}
+process.on('exit', () => { for (const child of backendProcesses) terminateTreeSync(child); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (!BrowserWindow.getAllWindows().length && ownInstance) createWindow(); });
 handle('select-file', async filters => {
-  const result = await dialog.showOpenDialog(mainWindow!, { properties: ['openFile'], filters: filters || mediaFilters });
+  const parsedFilters = parseDialogFilters(filters);
+  const result = await dialog.showOpenDialog(mainWindow!, { properties: ['openFile'], filters: parsedFilters || mediaFilters });
   return result.canceled ? null : result.filePaths[0];
 });
 handle('select-files', async () => {
@@ -207,52 +399,59 @@ handle('media-from-paths', collectMedia);
 handle('get-prefs', prefs); handle('save-prefs', savePrefs);
 handle('get-history', () => historyItems(readJson(HISTORY_PATH, [])));
 handle('clear-history', () => { idle(); writeJson(HISTORY_PATH, []); return true; });
-handle('get-hardware-info', () => info('hardware')); handle('list-ollama-models', () => info('models'));
+handle('get-hardware-info', options => info('hardware', options === undefined ? {} : parseOptions(options, true))); handle('list-ollama-models', () => info('models'));
 handle('get-output-files', dir => outputFiles(absolute(dir)));
 handle('read-file', file => fs.readFileSync(absolute(file), 'utf8'));
 handle('open-path', async file => (await shell.openPath(absolute(file))) === '');
 handle('reveal-path', file => shell.showItemInFolder(absolute(file)));
 handle('get-queue', () => queue.snapshot());
-handle('enqueue-jobs', (jobs: JobOptions[]) => {
+handle('enqueue-jobs', (jobs: unknown) => {
   if (maintenance) throw new Error('Aguarde a operação em andamento.');
-  if (!Array.isArray(jobs) || jobs.length > 1000) throw new Error('Fila inválida.');
+  if (!Array.isArray(jobs) || jobs.length === 0 || jobs.length > 1000) throw new Error('Fila inválida.');
+  if (queue.snapshot().items.length + jobs.length > 10_000) throw new Error('A fila atingiu o limite máximo de itens.');
   const saved = prefs();
-  const prepared = jobs.map(option => {
-    const options = { ...saved.options, limits: saved.limits, ollama_model: saved.ollama_model, ollama_think: saved.ollama_think, ...option };
-    delete (options as any).hf_token;
+  const prepared = jobs.map(rawOption => {
+    const cleanOption = parseOptions(rawOption, true);
+    const options = { ...saved.options, limits: saved.limits, ollama_model: saved.ollama_model, ollama_think: saved.ollama_think, ...cleanOption };
     options.input_path = absolute(options.input_path); options.output_dir = absolute(options.output_dir || saved.options.output_dir || OUTPUT_DIR);
-    return options as JobOptions;
+    return parseOptions(options) as JobOptions;
   });
   return queue.enqueue(prepared);
 });
 handle('start-queue', () => { if (maintenance) throw new Error('Aguarde a operação em andamento.'); return queue.start(); });
 handle('pause-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pauseQueue(); });
-handle('reorder-queue', ids => queue.reorderPending(ids));
+handle('reorder-queue', ids => queue.reorderPending(parseReorderIds(ids)));
 handle('cancel-queue-schedule', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.cancelSchedule(); });
-handle('schedule-queue', async (options: { startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean }) => {
+handle('schedule-queue', async (rawOptions: unknown) => {
   if (maintenance || schedulingEdit) throw new Error('Aguarde a operação em andamento.');
-  let schedule = queue.planSchedule(options.startsAt, Boolean(options.launchWhenClosed), Boolean(options.wakeComputer));
+  const options = parseScheduleRequest(rawOptions);
+  let schedule = queue.planSchedule(options.startsAt, options.launchWhenClosed, options.wakeComputer);
   schedulingEdit = true;
   try {
     if (schedule.launchWhenClosed) schedule = await windowsScheduler.register(schedule);
     try { return queue.setSchedule(schedule); }
-    catch (error) { if (schedule.taskName) await windowsScheduler.remove(schedule.taskName); throw error; }
+    catch (error) {
+      if (schedule.taskName) {
+        try { await windowsScheduler.remove(schedule.taskName); }
+        catch (cleanup) { throw new Error(`Agendamento não confirmado: ${String(error)}. Também falhou a remoção da tarefa recém-criada: ${String(cleanup)}`); }
+      }
+      throw error;
+    }
   } finally { schedulingEdit = false; queue.checkSchedule(); }
 });
-handle('pause-job', paused => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pause(Boolean(paused)); }); handle('cancel-job', () => queue.cancel()); handle('stop-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.stop(); });
-handle('remove-job', id => queue.remove(String(id))); handle('clear-finished', () => queue.clearFinished());
+handle('pause-job', paused => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pause(parseBoolean(paused, 'paused')); }); handle('cancel-job', () => queue.cancel()); handle('stop-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.stop(); });
+handle('remove-job', id => queue.remove(parseJobId(id))); handle('clear-finished', () => queue.clearFinished());
 handle('run-task', task);
 handle('cancel-task', () => {
   if (!taskWorker || !['pull-model', 'benchmark', 'plan-migration'].includes(taskWorker.action)) return false;
   taskWorker.cancelled = true;
-  const child = taskWorker.worker.process;
-  if (process.platform === 'win32' && child.pid) spawn('taskkill', ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });
-  else child.kill();
+  void terminateTree(taskWorker.worker.process);
   return true;
 });
-handle('copy-text', (text: unknown) => { if (typeof text !== 'string') throw new Error('Texto inválido.'); clipboard.writeText(text); });
+handle('copy-text', (text: unknown) => { clipboard.writeText(parseCopyText(text)); });
 handle('open-logs-folder', async () => { const folder = path.join(USER_DIR, 'logs'); fs.mkdirSync(folder, { recursive: true }); return (await shell.openPath(folder)) === ''; });
 handle('get-logs', () => {
   const read = (name: string) => { try { return fs.readFileSync(path.join(USER_DIR, 'logs', name), 'utf8').slice(-2_000_000); } catch { return ''; } };
-  return { appLog: read('lauda.log'), workerLog: read('lauda-worker.log') };
+  return { appLog: [read('lauda.log'), read('electron-main.log')].filter(Boolean).join('\n'), workerLog: read('lauda-worker.log') };
 });
+}

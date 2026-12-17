@@ -608,6 +608,12 @@ def build() -> Path:
                  "Conteúdo sensível esquecido no disco."],
                 ["O endereço do Ollama é validado: só `http` e `https` passam.",
                  "`OLLAMA_HOST=file:///...` fazendo o cliente ler arquivos locais."],
+                ["A seleção Ollama preserva preferido, reserva autorizada, contexto e "
+                 "raciocínio por etapa. Pesos são estimativa mínima; alocação e contexto "
+                 "efetivos vêm de /api/ps após a resposta. Não reduz contexto nem baixa "
+                 "modelos implicitamente.",
+                 "Troca silenciosa, inferência de capacidade por tamanho em disco e "
+                 "perda da transcrição quando a carga do modelo falha."],
                 ["Nomes de arquivo de saída passam por normalização que remove acentos, "
                  "separadores e caracteres de caminho.",
                  "Travessia de diretório a partir do nome do arquivo de entrada."],

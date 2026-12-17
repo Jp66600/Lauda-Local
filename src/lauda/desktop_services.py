@@ -22,9 +22,11 @@ def backfill(payload: dict) -> dict:
     from .serialize import read_json
     from .subtitles import write_srt, write_vtt
 
+    if not isinstance(payload, dict) or type(payload.get("output_dir")) is not str or not payload["output_dir"].strip():
+        raise ValueError("Pasta de saída obrigatória para gerar legendas.")
     root = Path(payload["output_dir"]).expanduser().resolve()
     formats = payload.get("formats", ["srt"])
-    if not formats or any(fmt not in ("srt", "vtt") for fmt in formats):
+    if not isinstance(formats, list) or not formats or any(fmt not in ("srt", "vtt") for fmt in formats):
         raise ValueError("Escolha SRT, VTT ou os dois formatos.")
     density = payload.get("density", "equilibrada")
     if density not in ("curta", "equilibrada", "longa"):
@@ -74,16 +76,31 @@ def _marks(paths: list[Path]) -> dict[str, Any]:
 def plan_migration(payload: dict) -> dict:
     from . import reorganize, summarize
 
-    old = Path(payload["old_root"]).expanduser().resolve()
-    new = Path(payload["new_root"]).expanduser().resolve()
+    if not isinstance(payload, dict):
+        raise ValueError("Payload inválido para prévia de migração.")
+    old_raw, new_raw = payload.get("old_root"), payload.get("new_root")
+    if type(old_raw) is not str or not old_raw.strip() or type(new_raw) is not str or not new_raw.strip():
+        raise ValueError("Informe a pasta antiga e a pasta de destino.")
+    old = Path(old_raw).expanduser().resolve()
+    new = Path(new_raw).expanduser().resolve()
     if not old.is_dir() or old == new:
         raise ValueError("Escolha uma pasta antiga existente e um destino diferente.")
-    media_dirs = [Path(p).expanduser().resolve() for p in payload.get("media_dirs", [])]
-    options = JobOptions.from_dict({"input_path": str(old), "output_dir": str(new), **payload.get("options", {})})
+    media_dirs_raw = payload.get("media_dirs", [])
+    if not isinstance(media_dirs_raw, list) or any(type(p) is not str or not p.strip() for p in media_dirs_raw):
+        raise ValueError("Lista de pastas de mídia inválida.")
+    media_dirs = [Path(p).expanduser().resolve() for p in media_dirs_raw]
+    raw_options = payload.get("options", {})
+    if not isinstance(raw_options, dict):
+        raise ValueError("Opções de migração inválidas.")
+    auto_title = payload.get("auto_title", False)
+    move_original = payload.get("move_original", False)
+    if type(auto_title) is not bool or type(move_original) is not bool:
+        raise ValueError("Flags booleanas de migração inválidas.")
+    options = JobOptions.from_dict({"input_path": str(old), "output_dir": str(new), **raw_options})
     titles: dict[str, str | None] = {}
 
     def title(text: str) -> str | None:
-        if not payload.get("auto_title"):
+        if not auto_title:
             return None
         digest = hashlib.sha256(text.encode()).hexdigest()
         if digest not in titles:
@@ -93,7 +110,7 @@ def plan_migration(payload: dict) -> dict:
 
     _progress("Preparando a prévia; nenhum arquivo será alterado.")
     jobs = reorganize.plan(old, media_dirs, new, title)
-    if not payload.get("move_original", False):
+    if not move_original:
         for job in jobs:
             job.moves = [move for move in job.moves if move.kind != "original"]
     paths = [move.source for job in jobs for move in job.moves]
@@ -105,14 +122,23 @@ def plan_migration(payload: dict) -> dict:
 def apply_migration(payload: dict) -> dict:
     from .reorganize import Job, Move, apply
 
+    if not isinstance(payload, dict) or not isinstance(payload.get("plan"), dict):
+        raise ValueError("Plano de migração inválido.")
     plan = payload["plan"]
-    saved = plan["marks"]
+    saved = plan.get("marks")
+    raw_jobs = plan.get("jobs")
+    if not isinstance(saved, dict) or not isinstance(raw_jobs, list):
+        raise ValueError("Plano de migração incompleto.")
     if _marks([Path(p) for p in saved]) != saved:
         raise ValueError("Os arquivos mudaram desde a prévia. Gere uma nova prévia antes de aplicar.")
-    jobs = [Job(
-        stem=item["stem"], name=item["name"], job_dir=Path(item["job_dir"]), work_dir=Path(item["work_dir"]),
-        moves=[Move(kind=m["kind"], source=Path(m["source"]), target=Path(m["target"]) if m["target"] else None) for m in item["moves"]],
-    ) for item in plan["jobs"]]
+    jobs = []
+    for item in raw_jobs:
+        if not isinstance(item, dict) or not isinstance(item.get("moves"), list):
+            raise ValueError("Item inválido no plano de migração.")
+        jobs.append(Job(
+            stem=str(item["stem"]), name=str(item["name"]), job_dir=Path(item["job_dir"]), work_dir=Path(item["work_dir"]),
+            moves=[Move(kind=str(m["kind"]), source=Path(m["source"]), target=Path(m["target"]) if m.get("target") else None) for m in item["moves"]],
+        ))
     # Preserva as cópias antigas: a reorganização não precisa apagar dados.
     kept: list[str] = []
     lines = apply(jobs, trash=lambda p: kept.append(f"Cópia preservada: {p}"))
@@ -121,6 +147,8 @@ def apply_migration(payload: dict) -> dict:
 
 
 def run_task(action: str, payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Payload de operação inválido.")
     if action == "backfill":
         return backfill(payload)
     if action == "plan-migration":
@@ -130,11 +158,15 @@ def run_task(action: str, payload: dict) -> dict:
     if action == "pull-model":
         from .summarize import ensure_ollama, pull_model, stop_ollama
 
-        options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **payload.get("options", {})})
-        model = str(payload.get("model", "")).strip()
+        raw_options = payload.get("options", {})
+        if not isinstance(raw_options, dict):
+            raise ValueError("Opções inválidas para baixar modelo.")
+        options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **raw_options})
+        raw_model = payload.get("model")
+        model = raw_model.strip() if type(raw_model) is str else ""
         if not model or any(c.isspace() for c in model):
             raise ValueError("Informe o nome do modelo Ollama, por exemplo qwen3:8b.")
-        _progress("Conectando ao Ollama local...")
+        _progress(f"Conectando ao Ollama em {options.ollama_host}...")
         ok, process = ensure_ollama(options)
         if not ok:
             raise ValueError("Ollama indisponível. Instale e abra o Ollama para baixar modelos.")
@@ -148,7 +180,10 @@ def run_task(action: str, payload: dict) -> dict:
         from .gpu_bench import run
         from .hardware import detect_hardware
 
-        options = JobOptions.from_dict(payload["options"])
+        raw_options = payload.get("options")
+        if not isinstance(raw_options, dict):
+            raise ValueError("Opções inválidas para benchmark.")
+        options = JobOptions.from_dict(raw_options)
         gpu = detect_hardware().graphics
         if gpu is None:
             raise ValueError("Nenhuma placa de vídeo identificada.")

@@ -55,14 +55,39 @@ A fila fica em `~/.lauda/electron-queue.json`. O formato versão 2 inclui itens,
 pausa global e agendamento. A versão anterior em array continua sendo lida;
 antes de convertê-la, o aplicativo salva uma cópia
 `electron-queue.v1-<instante>.backup.json`. Preferências e resultados não mudam
-de formato. Um perfil configurado por `LAUDA_PROFILE_DIR` também é passado ao
-lançamento agendado. Movimentar o clone/executável exige recriar o agendamento,
+de formato. Movimentar o clone/executável exige recriar o agendamento,
 pois a tarefa Windows registra o caminho do aplicativo.
 
 As tarefas têm nomes `LaudaLocal-Queue-<perfil>-<id>`. Ao executar, substituir ou
 cancelar um horário, o aplicativo remove somente a tarefa desse agendamento e
 perfil. Uma falha de remoção é exibida; o identificador persistido impede que
 uma tarefa antiga force o início de um novo agendamento antes da hora.
+
+## Perfis e instância única
+
+O aplicativo adota a regra de **uma instância por perfil**:
+
+- **Resolução do perfil:** `--lauda-profile-dir=<caminho>` tem precedência sobre
+  `LAUDA_PROFILE_DIR`, que tem precedência sobre `~/.lauda`. O caminho é
+  normalizado com `path.resolve` (e comparado sem distinção de maiúsculas/minúsculas
+  no Windows).
+- **Isolamento do Electron (`userData`):** cada perfil recebe seu próprio
+  `userData` em `<appData>/lauda-profiles/<hash-24>` (exceto quando
+  `LAUDA_TEST_USER_DATA` é usado em testes isolados). Como o lock de instância
+  única do Electron (`app.requestSingleInstanceLock`) é vinculado ao `userData`,
+  perfis distintos executam com locks, janelas, filas, históricos e logs
+  independentes.
+- **Execução agendada entre perfis:** manter o perfil A aberto não bloqueia a
+  abertura manual nem o disparo agendado do perfil B pelo Agendador do Windows,
+  porque a tarefa registra `--lauda-profile-dir=<perfil>` e inicia uma instância
+  própria para B.
+- **Disparos duplicados do mesmo perfil:** o lock é verificado antes de abrir
+  janelas ou ler arquivos do perfil. A instância secundária encerra com código 0
+  sem iniciar worker e sem disputar locks de JSON; na instância já aberta desse
+  perfil, `second-instance` foca a janela e só dispara `queue.checkSchedule()` se
+  receber `--run-scheduled-queue=<id>` com o `schedule.id` ativo (sem falha de
+  inicialização). Tokens inválidos, obsoletos ou repetidos após o início da fila
+  são ignorados, evitando segundo worker.
 
 ## Validação
 

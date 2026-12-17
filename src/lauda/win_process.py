@@ -103,3 +103,143 @@ def resume_tree(process: Any) -> bool:
             remaining.append((pid, handle))
     process._lauda_suspended_handles = list(reversed(remaining))
     return not remaining
+
+
+def create_kill_on_close_job() -> int | None:
+    """Cria um Job Object do Windows configurado para encerrar filhos ao fechar."""
+    if sys.platform != 'win32':
+        return None
+    kernel = ctypes.windll.kernel32
+
+    class BasicLimit(ctypes.Structure):
+        _fields_ = [
+            ('PerProcessUserTimeLimit', ctypes.c_int64),
+            ('PerJobUserTimeLimit', ctypes.c_int64),
+            ('LimitFlags', wintypes.DWORD),
+            ('MinimumWorkingSetSize', ctypes.c_size_t),
+            ('MaximumWorkingSetSize', ctypes.c_size_t),
+            ('ActiveProcessLimit', wintypes.DWORD),
+            ('Affinity', ctypes.c_size_t),
+            ('PriorityClass', wintypes.DWORD),
+            ('SchedulingClass', wintypes.DWORD),
+        ]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [
+            ('ReadOperationCount', ctypes.c_uint64),
+            ('WriteOperationCount', ctypes.c_uint64),
+            ('OtherOperationCount', ctypes.c_uint64),
+            ('ReadTransferCount', ctypes.c_uint64),
+            ('WriteTransferCount', ctypes.c_uint64),
+            ('OtherTransferCount', ctypes.c_uint64),
+        ]
+
+    class ExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ('BasicLimitInformation', BasicLimit),
+            ('IoInfo', IoCounters),
+            ('ProcessMemoryLimit', ctypes.c_size_t),
+            ('JobMemoryLimit', ctypes.c_size_t),
+            ('PeakProcessMemoryUsed', ctypes.c_size_t),
+            ('PeakJobMemoryUsed', ctypes.c_size_t),
+        ]
+
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        kernel.CloseHandle(job)
+        return None
+    return int(job)
+
+
+def assign_process_to_job(job: int | None, process: Any) -> bool:
+    """Associa um Popen a um Job Object existente, se disponível."""
+    if sys.platform != 'win32' or not job:
+        return False
+    handle = getattr(process, '_handle', None)
+    if not handle:
+        return False
+    kernel = ctypes.windll.kernel32
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    return bool(kernel.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))))
+
+
+def assign_self_to_kill_on_close_job() -> int | None:
+    """Associa o processo atual a um Job Object para encerrar descendentes ao morrer."""
+    if sys.platform != 'win32':
+        return None
+    job = create_kill_on_close_job()
+    if not job:
+        return None
+    kernel = ctypes.windll.kernel32
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    if not kernel.AssignProcessToJobObject(wintypes.HANDLE(job), kernel.GetCurrentProcess()):
+        close_job(job)
+        return None
+    return job
+
+
+def close_job(job: int | None) -> None:
+    """Fecha o handle de um Job Object criado por `create_kill_on_close_job`."""
+    if sys.platform != 'win32' or not job:
+        return
+    kernel = ctypes.windll.kernel32
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle(wintypes.HANDLE(job))
+
+
+def wait_for_pid_exit(pid: int) -> bool:
+    """Bloqueia até que o processo `pid` encerre (Windows). Retorna False se não aplicável."""
+    if sys.platform != 'win32' or pid <= 0:
+        return False
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return True  # Já não existe ou inacessível.
+    try:
+        kernel.WaitForSingleObject(handle, 0xFFFFFFFF)
+        return True
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def terminate_descendants(root_pid: int) -> None:
+    """Encerra todos os descendentes de `root_pid` no Windows (folhas antes dos pais)."""
+    if sys.platform != 'win32' or root_pid <= 0:
+        return
+    try:
+        pids = _children(root_pid)
+    except OSError:
+        return
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.TerminateProcess.restype = wintypes.BOOL
+    kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    for pid in reversed(pids):
+        if pid == root_pid:
+            continue
+        handle = kernel.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
+        if handle:
+            try:
+                kernel.TerminateProcess(handle, 1)
+            finally:
+                kernel.CloseHandle(handle)

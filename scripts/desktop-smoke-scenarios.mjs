@@ -1,0 +1,1150 @@
+// Real renderer -> preload -> IPC -> supervisor -> Python pipeline, no models.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { terminateTree } from '../dist/electron/process-tree.js';
+import { profileHash, resolveProfileUserDataDir } from '../dist/electron/profile-instance.js';
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const temporary = process.env.LAUDA_SMOKE_ROOT;
+if (!temporary || path.dirname(path.resolve(temporary)) !== path.resolve(os.tmpdir()) || !path.basename(temporary).startsWith('lauda-smoke-')) {
+  throw new Error('Execute npm run test:desktop para criar fixtures isoladas.');
+}
+const appData = path.join(temporary, 'app-data'); fs.mkdirSync(appData);
+const userData = profile => resolveProfileUserDataDir(appData, profile);
+const python = process.env.LAUDA_PYTHON || path.join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron');
+const children = [], sockets = [];
+const reliability = process.argv.includes('--run02');
+const run03 = process.argv.includes('--run03');
+const run04 = process.argv.includes('--run04');
+const run05 = process.argv.includes('--run05');
+const run06 = process.argv.includes('--run06');
+const run09 = process.argv.includes('--run09');
+const run10 = process.argv.includes('--run10');
+const run11 = process.argv.includes('--run11');
+const run12 = process.argv.includes('--run12');
+const run13 = process.argv.includes('--run13');
+const run14 = process.argv.includes('--run14');
+const run15 = process.argv.includes('--run15');
+const run16 = process.argv.includes('--run16');
+let diagnosticServer;
+const inspect = reliability || run03 || run04;
+const deadline = Date.now() + 120000;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(fn, label = '') {
+  while (Date.now() < deadline) { const value = await fn(); if (value) return value; await sleep(100); }
+  throw new Error(`Timeout de 120s do harness Electron/Python${label ? ': ' + label : '.'}`);
+}
+function launch(profile, extra = [], extraEnv = {}) {
+  const env = {...process.env, LAUDA_PYTHON:python, LAUDA_PROFILE_DIR:profile, LAUDA_TEST_APP_DATA:appData, LAUDA_TEST_HIDE:'1', LAUDA_OFFLINE:'1', HF_HUB_OFFLINE:'1', PYTHONUTF8:'1', ...extraEnv};
+  delete env.LAUDA_TEST_USER_DATA;
+  env.LAUDA_MODELS_DIR = path.join(temporary, 'models');
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(electron, [root, '--remote-debugging-port=0',...(inspect ? ['--inspect=0'] : []),...extra], {cwd:root,env,windowsHide:true,detached:process.platform !== 'win32',stdio:['ignore','pipe','pipe']});
+  child.stdout.resume();
+  if (child.pid) process.send?.({type: 'group-start', pid: child.pid});
+  child.once('exit', () => { if (process.connected) process.send?.({type: 'group-exit', pid: child.pid}); });
+  child.on('error', error => { child.failure = error; });
+  child.stderr.on('data', chunk => { child.logs = ((child.logs || '') + chunk).slice(-8000); child.inspector ||= child.logs.match(/Debugger listening on (ws:\/\/\S+)/)?.[1]; });
+  children.push(child); return child;
+}
+async function connect(profile, child) {
+  const port = await until(() => {
+    if (child.failure || child.exitCode !== null) throw new Error(String(child.failure || child.logs || child.exitCode));
+    try { return Number(fs.readFileSync(path.join(userData(profile),'DevToolsActivePort'),'utf8').split('\n')[0]); } catch { return null; }
+  });
+  const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`, {signal: AbortSignal.timeout(5000)})).json()).find(t => t.type === 'page' && t.url.startsWith('file:')));
+  const evaluate = await connectSocket(target.webSocketDebuggerUrl);
+  await until(() => evaluate('Boolean(window.laudaAPI && document.querySelector("button"))'));
+  return evaluate;
+}
+async function connectSocket(url) {
+  const socket = new WebSocket(url); sockets.push(socket);
+  await new Promise((resolve,reject) => { socket.addEventListener('open',resolve,{once:true}); socket.addEventListener('error',reject,{once:true}); });
+  let id = 0; const pending = new Map();
+  socket.addEventListener('message', event => { const value = JSON.parse(event.data); if (value.id && pending.has(value.id)) { pending.get(value.id)(value); pending.delete(value.id); } });
+  async function evaluate(expression) {
+    const key = ++id;
+    const reply = new Promise(resolve => pending.set(key,resolve));
+    socket.send(JSON.stringify({id:key,method:'Runtime.evaluate',params:{expression,awaitPromise:true,returnByValue:true}}));
+    let timer;
+    const response = await Promise.race([reply,new Promise((_,reject) => { timer = setTimeout(() => reject(new Error(`CDP timeout: ${expression.slice(0,80)}`)),15000); })]).finally(() => clearTimeout(timer));
+    if (response.error || response.result?.exceptionDetails) throw new Error(JSON.stringify(response));
+    return response.result.result.value;
+  }
+  return evaluate;
+}
+try {
+  const ffmpeg = execFileSync(python,['-c','from lauda.ffmpeg_tools import resolve_tools; print(resolve_tools().ffmpeg)'],{cwd:root,encoding:'utf8',windowsHide:true}).trim();
+  const media = ['first.mp4','second.mp4'].map(name => path.join(temporary,name));
+  execFileSync(ffmpeg,['-y','-v','error','-f','lavfi','-i','color=c=black:s=64x64:d=1','-c:v','mpeg4',media[0]],{windowsHide:true}); fs.copyFileSync(media[0],media[1]);
+  const profile = path.join(temporary,'profile-a'), otherProfile = path.join(temporary,'profile-b');
+  const gate = path.join(temporary, 'pause-gate'); fs.mkdirSync(gate);
+  const a = await connect(profile,launch(profile, [], {
+    PYTHONPATH: [path.join(root, 'tests/fixtures/desktop_smoke'), path.join(root, 'src')].join(path.delimiter),
+    LAUDA_SMOKE_GATE: gate,
+  }));
+  const b = await connect(otherProfile,launch(otherProfile));
+  await a(`window.laudaAPI.savePrefs({options:{processing_profile:'cpu_only',ollama_num_ctx:2048}})`);
+  if ((await a('window.laudaAPI.getPrefs()')).options.processing_profile !== 'cpu_only') throw new Error('Preferências não persistiram.');
+  const options = media.map(input_path => ({input_path,output_dir:path.join(temporary,'out'),model:'tiny',device:'cpu',compute_type:'int8',language:'auto',beam_size:1,temperature:0,diarize:false,summarize:false,auto_title:false,visual:false,subtitle_density:'equilibrada',write_vtt:true}));
+  await a(`window.laudaAPI.enqueueJobs(${JSON.stringify(options)})`);
+  if ((await b('window.laudaAPI.getQueue()')).items.length !== 0) throw new Error('Perfis compartilharam fila.');
+  const rejected = await a(`window.laudaAPI.savePrefs({options:{ollama_timeout:-1}}).then(()=>false,()=>true)`);
+  if (!rejected) throw new Error('IPC aceitou opções inválidas.');
+  await a('window.laudaAPI.pauseQueue()');
+  await until(() => a('document.querySelectorAll("li[data-queue-id]").length === 2'));
+  const originalOrder = (await a('window.laudaAPI.getQueue()')).items.map(item => item.id);
+  await a(`document.querySelectorAll('li[data-queue-id]')[1].dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',altKey:true,bubbles:true}))`);
+  await until(async () => (await a('window.laudaAPI.getQueue()')).items[0].id === originalOrder[1]);
+  await until(() => a(`document.querySelector('li[data-queue-id]')?.dataset.queueId === ${JSON.stringify(originalOrder[1])}`));
+  await a(`document.querySelector('button[aria-label^="Descer "]').click()`);
+  await until(async () => (await a('window.laudaAPI.getQueue()')).items[0].id === originalOrder[0]);
+  const ids = (await a('window.laudaAPI.getQueue()')).items.map(item => item.id).reverse();
+  await a(`window.laudaAPI.reorderQueue(${JSON.stringify(ids)})`);
+  const schedule = {startsAt:new Date(Date.now()+3600000).toISOString(),launchWhenClosed:false,wakeComputer:false};
+  await a(`window.laudaAPI.scheduleQueue(${JSON.stringify(schedule)})`);
+  await a('window.laudaAPI.cancelQueueSchedule()');
+  for (const [label,title] of [['Relatório','Relatório'],['Log','Registro'],['Transcrição','Transcrição'],['Legendas','Legendas'],['Arquivos','Arquivos'],['Configurações','Configurações'],['Desempenho','Desempenho'],['Ajuda','Ajuda'],['Novo trabalho','Novo Trabalho']]) {
+    await a(`[...document.querySelectorAll('nav button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+    await until(() => a(`document.querySelector('header h2')?.textContent === ${JSON.stringify(title)}`));
+  }
+  const duplicate = launch(profile,['--run-scheduled-queue=invalid-token']);
+  await until(() => duplicate.exitCode !== null);
+  const broken = { ...options[0], input_path:path.join(temporary,'missing.mp4') };
+  await a(`window.laudaAPI.enqueueJobs([${JSON.stringify(broken)}])`);
+  const beforeStart = await a('window.laudaAPI.getQueue()');
+  const errorId = beforeStart.items.find(item => item.options.input_path === broken.input_path).id;
+  await a(`window.laudaAPI.reorderQueue(${JSON.stringify([errorId,...beforeStart.items.filter(item => item.id !== errorId).map(item => item.id)])})`);
+  const startsAt = new Date(Date.now() + 2000).toISOString();
+  const scheduled = await a(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(startsAt)},launchWhenClosed:false,wakeComputer:false})`);
+  if (!scheduled.schedule?.id || scheduled.activeId || scheduled.running) throw new Error('Agendamento não aguardou o horário.');
+  await until(() => fs.existsSync(path.join(gate, 'entered.jsonl')) && fs.existsSync(path.join(gate, 'pulse')));
+  const entered = JSON.parse(fs.readFileSync(path.join(gate, 'entered.jsonl'), 'utf8').trim());
+  if (entered.at < Date.parse(startsAt)) throw new Error('Worker iniciou antes do horário agendado.');
+  await until(async () => (await a('window.laudaAPI.getQueue()')).items.find(item => item.id === errorId)?.status === 'error');
+  await a(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Pausar fila').click()`);
+  const paused = await until(async () => {
+    const value = await a('window.laudaAPI.getQueue()');
+    return value.paused && value.items.find(item => item.id === value.activeId)?.status === 'paused' ? value : null;
+  });
+  const pulse = fs.statSync(path.join(gate, 'pulse')).size;
+  fs.writeFileSync(path.join(gate, 'release'), 'ok');
+  await sleep(400);
+  if (fs.statSync(path.join(gate, 'pulse')).size !== pulse || (await a('window.laudaAPI.getQueue()')).activeId !== paused.activeId) {
+    throw new Error('Worker avançou apesar da pausa confirmada.');
+  }
+  // Releasing the gate while suspended must not let ffprobe or the next job run.
+  try { process.kill(entered.pid, 0); } catch { throw new Error('Pausa encerrou o worker em vez de suspendê-lo.'); }
+  await until(() => a(`[...document.querySelectorAll('button')].some(button => button.textContent === 'Retomar fila' && !button.disabled)`));
+  await a(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Retomar fila').click()`);
+  const state = await until(async () => { const state = await a('window.laudaAPI.getQueue()'); return !state.running && !state.activeId ? state : null; });
+  if (state.items.filter(item => item.status === 'done').length !== 2 || state.items.find(item => item.id === errorId)?.status !== 'error') throw new Error(JSON.stringify(state));
+  if (fs.readFileSync(path.join(gate, 'entered.jsonl'), 'utf8').trim().split('\n').length !== 1) throw new Error('Retomada reiniciou o worker.');
+  for (const item of state.items.filter(item => item.status === 'done')) if (!item.outputs?.['data.json'] || !fs.existsSync(item.outputs['data.json'])) throw new Error('JSON ausente.');
+  const profileChild = children[0]; await terminateTree(profileChild); await until(() => profileChild.exitCode !== null);
+  fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
+  const reopenedChild = launch(profile);
+  const reopened = await connect(profile,reopenedChild);
+  if ((await reopened('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'done').length !== 2 || (await reopened('window.laudaAPI.getPrefs()')).options.processing_profile !== 'cpu_only') throw new Error('Reabertura perdeu estado confirmado.');
+  if (duplicate.exitCode !== 0) throw new Error('Instância duplicada terminou com erro.');
+  const report = {status:'aprovado',scope:'IPC Electron/Python com vídeo sintético sem áudio; pausa com gate no ffprobe; sem inferência/homologação AMD',completed:2,isolatedErrors:1,profiles:2,invalidPayloadRejected:rejected,duplicateExit:duplicate.exitCode,reopened:true,pages:9,keyboardReorder:true,buttonReorder:true,scheduledStart:true,workerSuspended:true,resumedSameWorker:true};
+  if (run16) {
+    if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
+    const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
+    const speech = path.resolve(process.env.LAUDA_CPU_TEST_MEDIA);
+    const originalHash = createHash('sha256').update(fs.readFileSync(speech)).digest('hex');
+    const inputs = ['run16-first.wav','run16-second.wav'].map(name => {
+      const target = path.join(temporary,name); fs.copyFileSync(speech,target); return target;
+    });
+    const host = process.env.LAUDA_OLLAMA_TEST_HOST || 'http://127.0.0.1:11434';
+    await reopened('window.laudaAPI.savePrefs('+JSON.stringify({ollama_model:process.env.LAUDA_OLLAMA_TEST_MODEL,ollama_think:'off',options:{processing_profile:'auto',device:'cpu',ollama_device:'auto',ollama_allow_fallback:false,ollama_unload:true,ollama_num_ctx:2048,cpu_threads:4,ollama_timeout:120,ollama_title_timeout:60,ollama_host:host}})+')');
+    const jobs = inputs.map(input_path => ({...options[0],input_path,model,language:'en',processing_profile:'auto',device:'cpu',summarize:true,auto_title:true}));
+    await reopened('window.laudaAPI.enqueueJobs('+JSON.stringify(jobs)+')');
+    const captured = (await reopened('window.laudaAPI.getQueue()')).items.filter(item=>item.status==='pending');
+    if (captured.length !== 2 || captured.some(item=>item.options.device !== 'cpu' || item.options.processing_profile !== 'auto' || item.options.ollama_device !== 'auto' || item.options.ollama_model !== process.env.LAUDA_OLLAMA_TEST_MODEL)) throw new Error('Políticas ASR/Ollama não são independentes.');
+    await reopened('window.laudaAPI.startQueue()');
+    const done = await until(async () => {
+      const queue = await reopened('window.laudaAPI.getQueue()');
+      return !queue.running && !queue.activeId ? queue.items.filter(item=>captured.some(c=>c.id===item.id)) : null;
+    }, 'RUN-16 duas entradas reais');
+    if (done.length !== 2 || new Set(done.map(item=>item.outputs?.['data.json'])).size !== 2) throw new Error('Fila duplicou/perdeu resultados.');
+    const results = done.map(item=>{
+      if (item.status !== 'done') throw new Error(JSON.stringify(item));
+      const data = JSON.parse(fs.readFileSync(item.outputs['data.json'],'utf8'));
+      if (!data.text.trim() || !data.summary.available || data.partial_failures.length || data.processing.device !== 'cpu') throw new Error('ASR/resumo incompletos: '+JSON.stringify(data.partial_failures));
+      const calls = [...data.summary.runtime.calls,...data.processing.title_runtime.calls];
+      if (calls.length < 2 || calls.some(call=>call.device !== (process.env.LAUDA_OLLAMA_EXPECT_DEVICE || 'gpu') || !call.generation_completed || !call.unload?.requested)) throw new Error('Inferência/descarga Ollama não confirmada.');
+      for (const key of ['report.txt','transcript.txt','data.json','srt','vtt','zip']) if (!fs.statSync(item.outputs[key]).size) throw new Error('Formato ausente: '+key);
+      if (!data.segments.length || data.segments.some(seg=>!(seg.start >= 0 && seg.end > seg.start && seg.end <= data.probe.duration))) throw new Error('Tempos ASR inválidos.');
+      return {id:item.id,asr:data.processing.device,ollama:calls.map(call=>call.device),options:data.processing.effective_options,stages:data.processing.stages};
+    });
+    const loaded = await (await fetch(host+'/api/ps',{signal:AbortSignal.timeout(5000)})).json();
+    if (!Array.isArray(loaded.models) || loaded.models.some(item=>item.name===process.env.LAUDA_OLLAMA_TEST_MODEL)) throw new Error('Modelo Ollama retido após segundo job.');
+    if (createHash('sha256').update(fs.readFileSync(speech)).digest('hex') !== originalHash) throw new Error('Mídia original alterada.');
+    report.run16 = {status:'aprovado',completed:done.length,asrCpuExplicit:true,ollamaAutomatic:true,modelAbsentAfterQueue:true,sourcePreserved:true,results,scope:'Fila Electron/preload/IPC/Python real; ASR CPU + Ollama GPU. Fabricante/backend correlacionados separadamente por logs no ensaio Python.'};
+  }
+
+  if (run15) {
+    let vram = 50;
+    let installed = true;
+    diagnosticServer = createServer((req, res) => {
+      const name = installed ? 'chosen:1' : 'other:1';
+      const payload = req.url === '/api/version' ? {version:'run15-fixture'}
+        : req.url === '/api/tags' ? {models:[{name}]}
+        : req.url === '/api/ps' ? {models:[{name,size:100,size_vram:vram,context_length:2048,details:{quantization_level:'Q4_K_M'}}]}
+        : {details:{quantization_level:'Q4_K_M'},model_info:{'fixture.context_length':4096}};
+      res.writeHead(200, {'Content-Type':'application/json'}); res.end(JSON.stringify(payload));
+    });
+    await new Promise(resolve => diagnosticServer.listen(0, '127.0.0.1', resolve));
+    await reopened(`window.laudaAPI.savePrefs({options:{ollama_host:'http://127.0.0.1:${diagnosticServer.address().port}',ollama_model:'chosen:1',ollama_allow_fallback:false}})`);
+    await reopened(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    const states = [];
+    for (const [bytes, expected] of [[50,'misto'],[0,'cpu'],[100,'gpu'],[null,'desconhecido']]) {
+      vram = bytes;
+      await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Verificar').click()`);
+      await until(() => reopened(`document.querySelector('[aria-label="Diagnóstico Ollama"]')?.textContent.includes('chosen:1: ${expected};')`), `RUN-15 alocação ${expected}`);
+      const text = await reopened(`document.querySelector('[aria-label="Diagnóstico Ollama"]').textContent`);
+      if (!text.includes('Inferência nesta consulta: não testada') || !text.includes('fabricante: não verificável') || !text.includes('contexto: 2048')) throw new Error('RUN-15 confunde alocação, fabricante ou inferência.');
+      states.push(expected);
+    }
+    installed = false;
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Verificar').click()`);
+    await until(() => reopened(`document.querySelector('[aria-label="Estado do modelo preferido"]')?.textContent.includes('não instalado')`), 'RUN-15 preferido ausente');
+    await new Promise(resolve => diagnosticServer.close(resolve)); diagnosticServer = null;
+    const missing = await reopened('window.laudaAPI.listOllamaModels()');
+    if (missing.available || missing.diagnosis.selected_models[0].state !== 'não verificável') throw new Error('RUN-15 servidor ausente parece apto.');
+    report.run15 = {allocationStates:states,unrelatedModelNotReady:true,serverAbsentUnknown:true,inferenceNotClaimed:true,scope:'HTTP sintético pelo renderer/preload/IPC/Python; inferência real registrada separadamente.'};
+  }
+  if (run13) {
+    await reopened(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    const label = 'Janelas ASR para retomada (0 = contínuo)';
+    await until(() => reopened(`Boolean(document.querySelector('[aria-label=${JSON.stringify(label)}]'))`));
+    await reopened(`(() => { const input = document.querySelector('[aria-label=${JSON.stringify(label)}]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'30'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Salvar configurações').click()`);
+    await until(async () => (await reopened('window.laudaAPI.getPrefs()')).options.asr_chunk_seconds === 30);
+    if (!await reopened(`window.laudaAPI.savePrefs({options:{asr_chunk_seconds:15}}).then(()=>false,()=>true)`)) throw new Error('IPC aceitou janela menor que 30s.');
+    await reopened(`window.laudaAPI.enqueueJobs([${JSON.stringify(options[0])}])`);
+    const pending = (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.status === 'pending');
+    if (pending?.options.asr_chunk_seconds !== 30) throw new Error('Fila perdeu janela salva.');
+    await reopened('window.laudaAPI.savePrefs({options:{asr_chunk_seconds:60}})');
+    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
+    const windowed = await connect(profile,launch(profile));
+    if ((await windowed('window.laudaAPI.getPrefs()')).options.asr_chunk_seconds !== 60) throw new Error('Reabertura perdeu preferência.');
+    if ((await windowed('window.laudaAPI.getQueue()')).items.find(item => item.id === pending.id)?.options.asr_chunk_seconds !== 30) throw new Error('Reabertura alterou janela capturada.');
+    await windowed('window.laudaAPI.startQueue()');
+    const done = await until(async () => {
+      const queue = await windowed('window.laudaAPI.getQueue()');
+      return !queue.running && !queue.activeId ? queue.items.find(item => item.id === pending.id) : null;
+    });
+    if (done.status !== 'done') throw new Error(JSON.stringify(done));
+    const data = JSON.parse(fs.readFileSync(done.outputs['data.json'],'utf8'));
+    if (data.processing.effective_options.asr_chunk_seconds !== 30) throw new Error('Worker perdeu janela capturada.');
+    report.run13 = {rendererSaved:true,invalidWindowRejected:true,reopened:true,jobOptionsPreserved:true,workerOptionsRecorded:true,scope:'Contrato Electron/Python com vídeo sem áudio; inferência e retomada reais em test_incremental_asr_real.py.'};
+  }
+  if (run14) {
+    if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-14 exige pesos ASR, fala e Ollama locais explícitos.');
+    const speech = path.join(temporary, 'run14-15min.wav');
+    execFileSync(ffmpeg, ['-y','-v','error','-stream_loop','-1','-i',path.resolve(process.env.LAUDA_CPU_TEST_MEDIA),'-t','900','-ac','1','-ar','16000',speech], {windowsHide:true,timeout:30000});
+    const originalHash = createHash('sha256').update(fs.readFileSync(speech)).digest('hex');
+    const settings = {...options[0],input_path:speech,model:path.resolve(process.env.LAUDA_CPU_TEST_MODEL),
+      language:'en',beam_size:1,asr_chunk_seconds:30,processing_profile:'cpu_only',cpu_threads:2,
+      summarize:true,auto_title:false,ollama_model:process.env.LAUDA_OLLAMA_TEST_MODEL,
+      ollama_host:process.env.LAUDA_OLLAMA_TEST_HOST || 'http://127.0.0.1:11434',
+      ollama_num_ctx:1024,ollama_timeout:1,ollama_allow_fallback:false};
+    const queued = await reopened(`window.laudaAPI.enqueueJobs(${JSON.stringify([settings,{...options[0],summarize:false,auto_title:false}])})`);
+    const active = queued.items.find(item => item.options.input_path === speech);
+    const next = queued.items.find(item => item.status === 'pending' && item.id !== active.id);
+    await reopened('window.laudaAPI.startQueue()');
+    await until(async () => {
+      const item = (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.id === active.id);
+      return item?.stage === 'asr' && item.fraction >= 0.3 && item.fraction < 0.7;
+    }, 'RUN-14 progresso ASR real');
+    const pauseStarted = Date.now();
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Pausar fila').click()`);
+    await until(async () => (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.id === active.id)?.status === 'paused');
+    const pauseMs = Date.now() - pauseStarted;
+    const snapshotFiles = fs.readdirSync(path.join(profile,'checkpoints'),{recursive:true}).filter(name => name.endsWith('asr-windows.json'));
+    if (snapshotFiles.length !== 1) throw new Error('RUN-14 não encontrou snapshot único.');
+    const snapshotPath = path.join(profile,'checkpoints',snapshotFiles[0]);
+    const frozen = fs.readFileSync(snapshotPath,'utf8');
+    const committed = JSON.parse(frozen).windows.length;
+    if (committed < 1 || committed >= 30) throw new Error('RUN-14 sem progresso parcial confirmado.');
+    await sleep(500);
+    if (fs.readFileSync(snapshotPath,'utf8') !== frozen) throw new Error('ASR gravou enquanto pausado.');
+    const resumeStarted = Date.now();
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Retomar fila').click()`);
+    await until(async () => (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.id === active.id)?.status === 'running');
+    const resumeMs = Date.now() - resumeStarted;
+    await reopened('window.laudaAPI.pauseQueue()');
+    await until(async () => (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.id === active.id)?.status === 'paused');
+    const cancelStarted = Date.now();
+    await reopened('window.laudaAPI.cancelJob()');
+    await until(async () => {
+      const queue = await reopened('window.laudaAPI.getQueue()');
+      return !queue.activeId && queue.items.find(item => item.id === active.id)?.status === 'cancelled';
+    });
+    const cancelMs = Date.now() - cancelStarted;
+    const savedWindows = JSON.parse(fs.readFileSync(snapshotPath,'utf8')).windows.length;
+    if (Math.max(pauseMs,resumeMs,cancelMs) >= 5000) throw new Error('RUN-14 controle excedeu limite prévio de 5s.');
+    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
+    const afterRestart = await connect(profile,launch(profile));
+    const restored = await afterRestart('window.laudaAPI.getQueue()');
+    if (!restored.paused || restored.items.find(item => item.id === next.id)?.status !== 'pending' || !fs.existsSync(snapshotPath)) throw new Error('RUN-14 perdeu fila/checkpoint no reinício.');
+    const retry = await afterRestart(`window.laudaAPI.enqueueJobs([${JSON.stringify(settings)}])`);
+    const retryId = retry.items.find(item => item.status === 'pending' && item.options.input_path === speech).id;
+    await afterRestart(`window.laudaAPI.reorderQueue(${JSON.stringify([retryId,next.id])})`);
+    await afterRestart(`window.run14Events=[]; window.laudaAPI.onQueueChanged(queue => {const item=queue.items.find(item=>item.id===${JSON.stringify(retryId)}); if(item) window.run14Events.push({stage:item.stage,message:item.message});});`);
+    await afterRestart('window.laudaAPI.startQueue()');
+    const finished = await until(async () => {const queue=await afterRestart('window.laudaAPI.getQueue()'); return !queue.running && !queue.activeId ? queue : null;}, 'RUN-14 conclusão após reinício');
+    const done = finished.items.find(item => item.id === retryId);
+    if (done?.status !== 'done' || finished.items.find(item => item.id === next.id)?.status !== 'done') throw new Error(JSON.stringify(finished));
+    const recovered = await afterRestart('window.run14Events.filter(event=>event.message.endsWith("recuperada")).length');
+    if (recovered < savedWindows) throw new Error(`RUN-14 só recuperou ${recovered}/${savedWindows} janelas.`);
+    const result = JSON.parse(fs.readFileSync(done.outputs['data.json'],'utf8'));
+    if (!result.text || result.summary.available || !result.partial_failures.some(note => note.startsWith('Resumo:') && note.toLowerCase().includes('prazo'))) throw new Error('RUN-14 timeout real não preservou ASR/falha parcial.');
+    for (const key of ['report.txt','transcript.txt','data.json','srt','vtt','zip']) if (!fs.statSync(done.outputs[key]).size) throw new Error(`RUN-14 artefato vazio: ${key}`);
+    if (createHash('sha256').update(fs.readFileSync(speech)).digest('hex') !== originalHash) throw new Error('RUN-14 alterou original.');
+    if (new Set(result.segments.map(segment=>segment.id)).size !== result.segments.length || result.segments.some(segment=>segment.start < 0 || segment.end > 900 || segment.end <= segment.start)) throw new Error('RUN-14 segmentos duplicados/tempos inválidos.');
+    report.run14 = {pauseMs,resumeMs,cancelMs,controlLimitMs:5000,savedWindows,recovered,
+      durationSeconds:900,restarted:true,nextJobCompleted:true,originalPreserved:true,
+      timeoutPreservedAsr:true,formats:6,scope:'Inferência real CPU tiny/2 threads e timeout Ollama real; máquina de 32 GB, sem homologação de 8/16 GB.'};
+  }
+  if (run12) {
+    // Synthetic saved ASR; every control, IPC, supervisor and HTTP request is real.
+    let mode = 'hang', chats = 0;
+    const connections = new Set();
+    diagnosticServer = createServer((req,res) => {
+      req.resume();
+      const send = (value,code=200) => {res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+      if (req.url === '/api/chat') {
+        chats++;
+        if (mode === 'hang') return;
+        if (mode === 'title-error') return send({error:'fixture title failed'},500);
+        return send({model:'fixture:1',done:true,message:{content:JSON.stringify({resumo:'Resumo válido preservado.',titulo:'Projeto local'})}});
+      }
+      send(req.url === '/api/tags' ? {models:[{name:'fixture:1'}]} : req.url === '/api/ps' ? {models:[]} : {});
+    });
+    diagnosticServer.on('connection', socket => { connections.add(socket); socket.on('close',()=>connections.delete(socket)); });
+    await new Promise(resolve => diagnosticServer.listen(0,'127.0.0.1',resolve));
+    const host = `http://127.0.0.1:${diagnosticServer.address().port}`;
+    const savedItems = state.items.filter(item => item.status === 'done');
+    const originals = savedItems.map(item => createHash('sha256').update(fs.readFileSync(item.options.input_path)).digest('hex'));
+    const text = 'A equipe decidiu revisar as legendas e preparar o manual do projeto local. '.repeat(4);
+    for (const item of savedItems) {
+      const file = item.outputs['data.json'], data = JSON.parse(fs.readFileSync(file,'utf8'));
+      data.text = text; data.segments = [{id:0,start:0,end:2,text}]; data.partial_failures = [];
+      data.summary = {available:true,summary:'Resumo anterior válido',runtime:{}};
+      fs.writeFileSync(file,JSON.stringify(data));
+    }
+    await reopened('window.laudaAPI.savePrefs('+JSON.stringify({ollama_model:'fixture:1',ollama_think:'off',options:{ollama_host:host,ollama_allow_fallback:false,ollama_timeout:30,ollama_title_timeout:2,ollama_retries:2}})+')');
+    const retryOptions = savedItems.map(item => ({...item.options,postprocess_from:item.outputs['data.json'],summarize:true,auto_title:false,move_original:false}));
+    await reopened('window.laudaAPI.enqueueJobs('+JSON.stringify(retryOptions)+')');
+    await reopened('window.laudaAPI.startQueue()');
+    await until(()=>chats === 1,'RUN-12 inferência HTTP em andamento');
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Pausar fila').click()`);
+    const paused = await until(async()=>{const q=await reopened('window.laudaAPI.getQueue()');return q.paused && q.items.find(i=>i.id===q.activeId)?.message.includes('Ollama executa') ? q : null;},'RUN-12 pausa recusada no servidor');
+    const cancelledId = paused.activeId;
+    if (paused.items.find(item=>item.id===cancelledId).status !== 'running' || chats !== 1) throw new Error('Pausa duplicou ou suspendeu inferência remota.');
+    await reopened('window.laudaAPI.startQueue()'); mode='valid';
+    const cancelStarted=Date.now();
+    await reopened('window.laudaAPI.cancelJob()');
+    const after = await until(async()=>{const q=await reopened('window.laudaAPI.getQueue()');return !q.running&&!q.activeId?q:null;},'RUN-12 cancelar e avançar');
+    const cancelled=after.items.find(item=>item.id===cancelledId);
+    if (cancelled.status !== 'cancelled' || !cancelled.message.includes('não confirmada') || !cancelled.outputs?.['data.json'] || chats !== 2) throw new Error('Cancelamento perdeu aviso/ASR ou duplicou inferência: '+JSON.stringify(after));
+    const cancelMs=Date.now()-cancelStarted;
+    // The following job includes startup and metadata; allow 8s for this complete sequence.
+    if (cancelMs > 8000) throw new Error('Cancelamento/avanço demorou '+cancelMs+'ms.');
+    const successful=after.items.filter(item=>item.options.postprocess_from&&item.status==='done').at(-1);
+    const summary=JSON.parse(fs.readFileSync(successful.outputs['data.json'],'utf8')).summary;
+    if (!summary.available || summary.summary !== 'Resumo válido preservado.') throw new Error('Próximo job não concluiu.');
+    await reopened('window.laudaAPI.clearFinished()');
+    await reopened('window.laudaAPI.enqueueJobs('+JSON.stringify([retryOptions[1]])+')');
+    mode='valid'; await reopened('window.laudaAPI.startQueue()');
+    const base=await until(async()=>{const q=await reopened('window.laudaAPI.getQueue()');return !q.running&&!q.activeId?q.items[0]:null;});
+    mode='title-error';
+    await until(()=>reopened(`!!document.querySelector('[data-queue-id="${base.id}"]')`));
+    await reopened(`[...document.querySelector('[data-queue-id="${base.id}"]').querySelectorAll('button')].find(b=>b.textContent==='Repetir título').click()`);
+    const failed=await until(async()=>{const q=await reopened('window.laudaAPI.getQueue()');return q.items.length===2&&!q.running&&!q.activeId?q.items.at(-1):null;},'RUN-12 repetir título');
+    const data=JSON.parse(fs.readFileSync(failed.outputs['data.json'],'utf8'));
+    if (failed.status!=='done'||!failed.message.includes('Concluído com avisos')||!data.summary.available||data.summary.summary!==summary.summary||data.text!==text) throw new Error('Falha do título perdeu resumo/ASR/aviso.');
+    for (let i=0;i<savedItems.length;i++) if (createHash('sha256').update(fs.readFileSync(savedItems[i].options.input_path)).digest('hex')!==originals[i]) throw new Error('Repetição alterou original.');
+    for (const connection of connections) connection.destroy();
+    report.run12={cancelledWithRemoteWarning:true,earlyOutputsPreserved:true,pauseHonest:true,nextJobCompleted:true,noDuplicateInference:true,titleRetryFromRenderer:true,partialFailureVisible:true,summaryAndOriginalPreserved:true,cancelAndNextJobMs:cancelMs,scope:'ASR sintético salvo; falhas HTTP de fixture, sem homologação CPU/AMD'};
+  }
+  if (run11) {
+    const real = !!(process.env.LAUDA_OLLAMA_TEST_MODEL && process.env.LAUDA_CPU_TEST_MODEL && process.env.LAUDA_CPU_TEST_MEDIA);
+    const reserve = process.env.LAUDA_OLLAMA_TEST_MODEL || 'fixture:1';
+    const preferred = 'lauda-run11-inexistente:fixture';
+    await reopened(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    await until(() => reopened(`!!document.querySelector('[aria-label="Modelo preferido"]')`));
+    const fields = {'Modelo preferido':preferred,'Modelo de reserva':reserve,'Contexto (tokens; 0 = automático)':'2048','Prazo total do resumo (s; 0 = automático)':'120','Prazo do título (s)':'60','Repetições por modelo (0 a 2)':'0','Threads por motor (0 = limite de CPU)':'4'};
+    for (const [label,value] of Object.entries(fields)) await reopened(`(() => {const input = document.querySelector('[aria-label=${JSON.stringify(label)}]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)}); input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await reopened(`(() => {const select = document.querySelector('[aria-label="Raciocínio do resumo"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'off'); select.dispatchEvent(new Event('change',{bubbles:true})); const toggle = [...document.querySelectorAll('label')].find(item => item.textContent.startsWith('Permitir troca para a reserva instalada'))?.querySelector('input'); if (!toggle) throw new Error('Política de reserva ausente'); if (toggle.checked) toggle.click();})()`);
+    await reopened(`[...document.querySelectorAll('label')].find(item => item.textContent.startsWith('Permitir troca para a reserva instalada')).querySelector('input').click()`);
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Salvar configurações').click()`);
+    await until(async () => (await reopened('window.laudaAPI.getPrefs()')).ollama_model === preferred, 'RUN-11 salvar pela interface');
+    const saved = await reopened('window.laudaAPI.getPrefs()');
+    if (saved.options.ollama_num_ctx !== 2048 || saved.options.ollama_title_timeout !== 60 || saved.options.ollama_fallback_model !== reserve || !saved.options.ollama_allow_fallback) throw new Error('Controles RUN-11 não persistiram: '+JSON.stringify(saved));
+    if (!await reopened('window.laudaAPI.savePrefs({options:{ollama_num_ctx:256}}).then(()=>false,()=>true)')) throw new Error('Contexto inválido aceito.');
+    let inputs = [media[0]], asrModel = 'tiny';
+    if (real) {
+      asrModel = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
+      const audio = path.join(temporary,'run11-audio.wav'); fs.copyFileSync(process.env.LAUDA_CPU_TEST_MEDIA,audio);
+      const video = path.join(temporary,'run11-video.mp4');
+      execFileSync(ffmpeg,['-y','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10','-i',audio,'-shortest','-c:v','mpeg4','-c:a','aac',video],{windowsHide:true,timeout:30000});
+      inputs = [audio,video];
+      const diagnosis = await reopened('window.laudaAPI.listOllamaModels()');
+      if (!diagnosis.models.includes(reserve) || !diagnosis.diagnosis.assessments.some(item => item.model === reserve && item.weights_bytes > 0)) throw new Error('Modelo real/avaliação de memória indisponível.');
+      await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Verificar').click()`);
+      await until(() => reopened(`document.querySelector('[aria-label=${JSON.stringify('Memória do modelo '+reserve)}]')?.textContent.includes('estimativa')`), 'RUN-11 memória visível');
+    }
+    await reopened(`window.laudaAPI.enqueueJobs(${JSON.stringify(inputs.map(input_path => ({...options[0],input_path,model:asrModel,summarize:real,auto_title:real})))})`);
+    const captured = (await reopened('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'pending');
+    await reopened('window.laudaAPI.savePrefs({options:{ollama_num_ctx:4096}})');
+    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
+    const worker = await connect(profile,launch(profile));
+    const queue = await worker('window.laudaAPI.getQueue()');
+    if (captured.length !== inputs.length || captured.some(item => item.options.ollama_num_ctx !== 2048 || item.options.ollama_model !== preferred || item.options.ollama_think !== 'off') || queue.items.filter(item => captured.some(c => c.id === item.id)).some(item => item.options.ollama_num_ctx !== 2048)) throw new Error('Fila/reabertura alterou opções Ollama capturadas.');
+    await worker('window.laudaAPI.startQueue()');
+    const done = await until(async () => {const q = await worker('window.laudaAPI.getQueue()'); return !q.running && !q.activeId ? q.items.filter(item => captured.some(c => c.id === item.id)) : null;}, 'RUN-11 worker');
+    const calls = [];
+    if (new Set(done.map(item => item.outputs?.['data.json'])).size !== done.length) throw new Error('Jobs do ensaio compartilharam o mesmo JSON.');
+    for (const item of done) {
+      if (item.status !== 'done') throw new Error(JSON.stringify(item));
+      const data = JSON.parse(fs.readFileSync(item.outputs['data.json'],'utf8'));
+      if (data.processing.effective_options.input_path !== item.options.input_path) throw new Error('Resultado não corresponde à entrada do job.');
+      if (data.processing.effective_options.ollama_num_ctx !== 2048 || data.processing.effective_options.ollama_model !== preferred) throw new Error('Worker perdeu opções Ollama.');
+      if (real) {
+        if (!data.text.trim() || !data.summary.available || data.partial_failures.length) throw new Error('Pipeline real incompleto: '+JSON.stringify({failures:data.partial_failures,text:data.text,options:data.processing.effective_options}));
+        const evidence = [...data.summary.runtime.calls,...data.processing.title_runtime.calls];
+        if (evidence.length < 2 || evidence.some(c => c.model !== reserve || c.device !== 'cpu' || !c.fallback || c.context_requested !== 2048 || c.think !== false || !c.generation_completed)) throw new Error('Evidência real não confirmou reserva/CPU/contexto/raciocínio.');
+        calls.push(...evidence);
+        for (const key of ['report.txt','transcript.txt','data.json','srt','vtt','zip']) if (!fs.statSync(item.outputs[key]).size) throw new Error('Formato ausente: '+key);
+      }
+    }
+    report.run11 = {uiSettingsSaved:true,invalidContextRejected:true,capturedSettingsAfterRestart:true,workerSettingsRecorded:true,realPipeline:real,completed:done.length,calls};
+  }
+  if (run10) {
+    await reopened(`window.laudaAPI.savePrefs({options:{processing_profile:'auto',device:'cuda',ollama_device:'auto',cpu_threads:2}})`);
+    // App navigation is blocked in production; reopen to hydrate saved prefs.
+    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
+    const settingsChild = launch(profile);
+    const settings = await connect(profile,settingsChild);
+    await settings(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    await until(() => settings(`document.querySelector('[aria-label="Perfil de processamento"]')?.value === 'auto'`), 'RUN-10 configurações');
+    await settings(`(() => { const select = document.querySelector('[aria-label="Perfil de processamento"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'cpu_only'); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    await until(() => settings(`document.querySelector('[aria-label="Dispositivo do Ollama"]')?.disabled && document.querySelector('[aria-label="Dispositivo do Ollama"]').value === 'cpu'`), 'RUN-10 seleção CPU');
+    await settings(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Salvar configurações').click()`);
+    await until(async () => (await settings('window.laudaAPI.getPrefs()')).options.processing_profile === 'cpu_only');
+    await settings(`window.laudaAPI.enqueueJobs([${JSON.stringify({...options[0],device:'cuda'})}])`);
+    const captured = (await settings('window.laudaAPI.getQueue()')).items.find(item => item.status === 'pending');
+    if (!captured || captured.options.processing_profile !== 'cpu_only' || captured.options.cpu_threads !== 2) throw new Error('Fila perdeu o perfil CPU ou threads salvos.');
+    const confirmed = (await settings('window.laudaAPI.getQueue()')).items.filter(item => item.id !== captured.id);
+    if (JSON.stringify(confirmed) !== JSON.stringify(state.items)) throw new Error('Preferências alteraram jobs anteriores.');
+    await settings('window.laudaAPI.savePrefs({options:{cpu_threads:4}})');
+    await terminateTree(settingsChild); await until(() => settingsChild.exitCode !== null);
+    fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
+    const cpuChild = launch(profile);
+    const cpu = await connect(profile,cpuChild);
+    const prefs = await cpu('window.laudaAPI.getPrefs()');
+    const pending = (await cpu('window.laudaAPI.getQueue()')).items.find(item => item.id === captured.id);
+    if (prefs.options.processing_profile !== 'cpu_only' || prefs.options.cpu_threads !== 4 || pending?.options.cpu_threads !== 2 || pending.options.processing_profile !== 'cpu_only') throw new Error('Reabertura alterou opções capturadas pelo job.');
+    await until(() => cpu(`document.querySelector('[aria-label="Dispositivo da transcrição"]')?.disabled && document.querySelector('[aria-label="Dispositivo da transcrição"]').value === 'cpu' && document.body.textContent.includes('Perfil Somente CPU')`));
+    await cpu('window.laudaAPI.startQueue()');
+    const done = await until(async () => {
+      const queue = await cpu('window.laudaAPI.getQueue()');
+      return !queue.running && !queue.activeId ? queue.items.find(item => item.id === captured.id) : null;
+    });
+    if (done.status !== 'done') throw new Error(JSON.stringify(done));
+    const result = JSON.parse(fs.readFileSync(done.outputs['data.json'],'utf8'));
+    if (result.processing.device !== 'cpu' || result.processing.cpu_threads !== 2 || result.processing.effective_options.processing_profile !== 'cpu_only') throw new Error('Worker ignorou perfil/threads capturados.');
+    report.run10 = {cpuProfileSelectedInRenderer:true,ollamaOverrideVisible:true,asrOverrideVisible:true,jobOptionsCaptured:true,reopenedProfile:true,workerOptionsRecorded:true,scope:'contrato real Electron/Python com vídeo sem áudio; não comprova inferência CPU Ollama'};
+    if (process.env.LAUDA_CPU_TEST_MODEL && process.env.LAUDA_CPU_TEST_MEDIA) {
+      const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
+      const speech = path.resolve(process.env.LAUDA_CPU_TEST_MEDIA);
+      if (!fs.statSync(path.join(model,'model.bin')).size || !fs.statSync(speech).size) throw new Error('Modelo/fala locais incompletos; nenhum download será feito.');
+      const audio = path.join(temporary,'cpu-speech.wav'); fs.copyFileSync(speech,audio);
+      const video = path.join(temporary,'cpu-speech.mp4');
+      execFileSync(ffmpeg,['-y','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10','-i',audio,'-shortest','-c:v','mpeg4','-c:a','aac',video],{windowsHide:true,timeout:30000});
+      const speechJobs = [audio,video].map(input_path => ({...options[0],input_path,model,device:'cuda',write_txt:true,write_transcript:true,write_json:true,write_srt:true,write_vtt:true}));
+      async function runSpeechQueue(evaluate) {
+        await evaluate(`window.laudaAPI.enqueueJobs(${JSON.stringify(speechJobs)})`);
+        const ids = (await evaluate('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'pending').map(item => item.id);
+        if (ids.length !== 2) throw new Error('Fila de fala não capturou áudio e vídeo.');
+        await evaluate('window.laudaAPI.startQueue()');
+        const done = await until(async () => {
+          const queue = await evaluate('window.laudaAPI.getQueue()');
+          return !queue.running && !queue.activeId ? queue.items.filter(item => ids.includes(item.id)) : null;
+        }, 'RUN-10 fila ASR real');
+        for (const item of done) {
+          if (item.status !== 'done') throw new Error(JSON.stringify(item));
+          for (const key of ['report.txt','transcript.txt','data.json','srt','vtt','zip']) if (!item.outputs[key] || !fs.statSync(item.outputs[key]).size) throw new Error(`Formato ${key} ausente na fila CPU.`);
+          const data = JSON.parse(fs.readFileSync(item.outputs['data.json'],'utf8'));
+          if (!data.text.trim() || !data.segments.length || data.processing.device !== 'cpu' || data.processing.cpu_threads !== 4 || data.partial_failures.length) throw new Error('Inferência ASR CPU não produziu resultado íntegro: ' + JSON.stringify(data.partial_failures));
+          if (data.segments.some(segment => segment.start < 0 || segment.end <= segment.start)) throw new Error('ASR real devolveu tempos inválidos.');
+        }
+      }
+      await runSpeechQueue(cpu);
+      await terminateTree(cpuChild); await until(() => cpuChild.exitCode !== null);
+      fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
+      const secondCpu = await connect(profile,launch(profile));
+      await runSpeechQueue(secondCpu);
+      report.run10.realAsr = {completed:4,audioAndVideo:true,allFormats:true,offline:true,secondRunAfterRestart:true,device:'cpu',threads:4};
+      report.run10.scope = 'inferência ASR real em CPU, duas filas de áudio/vídeo offline com reinício; resumo/título desligados, sem homologação CPU Ollama';
+    }
+  }
+  if (run09) {
+    const calls = [];
+    diagnosticServer = createServer((req, res) => {
+      calls.push([req.method, req.url]);
+      const body = req.url === '/api/version' ? {version:'fixture-run09'} : req.url === '/api/tags' ? {models:[{name:'fixture:1'}]} : {models:[]};
+      res.writeHead(200, {'Content-Type':'application/json'}); res.end(JSON.stringify(body));
+    });
+    await new Promise(resolve => diagnosticServer.listen(0, '127.0.0.1', resolve));
+    const host = `http://127.0.0.1:${diagnosticServer.address().port}`;
+    await reopened(`window.laudaAPI.savePrefs({limits:{cpu_percent:60,ram_percent:50,gpu_percent:0,vram_percent:80},options:{model:'tiny',ollama_host:${JSON.stringify(host)},summarize:false,auto_title:false}})`);
+    const diagnosis = await reopened('window.laudaAPI.listOllamaModels()');
+    if (diagnosis.diagnosis.endpoint.host !== host || !diagnosis.diagnosis.endpoint.local || diagnosis.models[0] !== 'fixture:1') throw new Error('Destino salvo não chegou ao diagnóstico real.');
+    const hw = await reopened('window.laudaAPI.getHardwareInfo()');
+    const checks = hw.environment.checks;
+    if (checks.find(item => item.item === 'Aceleração ASR')?.path !== 'cpu') throw new Error('Diagnóstico ignorou limite GPU salvo.');
+    if (checks.find(item => item.item === 'Ollama')?.required) throw new Error('Ollama virou obrigatório sem resumo/título.');
+    const changed = await reopened('window.laudaAPI.getHardwareInfo({summarize:true,auto_title:false})');
+    if (!changed.environment.checks.find(item => item.item === 'Ollama')?.required) throw new Error('Diagnóstico ignorou opções da seleção.');
+    if (!await reopened('window.laudaAPI.getHardwareInfo({ollama_host:"file:///bad"}).then(()=>false,()=>true)')) throw new Error('Diagnóstico aceitou opções IPC inválidas.');
+    // Reload to read saved preferences and exercise the initial renderer report.
+    await reopened('location.reload(); true');
+    await until(() => reopened(`document.querySelector('[aria-label="Verificação inicial do ambiente"]')?.textContent.includes(${JSON.stringify(host)})`));
+    const initial = await reopened(`document.querySelector('[aria-label="Verificação inicial do ambiente"]').textContent`);
+    if (!initial.includes('Pesos ASR') || !initial.includes('texto')) throw new Error('Tela inicial omitiu pesos ou destino do texto.');
+    if (calls.some(([method, route]) => method !== 'GET' || !['/api/version','/api/tags','/api/ps'].includes(route))) throw new Error('Diagnóstico fez mutação no serviço.');
+    const count = calls.length;
+    await new Promise(resolve => diagnosticServer.close(resolve)); diagnosticServer = null;
+    const unavailable = await reopened('window.laudaAPI.listOllamaModels()');
+    if (unavailable.available || unavailable.diagnosis.endpoint.host !== host) throw new Error('Serviço ausente perdeu destino ou parece disponível.');
+    report.run09 = {savedEndpointVisible:true,savedLimitsUsed:true,selectionOptionsUsed:true,initialDiagnosticsVisible:true,missingWeightsVisible:true,readOnlyRequests:count,serviceAbsentHandled:true,invalidIpcRejected:true};
+  }
+  if (reliability) {
+    // Inject only through the test inspector; no production fault-injection hooks.
+    const main = await connectSocket(await until(() => reopenedChild.inspector));
+    await reopened(`window.laudaAPI.enqueueJobs(${JSON.stringify(options)})`);
+    const first = (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.status === 'pending').id;
+    await main(`(() => { const fs = process.getBuiltinModule('fs'); globalThis.run02Rename = fs.renameSync; fs.renameSync = (source,target) => { if (target === ${JSON.stringify(path.join(profile,'electron-queue.json'))} && JSON.parse(fs.readFileSync(source,'utf8')).items.some(item => item.id === ${JSON.stringify(first)} && item.status === 'done')) throw new Error('RUN02 escrita recusada no resultado'); return globalThis.run02Rename(source,target); }; return true; })()`);
+    await reopened('window.laudaAPI.startQueue()');
+    const failed = await until(async () => { const value = await reopened('window.laudaAPI.getQueue()'); return !value.activeId && value.paused ? value : null; });
+    if (failed.running || failed.items.find(item => item.id === first)?.status === 'done' || failed.items.filter(item => item.status === 'pending').length !== 1) throw new Error('Falha interna confirmou resultado ou iniciou o próximo job.');
+    await until(() => reopened(`document.querySelector('[role="alert"]')?.textContent.includes('RUN02 escrita recusada')`));
+    const mainLog = path.join(profile,'logs','electron-main.log');
+    if (!fs.readFileSync(mainLog,'utf8').includes('Falha interna do consumidor')) throw new Error('Falha interna sem log persistente.');
+    if (!(await reopened('window.laudaAPI.getLogs()')).appLog.includes('Falha interna do consumidor')) throw new Error('Log principal ausente da tela Registro.');
+    const persisted = JSON.parse(fs.readFileSync(path.join(profile,'electron-queue.json'),'utf8'));
+    if (persisted.items.find(item => item.id === first)?.status === 'done') throw new Error('Resultado recusado persistiu como concluído.');
+    await main(`process.getBuiltinModule('fs').renameSync = globalThis.run02Rename; true`);
+    await reopened(`window.laudaAPI.savePrefs({theme:'escuro'})`);
+    await reopened(`window.laudaAPI.savePrefs({theme:'claro'})`);
+    fs.writeFileSync(path.join(profile,'ui.json'),'{truncated');
+    if ((await reopened('window.laudaAPI.getPrefs()')).theme !== 'escuro') throw new Error('Recuperação não usou backup.');
+    await until(() => reopened(`document.querySelector('[role="alert"]')?.textContent.includes('Recuperado do backup')`));
+    if (JSON.parse(fs.readFileSync(path.join(profile,'ui.json'),'utf8')).theme !== 'escuro' || !fs.readdirSync(profile).some(name => name.startsWith('ui.json.corrupt-'))) throw new Error('Recuperação não preservou corrupção ou não reparou principal.');
+    fs.writeFileSync(path.join(profile,'ui.json'),'{truncated-again');
+    await reopened(`window.laudaAPI.savePrefs({theme:'claro'})`);
+    if ((await reopened('window.laudaAPI.getPrefs()')).theme !== 'claro' || fs.readFileSync(mainLog,'utf8').split('Recuperação do perfil').length < 3) throw new Error('Recuperação durante escrita não foi registrada.');
+    for (const [code,message] of [[`setTimeout(() => { throw new Error('RUN02 exceção global'); }, 0); true`,'RUN02 exceção global'],[`Promise.reject(new Error('RUN02 rejeição global')); true`,'RUN02 rejeição global']]) {
+      await main(code);
+      await until(() => reopened(`document.querySelector('[role="alert"]')?.textContent.includes(${JSON.stringify(message)})`));
+      if (!fs.readFileSync(mainLog,'utf8').includes(message)) throw new Error('Exceção global sem log.');
+    }
+    report.run02 = {consumerErrorVisible:true,unconfirmedResultRejected:true,nextJobHeld:true,backupRecoveryVisible:true,globalErrorsVisible:true};
+  }
+  if (run03) {
+    const isWin = process.platform === 'win32';
+    const schtasks = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe');
+    const profileHash = createHash('sha256').update(path.resolve(profile).toLowerCase()).digest('hex').slice(0, 12);
+    const taskMatcher = new RegExp(`LaudaLocal-Queue-${profileHash}-[a-f0-9-]{36}`, 'gi');
+    const listProfileTasks = () => {
+      if (!isWin) return [];
+      const out = execFileSync(schtasks, ['/Query', '/FO', 'CSV', '/NH'], { windowsHide: true, encoding: 'utf8' });
+      return [...new Set(out.match(taskMatcher) || [])];
+    };
+    const aclEnv = { ...process.env, LAUDA_ACL_FIXTURE: profile };
+    const ps = code => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop'; ${code}`], { env: aclEnv, windowsHide: true, encoding: 'utf8' }).trim();
+    let aclDescriptor = null;
+    try {
+      const main = await connectSocket(await until(() => reopenedChild.inspector));
+      await reopened(`window.laudaAPI.enqueueJobs(${JSON.stringify(options)})`);
+      const s1When = new Date(Date.now() + 3600000).toISOString();
+      const s1State = await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(s1When)},launchWhenClosed:${isWin},wakeComputer:false})`);
+      const s1 = s1State.schedule;
+      if (!s1?.id || (isWin && !s1.taskName)) throw new Error('Agendamento base S1 não foi salvo.');
+      if (isWin && JSON.stringify(listProfileTasks()) !== JSON.stringify([s1.taskName])) throw new Error('Tarefa S1 não foi registrada no Windows.');
+      await until(() => reopened(`document.querySelector('[role="status"]')?.textContent === 'Agendada'`));
+
+      // 1) Disco cheio (ENOSPC) ao escrever electron-queue.json.*.tmp
+      await main(`(() => { const fs = process.getBuiltinModule('fs'); globalThis.run03Open = fs.openSync; globalThis.run03Write = fs.writeFileSync; globalThis.run03Fds = new Set(); fs.openSync = (file, ...rest) => { const fd = globalThis.run03Open(file, ...rest); if (String(file).includes('electron-queue.json.') && String(file).endsWith('.tmp')) globalThis.run03Fds.add(fd); return fd; }; fs.writeFileSync = (target, ...rest) => { if (typeof target === 'number' && globalThis.run03Fds.has(target)) { globalThis.run03Fds.delete(target); throw Object.assign(new Error('ENOSPC: disco cheio simulado'), { code: 'ENOSPC' }); } return globalThis.run03Write(target, ...rest); }; return true; })()`);
+      const enospcWhen = new Date(Date.now() + 5400000).toISOString();
+      const enospcRejected = await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(enospcWhen)},launchWhenClosed:${isWin},wakeComputer:false}).then(()=>false,()=>true)`);
+      await main(`(() => { const fs = process.getBuiltinModule('fs'); fs.openSync = globalThis.run03Open; fs.writeFileSync = globalThis.run03Write; return true; })()`);
+      if (!enospcRejected) throw new Error('Agendamento aceitou escrita com ENOSPC.');
+      await until(() => reopened(`document.querySelector('[role="alert"]')?.textContent.includes('ENOSPC')`));
+      if (isWin && JSON.stringify(listProfileTasks()) !== JSON.stringify([s1.taskName])) throw new Error('Tarefa fantasma criada ou S1 perdida após ENOSPC.');
+      if ((await reopened('window.laudaAPI.getQueue()')).schedule?.id !== s1.id) throw new Error('S1 perdida em memória após ENOSPC.');
+      if (JSON.parse(fs.readFileSync(path.join(profile, 'electron-queue.json'), 'utf8')).schedule?.id !== s1.id) throw new Error('S1 perdida em disco após ENOSPC.');
+
+      // 2) Erro de rename ao atualizar electron-queue.json
+      await main(`(() => { const fs = process.getBuiltinModule('fs'); globalThis.run03Rename = fs.renameSync; fs.renameSync = (src, dst) => { if (dst === ${JSON.stringify(path.join(profile, 'electron-queue.json'))}) throw Object.assign(new Error('EPERM: rename recusado'), { code: 'EPERM' }); return globalThis.run03Rename(src, dst); }; return true; })()`);
+      const renameWhen = new Date(Date.now() + 7200000).toISOString();
+      const renameRejected = await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(renameWhen)},launchWhenClosed:${isWin},wakeComputer:false}).then(()=>false,()=>true)`);
+      await main(`process.getBuiltinModule('fs').renameSync = globalThis.run03Rename; true`);
+      if (!renameRejected) throw new Error('Agendamento aceitou erro de rename.');
+      await until(() => reopened(`document.querySelector('[role="alert"]')?.textContent.includes('EPERM')`));
+      if (isWin && JSON.stringify(listProfileTasks()) !== JSON.stringify([s1.taskName])) throw new Error('Tarefa fantasma ou perda de S1 após erro de rename.');
+
+      // 3) ACL nativa Windows negando criação de arquivos no perfil
+      if (isWin) {
+        aclDescriptor = ps('$acl=[System.IO.Directory]::GetAccessControl($env:LAUDA_ACL_FIXTURE); $acl.Sddl');
+        ps("$acl=[System.IO.Directory]::GetAccessControl($env:LAUDA_ACL_FIXTURE); $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::CreateFiles,[System.Security.AccessControl.AccessControlType]::Deny); $acl.AddAccessRule($rule); [System.IO.Directory]::SetAccessControl($env:LAUDA_ACL_FIXTURE,$acl)");
+        try {
+          const aclWhen = new Date(Date.now() + 8000000).toISOString();
+          const aclRejected = await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(aclWhen)},launchWhenClosed:true,wakeComputer:false}).then(()=>false,()=>true)`);
+          if (!aclRejected) throw new Error('Agendamento aceitou ACL negada.');
+        } finally {
+          aclEnv.LAUDA_ACL_DESCRIPTOR = aclDescriptor;
+          ps('$acl=[System.IO.Directory]::GetAccessControl($env:LAUDA_ACL_FIXTURE); $acl.SetSecurityDescriptorSddlForm($env:LAUDA_ACL_DESCRIPTOR,[System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:LAUDA_ACL_FIXTURE,$acl)');
+          aclDescriptor = null;
+        }
+        if (JSON.stringify(listProfileTasks()) !== JSON.stringify([s1.taskName])) throw new Error('Tarefa fantasma ou perda de S1 após ACL negada.');
+        if ((await reopened('window.laudaAPI.getQueue()')).schedule?.id !== s1.id) throw new Error('S1 perdida após ACL negada.');
+
+        // 4) Falha nativa de registro no schtasks.exe (XML rejeitado)
+        await main(`(() => { const fs = process.getBuiltinModule('fs'); globalThis.run03XmlWrite = fs.writeFileSync; fs.writeFileSync = (target, data, ...rest) => { if (typeof target === 'string' && target.includes('lauda-schedule-') && target.endsWith('queue.xml')) return globalThis.run03XmlWrite(target, '<broken', ...rest); return globalThis.run03XmlWrite(target, data, ...rest); }; return true; })()`);
+        const regWhen = new Date(Date.now() + 9000000).toISOString();
+        const regRejected = await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(regWhen)},launchWhenClosed:true,wakeComputer:false}).then(()=>false,()=>true)`);
+        await main(`process.getBuiltinModule('fs').writeFileSync = globalThis.run03XmlWrite; true`);
+        if (!regRejected) throw new Error('Agendamento aceitou falha nativa de registro.');
+        await until(() => reopened(`document.querySelector('[role="alert"]')?.textContent.includes('Windows não permitiu')`));
+        if (JSON.stringify(listProfileTasks()) !== JSON.stringify([s1.taskName])) throw new Error('S1 alterada após falha de registro.');
+      }
+
+      // 5) Com fila ativa, falha de persistência ao agendar não pausa nem altera running/paused
+      await reopened('window.laudaAPI.cancelQueueSchedule()');
+      if (isWin) await until(() => listProfileTasks().length === 0);
+      for (const item of (await reopened('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'pending')) {
+        await reopened(`window.laudaAPI.removeJob(${JSON.stringify(item.id)})`);
+      }
+      const slowMedia = path.join(temporary, 'slow.mp4');
+      execFileSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=4', '-c:v', 'mpeg4', slowMedia], { windowsHide: true });
+      const slowOpt = { ...options[0], input_path: slowMedia };
+      await reopened(`window.laudaAPI.enqueueJobs([${JSON.stringify(slowOpt)}])`);
+      await reopened('window.laudaAPI.startQueue()');
+      await until(async () => {
+        const current = await reopened('window.laudaAPI.getQueue()');
+        return current.running && current.items.some(item => item.options.input_path === slowMedia && item.status === 'running');
+      });
+      await main(`(() => { const fs = process.getBuiltinModule('fs'); globalThis.run03Open = fs.openSync; globalThis.run03Write = fs.writeFileSync; globalThis.run03Fds = new Set(); fs.openSync = (file, ...rest) => { const fd = globalThis.run03Open(file, ...rest); if (String(file).includes('electron-queue.json.') && String(file).endsWith('.tmp')) globalThis.run03Fds.add(fd); return fd; }; fs.writeFileSync = (target, ...rest) => { if (typeof target === 'number' && globalThis.run03Fds.has(target)) { globalThis.run03Fds.delete(target); throw Object.assign(new Error('ENOSPC: disco cheio em execução'), { code: 'ENOSPC' }); } return globalThis.run03Write(target, ...rest); }; return true; })()`);
+      const activeRejected = await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 9600000).toISOString())},launchWhenClosed:false,wakeComputer:false}).then(()=>false,()=>true)`);
+      await main(`(() => { const fs = process.getBuiltinModule('fs'); fs.openSync = globalThis.run03Open; fs.writeFileSync = globalThis.run03Write; return true; })()`);
+      if (!activeRejected) throw new Error('Agendamento em execução aceitou ENOSPC.');
+      const activeAfter = await reopened('window.laudaAPI.getQueue()');
+      if (!activeAfter.running || activeAfter.paused || activeAfter.schedule !== null) throw new Error('Falha ao agendar pausou fila ativa ou deixou agendamento fantasma.');
+      await until(async () => { const stateNow = await reopened('window.laudaAPI.getQueue()'); return !stateNow.running && !stateNow.activeId; });
+
+      // 6) Reabertura confirma na tela o último estado confirmado
+      await reopened(`window.laudaAPI.enqueueJobs([${JSON.stringify(options[0])}])`);
+      const finalSchedule = (await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 10800000).toISOString())},launchWhenClosed:${isWin},wakeComputer:false})`)).schedule;
+      if (!finalSchedule?.id) throw new Error('Agendamento final não foi confirmado.');
+      await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+      fs.rmSync(path.join(userData(profile), 'DevToolsActivePort'), { force: true });
+      const third = await connect(profile, launch(profile));
+      const restoredState = await third('window.laudaAPI.getQueue()');
+      if (restoredState.schedule?.id !== finalSchedule.id || restoredState.schedule?.startsAt !== finalSchedule.startsAt) throw new Error('Reabertura não preservou o agendamento confirmado.');
+      await until(() => third(`document.querySelector('[role="status"]')?.textContent === 'Agendada'`));
+      await third('window.laudaAPI.cancelQueueSchedule()');
+      if (isWin) await until(() => listProfileTasks().length === 0);
+      report.run03 = { enospcRollback: true, renameRollback: true, aclRollback: isWin, registerFailurePreserved: isWin, activeWorkerPreserved: true, reopenedMatchesScreen: true, schtasksCleaned: true };
+    } finally {
+      if (aclDescriptor) {
+        aclEnv.LAUDA_ACL_DESCRIPTOR = aclDescriptor;
+        try { ps('$acl=[System.IO.Directory]::GetAccessControl($env:LAUDA_ACL_FIXTURE); $acl.SetSecurityDescriptorSddlForm($env:LAUDA_ACL_DESCRIPTOR,[System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:LAUDA_ACL_FIXTURE,$acl)'); } catch { /* noop */ }
+      }
+      if (isWin) {
+        for (const task of listProfileTasks()) {
+          try { execFileSync(schtasks, ['/Delete', '/TN', task, '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* noop */ }
+        }
+      }
+    }
+  }
+  if (run04) {
+    const pidAlive = pid => {
+      try { process.kill(pid, 0); return true; }
+      catch (error) { return error?.code === 'EPERM'; }
+    };
+    const hookDir = path.join(temporary, 'run04-hook');
+    const ctrlDir = path.join(temporary, 'run04-ctrl');
+    fs.mkdirSync(hookDir, { recursive: true });
+    fs.mkdirSync(ctrlDir, { recursive: true });
+    const controlFile = path.join(ctrlDir, 'control.json');
+    const sitecustomize = `
+import json, os, pathlib, subprocess, sys, time
+
+ctrl_dir = os.environ.get('LAUDA_RUN04_CONTROL')
+if ctrl_dir:
+    ctrl_path = pathlib.Path(ctrl_dir) / 'control.json'
+    if ctrl_path.exists():
+        cfg = json.loads(ctrl_path.read_text(encoding='utf-8'))
+        is_bridge = any(a.endswith('request.json') for a in sys.argv)
+        is_worker = any(a.endswith('.json') and not a.endswith('request.json') for a in sys.argv)
+        def spawn_grandchild(tag, extra_pids=None):
+            held = pathlib.Path(ctrl_dir) / f'{tag}.lock'
+            pids_path = pathlib.Path(ctrl_dir) / f'{tag}.pids.json'
+            code = (
+                "import json, os, pathlib, sys, time\\n"
+                "f = open(sys.argv[1], 'w', encoding='utf-8')\\n"
+                "f.write('locked'); f.flush()\\n"
+                "info = json.loads(sys.argv[3])\\n"
+                "info['grandchild'] = os.getpid()\\n"
+                "pathlib.Path(sys.argv[2]).write_text(json.dumps(info), encoding='utf-8')\\n"
+                "time.sleep(60)\\n"
+            )
+            info = {'ppid': os.getppid(), **(extra_pids or {})}
+            subprocess.Popen(
+                [sys.executable, '-c', code, str(held), str(pids_path), json.dumps(info)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+            return held, pids_path
+
+        if is_bridge and cfg.get('mode') == 'info-hang' and 'hardware' in sys.argv:
+            import lauda.hardware as lh
+            def fake_detect():
+                spawn_grandchild(cfg['tag'], {'bridge': os.getpid()})
+                time.sleep(60)
+                return lh._real_detect()
+            lh._real_detect = lh.detect_hardware
+            lh.detect_hardware = fake_detect
+        elif is_bridge and cfg.get('mode') == 'cancel-escalation' and 'run' in sys.argv:
+            import lauda.runner as lr
+            def fake_run_with_recovery(options, progress=None, **_kwargs):
+                if progress:
+                    progress('asr', 0.25, 'run04-escalating')
+                spawn_grandchild(cfg['tag'], {'bridge': os.getpid()})
+                time.sleep(60)
+                raise RuntimeError('unreachable')
+            lr.run_with_recovery = fake_run_with_recovery
+        elif is_bridge and cfg.get('mode') in ('cancel-tree', 'quit-tree', 'parent-kill-tree') and 'run' in sys.argv:
+            pathlib.Path(ctrl_dir, f"{cfg['tag']}.bridge.json").write_text(
+                json.dumps({'bridge': os.getpid(), 'bridgeParent': os.getppid()}), encoding='utf-8'
+            )
+        elif is_worker and cfg.get('mode') in ('cancel-tree', 'quit-tree', 'parent-kill-tree'):
+            import lauda.pipeline as lp
+            def fake_process(options, progress=None, **_kwargs):
+                if pathlib.Path(options.input_path).name == cfg.get('holdFile'):
+                    if progress:
+                        progress('asr', 0.25, 'run04-holding')
+                    spawn_grandchild(cfg['tag'], {'worker': os.getpid(), 'workerParent': os.getppid()})
+                    time.sleep(60)
+                return lp._real_process_media(options, progress=progress, **_kwargs)
+            lp._real_process_media = lp.process_media
+            lp.process_media = fake_process
+`;
+    fs.writeFileSync(path.join(hookDir, 'sitecustomize.py'), sitecustomize.trimStart(), 'utf8');
+
+    const profile4 = path.join(temporary, 'profile-run04');
+    const run04Env = {
+      PYTHONPATH: [hookDir, path.join(root, 'src'), process.env.PYTHONPATH || ''].filter(Boolean).join(path.delimiter),
+      LAUDA_RUN04_CONTROL: ctrlDir,
+    };
+    const child4 = launch(profile4, [], run04Env);
+    const ui4 = await connect(profile4, child4);
+    const main4 = await connectSocket(await until(() => child4.inspector));
+
+    const waitPids = async tag => {
+      const pidsFile = path.join(ctrlDir, `${tag}.pids.json`);
+      await until(() => fs.existsSync(pidsFile));
+      return { pids: JSON.parse(fs.readFileSync(pidsFile, 'utf8')), held: path.join(ctrlDir, `${tag}.lock`), pidsFile };
+    };
+    const assertTreeDead = async (pids, heldFile) => {
+      await until(() => Object.values(pids).every(pid => typeof pid !== 'number' || !pidAlive(pid)));
+      fs.unlinkSync(heldFile);
+    };
+
+    // 1) Cancelamento de execução com filho + neto + próximo arquivo sem sobreposição.
+    const slow4 = path.join(temporary, 'run04-slow.mp4');
+    fs.copyFileSync(media[0], slow4);
+    fs.writeFileSync(controlFile, JSON.stringify({ mode: 'cancel-tree', tag: 'cancel', holdFile: 'run04-slow.mp4' }), 'utf8');
+    await ui4(`window.laudaAPI.enqueueJobs(${JSON.stringify([{ ...options[0], input_path: slow4 }, options[1]])})`);
+    await ui4('window.laudaAPI.startQueue()');
+    const cancelInfo = await waitPids('cancel');
+    const bridgeInfo1 = JSON.parse(fs.readFileSync(path.join(ctrlDir, 'cancel.bridge.json'), 'utf8'));
+    const allCancelPids = { ...bridgeInfo1, ...cancelInfo.pids };
+    await ui4('window.laudaAPI.cancelJob()');
+    await assertTreeDead(allCancelPids, cancelInfo.held);
+    const afterCancel = await until(async () => {
+      const s = await ui4('window.laudaAPI.getQueue()');
+      return !s.running && !s.activeId ? s : null;
+    });
+    if (afterCancel.items[0].status !== 'cancelled' || afterCancel.items[1].status !== 'done') {
+      throw new Error(`Cancelamento/fila pós-cancelamento inesperado: ${JSON.stringify(afterCancel)}`);
+    }
+
+    // 2) Ponte ignora cancelamento por stdin: Electron escala após graceMs e mata toda a árvore.
+    fs.writeFileSync(controlFile, JSON.stringify({ mode: 'cancel-escalation', tag: 'escalate' }), 'utf8');
+    await ui4(`window.laudaAPI.enqueueJobs(${JSON.stringify([options[0]])})`);
+    await ui4('window.laudaAPI.startQueue()');
+    const escInfo = await waitPids('escalate');
+    await ui4('window.laudaAPI.stopQueue()');
+    await assertTreeDead(escInfo.pids, escInfo.held);
+    await until(async () => {
+      const s = await ui4('window.laudaAPI.getQueue()');
+      return !s.activeId && !s.running ? s : null;
+    });
+    await ui4('window.laudaAPI.clearFinished()');
+
+    // 3) Timeout de info() com ponte + neto travado: terminateTree encerra árvore e libera arquivo.
+    fs.writeFileSync(controlFile, JSON.stringify({ mode: 'info-hang', tag: 'timeout' }), 'utf8');
+    await main4(`(() => { globalThis.run04OrigTimeout = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...rest) => globalThis.run04OrigTimeout(fn, ms === 60000 ? 400 : ms, ...rest); return true; })()`);
+    const infoFailed = await ui4('window.laudaAPI.getHardwareInfo().then(() => false, () => true)');
+    await main4(`globalThis.setTimeout = globalThis.run04OrigTimeout; true`);
+    fs.writeFileSync(controlFile, JSON.stringify({ mode: 'none' }), 'utf8');
+    if (!infoFailed) throw new Error('info() travado não falhou no timeout.');
+    const timeoutInfo = await waitPids('timeout');
+    await assertTreeDead(timeoutInfo.pids, timeoutInfo.held);
+    const hwAfter = await ui4('window.laudaAPI.getHardwareInfo()');
+    if (!hwAfter?.cpu_count) throw new Error('info() subsequente falhou após timeout.');
+
+    // 4) Saída normal (window-all-closed -> app.quit -> will-quit) com worker + neto ativos: Electron aguarda e limpa árvore.
+    fs.writeFileSync(controlFile, JSON.stringify({ mode: 'quit-tree', tag: 'quit', holdFile: 'run04-slow.mp4' }), 'utf8');
+    await ui4(`window.laudaAPI.enqueueJobs(${JSON.stringify([{ ...options[0], input_path: slow4 }])})`);
+    await ui4('window.laudaAPI.startQueue()');
+    const quitInfo = await waitPids('quit');
+    const quitBridge = JSON.parse(fs.readFileSync(path.join(ctrlDir, 'quit.bridge.json'), 'utf8'));
+    await main4(`(() => { const e = process.getBuiltinModule('module').createRequire(process.cwd() + '/package.json')('electron'); for (const w of e.BrowserWindow.getAllWindows()) w.destroy(); e.app.quit(); return true; })()`);
+    for (const s of sockets.splice(0)) s.close();
+    await until(() => child4.exitCode !== null);
+    await assertTreeDead({ ...quitBridge, ...quitInfo.pids }, quitInfo.held);
+
+    // 5) Morte excepcional do pai Electron (SIGKILL sem /T) com worker + neto ativos: zero órfãos.
+    const profile4Kill = path.join(temporary, 'profile-run04-kill');
+    const child4Kill = launch(profile4Kill, [], run04Env);
+    const ui4Kill = await connect(profile4Kill, child4Kill);
+    fs.writeFileSync(controlFile, JSON.stringify({ mode: 'parent-kill-tree', tag: 'parentkill', holdFile: 'run04-slow.mp4' }), 'utf8');
+    await ui4Kill(`window.laudaAPI.enqueueJobs(${JSON.stringify([{ ...options[0], input_path: slow4 }])})`);
+    await ui4Kill('window.laudaAPI.startQueue()');
+    const pkInfo = await waitPids('parentkill');
+    const pkBridge = JSON.parse(fs.readFileSync(path.join(ctrlDir, 'parentkill.bridge.json'), 'utf8'));
+    process.kill(child4Kill.pid, 'SIGKILL');
+    await until(() => child4Kill.exitCode !== null || child4Kill.signalCode !== null);
+    await assertTreeDead({ ...pkBridge, ...pkInfo.pids }, pkInfo.held);
+
+    report.run04 = {
+      cancelWithGrandchildAndQueue: true,
+      cancelEscalation: true,
+      infoTimeoutZeroOrphans: true,
+      willQuitZeroOrphans: true,
+      parentCrashZeroOrphans: true,
+    };
+  }
+  if (run05) {
+    const isWin = process.platform === 'win32';
+    const profile5a = path.join(temporary, 'profile-run05-a');
+    const profile5b = path.join(temporary, 'profile-run05-b');
+    const out5a = path.join(temporary, 'out-run05-a');
+    const out5b = path.join(temporary, 'out-run05-b');
+    const slow5 = path.join(temporary, 'run05-slow.mp4');
+    execFileSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=3', '-c:v', 'mpeg4', slow5], { windowsHide: true });
+
+    const child5a = launch(profile5a);
+    const ui5a = await connect(profile5a, child5a);
+    await ui5a(`window.laudaAPI.savePrefs({options:{output_dir:${JSON.stringify(out5a)}}})`);
+    await ui5a(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...options[0], input_path: slow5, output_dir: out5a })}])`);
+    const a5FirstSchedule = (await ui5a(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 60000).toISOString())},launchWhenClosed:false,wakeComputer:false})`)).schedule;
+    if (!a5FirstSchedule?.id) throw new Error('Agendamento inicial de A não foi salvo.');
+
+    // Disparo duplicado com token inválido não inicia fila nem cancela agendamento de A.
+    const dupInvalid = launch(profile5a, ['--run-scheduled-queue=invalid-token']);
+    await until(() => dupInvalid.exitCode !== null);
+    if (dupInvalid.exitCode !== 0) throw new Error(`Duplicata com token inválido encerrou com código ${dupInvalid.exitCode}.`);
+    const a5AfterInvalid = await ui5a('window.laudaAPI.getQueue()');
+    if (a5AfterInvalid.running || a5AfterInvalid.schedule?.id !== a5FirstSchedule.id) {
+      throw new Error('Disparo duplicado com token inválido alterou estado de A.');
+    }
+
+    // Perfil A aberto não bloqueia execução agendada de B (mesmo com LAUDA_PROFILE_DIR=profile5a no ambiente).
+    const child5b = launch(profile5b);
+    const ui5b = await connect(profile5b, child5b);
+    await ui5b(`window.laudaAPI.savePrefs({options:{output_dir:${JSON.stringify(out5b)}}})`);
+    await ui5b(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...options[0], output_dir: out5b })}])`);
+    const b5Schedule = (await ui5b(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 2500).toISOString())},launchWhenClosed:false,wakeComputer:false})`)).schedule;
+    if (!b5Schedule?.id) throw new Error('Agendamento de B não foi salvo.');
+    await terminateTree(child5b);
+    await until(() => child5b.exitCode !== null);
+    fs.rmSync(path.join(userData(profile5b), 'DevToolsActivePort'), { force: true });
+
+    const waitB = Date.parse(b5Schedule.startsAt) - Date.now() + 200;
+    if (waitB > 0) await sleep(waitB);
+
+    const child5bScheduled = launch(profile5b, [`--lauda-profile-dir=${profile5b}`, `--run-scheduled-queue=${b5Schedule.id}`], { LAUDA_PROFILE_DIR: profile5a });
+    const ui5bScheduled = await connect(profile5b, child5bScheduled);
+    const b5Done = await until(async () => {
+      const s = await ui5bScheduled('window.laudaAPI.getQueue()');
+      return !s.running && !s.activeId && s.items[0]?.status === 'done' ? s : null;
+    });
+    if (b5Done.items.length !== 1 || !fs.existsSync(path.join(profile5b, 'history.json'))) {
+      throw new Error('Perfil B agendado não concluiu isoladamente com A aberto.');
+    }
+    const a5StillWaiting = await ui5a('window.laudaAPI.getQueue()');
+    if (a5StillWaiting.running || a5StillWaiting.items[0]?.status !== 'pending' || a5StillWaiting.schedule?.id !== a5FirstSchedule.id) {
+      throw new Error('Execução agendada de B interferiu no perfil A.');
+    }
+    await terminateTree(child5bScheduled);
+    await until(() => child5bScheduled.exitCode !== null);
+
+    // Disparos duplicados concorrentes do mesmo perfil A (no horário e durante execução) não iniciam dois workers nem misturam dados.
+    const a5DueSchedule = (await ui5a(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 2200).toISOString())},launchWhenClosed:false,wakeComputer:false})`)).schedule;
+    const waitA = Date.parse(a5DueSchedule.startsAt) - Date.now() + 150;
+    if (waitA > 0) await sleep(waitA);
+    const dupA1 = launch(profile5a, [`--lauda-profile-dir=${profile5a}`, `--run-scheduled-queue=${a5DueSchedule.id}`]);
+    const dupA2 = launch(profile5a, [`--lauda-profile-dir=${profile5a}`, `--run-scheduled-queue=${a5DueSchedule.id}`]);
+    await until(() => dupA1.exitCode !== null && dupA2.exitCode !== null);
+    if (dupA1.exitCode !== 0 || dupA2.exitCode !== 0) {
+      throw new Error(`Duplicatas concorrentes de A falharam: ${dupA1.exitCode}, ${dupA2.exitCode}`);
+    }
+    await until(async () => {
+      const s = await ui5a('window.laudaAPI.getQueue()');
+      return s.running && s.items[0]?.status === 'running' ? s : null;
+    });
+    const dupDuringRun = launch(profile5a, [`--lauda-profile-dir=${profile5a}`, `--run-scheduled-queue=${a5DueSchedule.id}`]);
+    await until(() => dupDuringRun.exitCode !== null);
+    if (dupDuringRun.exitCode !== 0) throw new Error(`Duplicata durante execução encerrou com ${dupDuringRun.exitCode}.`);
+    const a5Done = await until(async () => {
+      const s = await ui5a('window.laudaAPI.getQueue()');
+      return !s.running && !s.activeId && s.items[0]?.status === 'done' ? s : null;
+    });
+    const a5History = JSON.parse(fs.readFileSync(path.join(profile5a, 'history.json'), 'utf8'));
+    if (a5Done.items.length !== 1 || a5History.length !== 1) {
+      throw new Error(`Disparos duplicados em A duplicaram resultados: queue=${a5Done.items.length}, history=${a5History.length}`);
+    }
+    const a5MainLogPath = path.join(profile5a, 'logs', 'electron-main.log');
+    if (fs.existsSync(a5MainLogPath) && fs.readFileSync(a5MainLogPath, 'utf8').trim()) {
+      throw new Error(`Disparos duplicados gravaram erros inesperados em electron-main.log: ${fs.readFileSync(a5MainLogPath, 'utf8')}`);
+    }
+
+    // Disparo nativo via Agendador de Tarefas do Windows para o perfil B com o perfil A ainda aberto.
+    let nativeScheduledB = false;
+    if (isWin) {
+      const schtasks = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe');
+      const profile5WinB = path.join(temporary, 'profile-run05-win-b');
+      const out5WinB = path.join(temporary, 'out-run05-win-b');
+      const winBHash = profileHash(profile5WinB);
+      const winBTaskMatcher = new RegExp(`LaudaLocal-Queue-${createHash('sha256').update(path.resolve(profile5WinB).toLowerCase()).digest('hex').slice(0, 12)}-[a-f0-9-]{36}`, 'gi');
+      const listWinBTasks = () => {
+        const out = execFileSync(schtasks, ['/Query', '/FO', 'CSV', '/NH'], { windowsHide: true, encoding: 'utf8' });
+        return [...new Set(out.match(winBTaskMatcher) || [])];
+      };
+      const killProfileElectron = targetProfile => {
+        const ps = [
+          "$ErrorActionPreference='SilentlyContinue'",
+          `$p=${JSON.stringify(path.resolve(targetProfile))}`,
+          "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($p) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+        ].join('; ');
+        try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: 'ignore' }); } catch { /* noop */ }
+      };
+      let bWinTaskName = '';
+      try {
+        const childWinB = launch(profile5WinB);
+        const uiWinB = await connect(profile5WinB, childWinB);
+        await uiWinB(`window.laudaAPI.savePrefs({options:{output_dir:${JSON.stringify(out5WinB)}}})`);
+        await uiWinB(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...options[0], output_dir: out5WinB })}])`);
+        const winBSchedule = (await uiWinB(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 4000).toISOString())},launchWhenClosed:true,wakeComputer:false})`)).schedule;
+        if (!winBSchedule?.taskName) throw new Error('Agendamento Windows de B não registrou taskName.');
+        bWinTaskName = winBSchedule.taskName;
+        if (!listWinBTasks().includes(bWinTaskName)) throw new Error('Tarefa Windows de B não encontrada no schtasks.');
+        await terminateTree(childWinB);
+        await until(() => childWinB.exitCode !== null);
+
+        // Aguarda o disparo real do Agendador de Tarefas do Windows no horário agendado, com o perfil A ainda aberto.
+        await until(() => {
+          const queueFile = path.join(profile5WinB, 'electron-queue.json');
+          if (!fs.existsSync(queueFile)) return false;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
+            return parsed.items?.[0]?.status === 'done' && parsed.schedule === null && listWinBTasks().length === 0;
+          } catch {
+            return false;
+          }
+        });
+        const winBHistory = JSON.parse(fs.readFileSync(path.join(profile5WinB, 'history.json'), 'utf8'));
+        if (winBHistory.length !== 1) throw new Error('Histórico do disparo nativo de B inválido.');
+        nativeScheduledB = true;
+      } finally {
+        killProfileElectron(profile5WinB);
+        for (const task of listWinBTasks()) {
+          try { execFileSync(schtasks, ['/Delete', '/TN', task, '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* noop */ }
+        }
+        if (process.env.APPDATA) {
+          const realAppDataProfile = path.join(process.env.APPDATA, 'lauda-profiles', winBHash);
+          for (let attempt = 0; attempt < 10; attempt++) {
+            try { fs.rmSync(realAppDataProfile, { recursive: true, force: true }); break; } catch { await sleep(100); }
+          }
+        }
+      }
+    }
+
+    report.run05 = {
+      profileAOpenAllowsScheduledB: true,
+      cliOverridesEnvProfile: true,
+      duplicateInvalidTokenExitZero: true,
+      concurrentDuplicatesSingleWorker: true,
+      duplicateDuringRunExitZero: true,
+      nativeWindowsScheduledBWithAOpen: nativeScheduledB,
+    };
+  }
+  if (run06) {
+    // 1) Migração v1 -> v2 e preservação de chaves legadas Tkinter em ui.json, mais recusa de payloads IPC inválidos sem mutação.
+    const profile6a = path.join(temporary, 'profile-run06-a');
+    const out6a = path.join(temporary, 'out-run06-a');
+    fs.mkdirSync(profile6a, { recursive: true });
+    const legacyQueue = [{
+      id: 'legacy-1',
+      name: path.basename(media[0]),
+      options: { ...options[0], output_dir: out6a },
+      status: 'paused',
+      stage: 'probe',
+      fraction: 0.25,
+      message: 'Pausado',
+    }];
+    const legacyUi = {
+      theme: 'escuro',
+      limits: { cpu_percent: 50, ram_percent: 50, gpu_percent: 0, vram_percent: 80 },
+      options: { output_dir: out6a },
+      job: { srt: true },
+      gpu_bench: { 'gpu|small': { gpu: 'gpu', model: 'small', onnx_speed: 2, ctranslate2_speed: 4, measured_at: '2026-12-16' } },
+    };
+    fs.writeFileSync(path.join(profile6a, 'electron-queue.json'), JSON.stringify(legacyQueue, null, 2));
+    fs.writeFileSync(path.join(profile6a, 'ui.json'), JSON.stringify(legacyUi, null, 2));
+
+    const child6a = launch(profile6a);
+    const ui6a = await connect(profile6a, child6a);
+    const initialPrefs6a = await ui6a('window.laudaAPI.getPrefs()');
+    if (initialPrefs6a.theme !== 'escuro') throw new Error('Preferências com chaves Tkinter legadas falharam ao carregar.');
+    await ui6a('window.laudaAPI.savePrefs({ open_folder: false })');
+    const savedUi6a = JSON.parse(fs.readFileSync(path.join(profile6a, 'ui.json'), 'utf8'));
+    if (savedUi6a.job?.srt !== true || !savedUi6a.gpu_bench?.['gpu|small'] || savedUi6a.open_folder !== false) {
+      throw new Error('savePrefs perdeu chaves legadas do Tkinter ou não gravou open_folder.');
+    }
+    const restored6a = await ui6a('window.laudaAPI.getQueue()');
+    if (restored6a.items.length !== 1 || restored6a.items[0].id !== 'legacy-1' || restored6a.items[0].status !== 'pending') {
+      throw new Error('Fila legada v1 não migrou em memória corretamente.');
+    }
+
+    const beforeInvalidQueue = JSON.stringify(await ui6a('window.laudaAPI.getQueue()'));
+    const beforeInvalidPrefs = JSON.stringify(await ui6a('window.laudaAPI.getPrefs()'));
+    const invalidCalls = [
+      'window.laudaAPI.savePrefs({ unknown_key: true })',
+      "window.laudaAPI.savePrefs({ open_folder: 'false' })",
+      'window.laudaAPI.enqueueJobs([])',
+      'window.laudaAPI.enqueueJobs([null])',
+      `window.laudaAPI.enqueueJobs([${JSON.stringify({ ...options[0], output_dir: out6a, hf_token: 'secret' })}])`,
+      `window.laudaAPI.enqueueJobs([${JSON.stringify({ ...options[0], input_path: media[1], output_dir: out6a })}, ${JSON.stringify({ ...options[0], input_path: 'relativo.mp4', output_dir: out6a })}])`,
+      "window.laudaAPI.pauseJob('false')",
+      "window.laudaAPI.removeJob('')",
+      'window.laudaAPI.reorderQueue([123])',
+      "window.laudaAPI.mediaFromPaths(['relativo.mp4'])",
+      "window.laudaAPI.runTask('backfill', { output_dir: 'relativo' })",
+      "window.laudaAPI.runTask('pull-model', { model: 'bad model' })",
+      `window.laudaAPI.runTask('plan-migration', { old_root: ${JSON.stringify(out6a)}, new_root: ${JSON.stringify(out6a)} })`,
+      "window.laudaAPI.runTask('apply-migration', { planToken: '' })",
+      "window.laudaAPI.runTask('invalid-action', {})",
+    ];
+    for (const call of invalidCalls) {
+      const rejectedCall = await ui6a(`${call}.then(()=>false,()=>true)`);
+      if (!rejectedCall) throw new Error(`Chamada IPC inválida foi aceita: ${call}`);
+    }
+    if (JSON.stringify(await ui6a('window.laudaAPI.getQueue()')) !== beforeInvalidQueue) {
+      throw new Error('Payload IPC inválido causou mutação parcial na fila.');
+    }
+    if (JSON.stringify(await ui6a('window.laudaAPI.getPrefs()')) !== beforeInvalidPrefs) {
+      throw new Error('Payload IPC inválido causou mutação parcial nas preferências.');
+    }
+
+    // Mutação válida grava backup v1 e migra electron-queue.json para version 2, concluindo normalmente.
+    await ui6a('window.laudaAPI.startQueue()');
+    const done6a = await until(async () => {
+      const s = await ui6a('window.laudaAPI.getQueue()');
+      return !s.running && !s.activeId && s.items[0]?.status === 'done' ? s : null;
+    });
+    const migratedFile = JSON.parse(fs.readFileSync(path.join(profile6a, 'electron-queue.json'), 'utf8'));
+    if (migratedFile.version !== 2 || done6a.items[0].status !== 'done' || !fs.readdirSync(profile6a).some(name => name.startsWith('electron-queue.v1-'))) {
+      throw new Error('Migração v1 -> v2 em disco não gerou backup ou formato v2.');
+    }
+    await terminateTree(child6a);
+    await until(() => child6a.exitCode !== null);
+
+    // 2) Versão desconhecida na fila bloqueia mutações e preserva arquivo intacto.
+    const profile6b = path.join(temporary, 'profile-run06-b');
+    fs.mkdirSync(profile6b, { recursive: true });
+    const unknownStoreRaw = JSON.stringify({ version: 3, items: [], paused: false, schedule: null }, null, 2);
+    fs.writeFileSync(path.join(profile6b, 'electron-queue.json'), unknownStoreRaw);
+    const child6b = launch(profile6b);
+    const ui6b = await connect(profile6b, child6b);
+    await until(() => ui6b(`document.querySelector('[role="alert"]')?.textContent.includes('versão desconhecida')`));
+    for (const blocked of [
+      `window.laudaAPI.enqueueJobs([${JSON.stringify({ ...options[0], output_dir: out6a })}])`,
+      'window.laudaAPI.savePrefs({ theme: "claro" })',
+      'window.laudaAPI.startQueue()',
+      `window.laudaAPI.runTask('backfill', { output_dir: ${JSON.stringify(out6a)} })`,
+    ]) {
+      const blockedOk = await ui6b(`${blocked}.then(()=>false,()=>true)`);
+      if (!blockedOk) throw new Error(`Mutação foi permitida com fila v3 bloqueada: ${blocked}`);
+    }
+    if (fs.readFileSync(path.join(profile6b, 'electron-queue.json'), 'utf8') !== unknownStoreRaw) {
+      throw new Error('Arquivo de fila v3 foi alterado apesar do bloqueio.');
+    }
+    if (!fs.readFileSync(path.join(profile6b, 'logs', 'electron-main.log'), 'utf8').includes('Falha ao carregar fila')) {
+      throw new Error('Falha de versão desconhecida sem registro em electron-main.log.');
+    }
+    await terminateTree(child6b);
+    await until(() => child6b.exitCode !== null);
+
+    // 3) ui.json com schema inválido recusa getPrefs/savePrefs e preserva arquivo em disco.
+    const profile6c = path.join(temporary, 'profile-run06-c');
+    fs.mkdirSync(profile6c, { recursive: true });
+    const badUiRaw = JSON.stringify({ theme: 123, open_folder: 'no' }, null, 2);
+    fs.writeFileSync(path.join(profile6c, 'ui.json'), badUiRaw);
+    const child6c = launch(profile6c);
+    const ui6c = await connect(profile6c, child6c);
+    const prefsReadRejected = await ui6c('window.laudaAPI.getPrefs().then(()=>false,()=>true)');
+    const prefsSaveRejected = await ui6c("window.laudaAPI.savePrefs({ theme: 'claro' }).then(()=>false,()=>true)");
+    if (!prefsReadRejected || !prefsSaveRejected) {
+      throw new Error('ui.json inválido não bloqueou leitura/escrita de preferências.');
+    }
+    if (fs.readFileSync(path.join(profile6c, 'ui.json'), 'utf8') !== badUiRaw) {
+      throw new Error('ui.json inválido foi sobrescrito.');
+    }
+    await terminateTree(child6c);
+    await until(() => child6c.exitCode !== null);
+
+    report.run06 = {
+      legacyQueueMigratedToV2: true,
+      legacyTkKeysPreserved: true,
+      malformedIpcRejectedNoMutation: true,
+      unknownStoreVersionBlocked: true,
+      invalidPrefsBlockedAndPreserved: true,
+    };
+  }
+  console.log(JSON.stringify(report));
+} finally {
+  if (diagnosticServer) await new Promise(resolve => diagnosticServer.close(resolve));
+  for (const socket of sockets) socket.close();
+  await Promise.all(children.map(child => terminateTree(child)));
+}

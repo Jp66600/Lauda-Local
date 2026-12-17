@@ -9,10 +9,11 @@ Decisões que importam:
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -104,22 +105,25 @@ def load_model_with_fallback(options: JobOptions) -> tuple[Any, RuntimeChoice]:
             fallback = cpu_fallback(
                 choice, f"{exc.__class__.__name__}: {exc}"[:200], options.limits
             )
-            try:
-                return _load_model(fallback, options), fallback
-            except Exception as cpu_exc:  # pragma: no cover - ambiente muito quebrado
-                raise TranscriptionError(
-                    "Não consegui carregar o modelo nem na GPU nem na CPU.",
-                    hint=str(cpu_exc)[:400],
-                ) from cpu_exc
-        if "local_files_only" in str(exc) or "not found" in str(exc).lower():
+        elif "local_files_only" in str(exc) or "not found" in str(exc).lower():
             raise ModelNotAvailableError(
                 f"O modelo '{choice.model}' não está em {options.models_dir} e o download "
                 "está desabilitado (LAUDA_OFFLINE).",
                 hint="Rode: python scripts/download_models.py --model " + choice.model,
             ) from exc
+        else:
+            raise TranscriptionError(
+                f"Falha ao carregar o modelo '{choice.model}'.", hint=str(exc)[:400]
+            ) from exc
+    # Failed native allocations can be held by the exception traceback/cycles.
+    gc.collect()
+    try:
+        return _load_model(fallback, options), fallback
+    except Exception as cpu_exc:
         raise TranscriptionError(
-            f"Falha ao carregar o modelo '{choice.model}'.", hint=str(exc)[:400]
-        ) from exc
+            "Não consegui carregar o modelo nem na GPU nem na CPU.",
+            hint=str(cpu_exc)[:400],
+        ) from cpu_exc
 
 
 class _GpuRuntimeFailure(RuntimeError):
@@ -164,35 +168,53 @@ def transcribe_audio(
         hardware=detect_hardware(),
         limits=options.limits,
     )
+    onnx_failure = ""
     if escolha.engine == "onnx":
         try:
-            return _run_onnx(wav_path, options, escolha, progress, media_duration)
+            try:
+                return _run_onnx(wav_path, options, escolha, progress, media_duration)
+            finally:
+                # Collect successful sessions; failure tracebacks are cleared below.
+                gc.collect()
         except Exception as exc:
             # A placa não-NVIDIA é um ganho, não um requisito: se ela falhar, o
             # trabalho continua no processador em vez de morrer. O motivo vai
             # para o registro inteiro, porque é assim que ele chega até mim.
+            onnx_failure = f"ASR DirectML falhou ({exc}); usando CPU."
+            options = replace(options, device="cpu")
             log.warning(
                 "O segundo motor (placa de vídeo) falhou: %s. Refazendo no processador.",
-                exc, exc_info=log.isEnabledFor(logging.DEBUG),
+                str(exc),
             )
 
+    if onnx_failure:
+        # The exception must be out of scope before collecting failed DML sessions.
+        gc.collect()
     model, choice = load_model_with_fallback(options)
+    if onnx_failure:
+        choice.notes.append(onnx_failure)
     try:
         return _run_transcription(
             model, choice, wav_path, options, progress=progress, media_duration=media_duration
         )
     except _GpuRuntimeFailure as exc:
-        log.warning("GPU falhou durante a transcrição (%s). Refazendo na CPU…", exc)
+        log.warning("GPU falhou durante a transcrição (%s). Refazendo na CPU…", str(exc))
         fallback = cpu_fallback(choice, str(exc)[:200], options.limits)
-        cpu_model = _load_model(fallback, options)
+    finally:
+        # Also release cyclic wrappers after success, before the next ASR window.
+        del model
+        gc.collect()
+    # Exit the except block so its traceback no longer retains the GPU engine.
+    gc.collect()
+    cpu_model = _load_model(fallback, options)
+    try:
         return _run_transcription(
-            cpu_model,
-            fallback,
-            wav_path,
-            options,
-            progress=progress,
-            media_duration=media_duration,
+            cpu_model, fallback, wav_path, options,
+            progress=progress, media_duration=media_duration,
         )
+    finally:
+        del cpu_model
+        gc.collect()
 
 
 def _make_engine(model: Any, options: JobOptions) -> tuple[Any, dict[str, Any]]:

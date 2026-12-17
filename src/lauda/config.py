@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .cues import DEFAULT_DENSITY
 from .limits import ResourceLimits
@@ -137,16 +139,74 @@ class JobOptions:
     #: como o gpt-oss). Pensar deixa o resumo bem mais lento.
     ollama_think: str = field(default_factory=lambda: os.environ.get("OLLAMA_THINK", "off"))
 
+    processing_profile: str = "auto"  # auto | cpu_only (ASR and Ollama)
+    ollama_device: str = "auto"       # independent from ASR limits
+    ollama_num_ctx: int = 0          # 0 preserves legacy server/model default
+    ollama_timeout: int = 0          # 0 uses reasoning-dependent budget
+    ollama_title_timeout: int = 120
+    ollama_retries: int = 0          # bounded and explicitly selected
+    ollama_allow_fallback: bool = True
+    ollama_autostart: bool = True
+    ollama_unload: bool = True
+    postprocess_from: str = ""       # existing .data.json; never moves original
+    asr_chunk_seconds: int = 0       # opt-in fixed windows for incremental resume
+
     def __post_init__(self) -> None:
+        for attr in ("input_path", "output_dir", "models_dir"):
+            raw = getattr(self, attr)
+            if not isinstance(raw, (str, Path)) or "\0" in str(raw) or not str(raw).strip():
+                raise ValueError(f"Caminho inválido: {attr}")
+        if type(self.postprocess_from) is not str or "\0" in self.postprocess_from:
+            raise ValueError("Caminho inválido: postprocess_from")
         self.input_path = Path(self.input_path).expanduser().resolve()
         self.output_dir = Path(self.output_dir).expanduser().resolve()
         self.models_dir = Path(self.models_dir).expanduser().resolve()
+        for name in ("ollama_model", "ollama_fallback_model"):
+            value = getattr(self, name)
+            if type(value) is not str or len(value) > 256 or any(c.isspace() or ord(c) < 32 for c in value) or (name == "ollama_model" and not value):
+                raise ValueError(f"Modelo Ollama inválido: {name}")
+        if type(self.ollama_think) is not str:
+            raise ValueError("Raciocínio Ollama precisa ser texto")
         self.ollama_think = (self.ollama_think or "off").strip().lower()
         if self.ollama_think not in THINK_CHOICES:
             raise ValueError(
                 f"Raciocinio desconhecido: {self.ollama_think!r}. "
                 f"Use um destes: {', '.join(THINK_CHOICES)}."
             )
+        if self.processing_profile not in ("auto", "cpu_only") or self.ollama_device not in ("auto", "cpu"):
+            raise ValueError("Perfil/dispositivo Ollama inválido")
+        if self.subtitle_density not in ("curta", "equilibrada", "longa"):
+            raise ValueError(f"Densidade de legenda inválida: {self.subtitle_density!r}")
+        for name, low, high in (
+            ("beam_size", 1, 20),
+            ("ollama_num_ctx", 0, 131072),
+            ("ollama_timeout", 0, 14400),
+            ("ollama_title_timeout", 1, 1800),
+            ("ollama_retries", 0, 2),
+            ("cpu_threads", 0, 1024),
+            ("asr_chunk_seconds", 0, 300),
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{name} precisa estar entre {low} e {high}")
+        if type(self.batch_size) is not int or not 0 <= self.batch_size <= 32:
+            raise ValueError("--batch-size precisa estar entre 0 (desligado) e 32.")
+        for name, low_f, high_f in (("temperature", 0.0, 2.0), ("speaker_threshold", 0.0, 1.0)):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or not low_f <= value <= high_f:
+                raise ValueError(f"{name} precisa estar entre {low_f} e {high_f}")
+        if 0 < self.ollama_num_ctx < 512:
+            raise ValueError("Contexto mínimo: 512 tokens")
+        if 0 < self.asr_chunk_seconds < 30:
+            raise ValueError("Janela ASR mínima: 30 segundos")
+        for name in (
+            "diarize", "visual", "summarize", "auto_title", "move_original",
+            "vad", "word_timestamps", "write_txt", "write_transcript",
+            "write_json", "write_srt", "write_vtt", "condition_on_previous_text",
+            "ollama_allow_fallback", "ollama_unload", "ollama_autostart",
+        ):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"Booleano inválido: {name}")
         # Aceita caminho local para um modelo CTranslate2 já convertido.
         if self.model not in MODEL_CHOICES and not Path(self.model).exists():
             raise ValueError(
@@ -165,10 +225,16 @@ class JobOptions:
                 f"Backend de diarização inválido: {self.diarize_backend!r}. "
                 f"Use: {', '.join(DIARIZE_BACKEND_CHOICES)}"
             )
-        if self.num_speakers is not None and self.num_speakers < 1:
-            raise ValueError("--num-speakers precisa ser 1 ou mais.")
-        if not 0 <= self.batch_size <= 32:
-            raise ValueError("--batch-size precisa estar entre 0 (desligado) e 32.")
+        for speaker_field in ("num_speakers", "min_speakers", "max_speakers"):
+            sp_val = getattr(self, speaker_field)
+            if sp_val is not None and (type(sp_val) is not int or not 1 <= sp_val <= 128):
+                raise ValueError(f"{speaker_field} precisa ser inteiro entre 1 e 128.")
+        if (
+            self.min_speakers is not None
+            and self.max_speakers is not None
+            and self.min_speakers > self.max_speakers
+        ):
+            raise ValueError("min_speakers não pode ser maior que max_speakers.")
 
     # ------------------------------------------------------------ serialização --
     def to_dict(self) -> dict:
@@ -194,6 +260,24 @@ class JobOptions:
 
         from .limits import from_dict as limits_from_dict
 
+        if not isinstance(data, dict):
+            raise ValueError("Opções inválidas: esperado objeto.")
+        if "input_path" not in data or "output_dir" not in data:
+            raise ValueError("Entrada e saída obrigatórias.")
+        if "ollama_host" in data and data["ollama_host"] is not None:
+            host = data["ollama_host"]
+            if type(host) is not str:
+                raise ValueError("Endpoint Ollama inválido.")
+            parsed = urlparse(host)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("Endpoint Ollama inválido.")
         known = {f.name for f in fields(cls)}
         payload = {k: v for k, v in data.items() if k in known}
         payload["limits"] = limits_from_dict(payload.get("limits"))
@@ -209,7 +293,11 @@ class JobOptions:
     @property
     def effective_device(self) -> str:
         """GPU em 0% significa CPU, mesmo que o device peça cuda."""
-        return "cpu" if not self.limits.use_gpu else self.device
+        return "cpu" if self.processing_profile == "cpu_only" or not self.limits.use_gpu else self.device
+
+    @property
+    def effective_ollama_device(self) -> str:
+        return "cpu" if self.processing_profile == "cpu_only" else self.ollama_device
 
     @property
     def is_probably_video(self) -> bool:

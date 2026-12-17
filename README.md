@@ -42,16 +42,23 @@ para os recursos, instalação e validação da nova interface.
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
 [![Windows · Linux · macOS](https://img.shields.io/badge/windows%20%C2%B7%20linux%20%C2%B7%20macOS-lightgrey.svg)](#pré-requisitos)
 
-**Transcrição e laudo de áudio e vídeo, 100% no seu computador.**
+**Transcrição e laudo de áudio e vídeo no seu computador.**
 
 Você aponta um arquivo; ele devolve um **laudo em `.txt`** com metadados
 técnicos, diagnóstico do áudio, idioma detectado e transcrição com marcação de
 tempo — mais a **legenda `.srt`**, um **`.json`** estruturado e, se quiser,
 também o `.vtt`.
 
-Nenhum byte do seu arquivo sai da máquina. Nenhuma API paga, nenhuma conta,
-nenhuma telemetria. Os modelos são baixados uma vez e reutilizados offline para
-sempre.
+A mídia é processada no seu computador. Resumo e título opcionais enviam texto
+ao destino Ollama configurado, que pode ser outro computador; o endereço efetivo
+aparece em Novo trabalho e Configurações. Sem API paga, conta ou telemetria.
+Modelos previamente baixados podem ser reutilizados offline.
+
+Ao abrir Novo trabalho, a verificação do ambiente mostra requisitos das opções
+selecionadas, caminhos e versões, pesos ASR, espaço livre e destino do Ollama.
+Ela orienta a instalação sem baixar pesos nem iniciar serviços. GPU e diarização
+são opcionais; ASR e legendas podem funcionar sem Ollama. Veja os detalhes em
+[diagnóstico do desktop](docs/PORT-ELECTRON.md#diagnóstico-inicial).
 
 ```bash
 lauda run entrevista.mp4 --diarize -o saida
@@ -243,6 +250,8 @@ sozinho.
 | Python | 3.11 – 3.13 (**3.12 recomendado**) | sim |
 | ffmpeg + ffprobe | 6 ou superior, no PATH | sim |
 | GPU NVIDIA | CUDA 12 + cuDNN 9 | não (acelera muito) |
+
+> **CPU e Ollama em AMD:** configurações por motor, diagnóstico e estado da homologação estão no [guia CPU/AMD](docs/CPU-AMD-VALIDATION.md).
 
 > **Placa AMD ou Intel?** O motor principal (CTranslate2) usa CPU ou CUDA.
 > O motor opcional ONNX/DirectML pode usar essas placas no Windows quando
@@ -747,10 +756,11 @@ instalado, desliga a diarização com aviso explícito em vez de quebrar.
 
 ---
 
-## Resumo local com Ollama (opcional)
+## Resumo com Ollama (opcional)
 
 Se você já roda o [Ollama](https://ollama.com) na máquina, o relatório ganha um
-bloco com resumo, tópicos, itens de ação e citações — sem sair do computador:
+bloco com resumo, tópicos, itens de ação e citações. Usando loopback, o texto
+permanece no computador; um endpoint externo recebe a transcrição:
 
 ```bash
 ollama pull qwen3:14b; lauda run entrevista.mp4 --summarize
