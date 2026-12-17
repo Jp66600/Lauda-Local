@@ -37,6 +37,24 @@ export interface HardwareInfo {
   directml_available: boolean; bench: Record<string, unknown>; error?: string;
 }
 export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string }
+export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
+export interface OutputSpeechSegment { start: number; end: number; text: string; speaker?: string | null }
+export interface OutputDataSummary { segments: OutputSpeechSegment[]; zip?: string }
+export interface LogCursorEntry { offset: number; ino: number; birthtimeMs: number }
+export interface LogCursor { lauda?: LogCursorEntry | null; main?: LogCursorEntry | null; worker?: LogCursorEntry | null }
+export interface LogsResponse {
+  appLog: string;
+  workerLog: string;
+  cursor?: LogCursor;
+  changed?: boolean;
+  appReset?: boolean;
+  workerReset?: boolean;
+  laudaReset?: boolean;
+  mainReset?: boolean;
+  laudaDelta?: string;
+  mainDelta?: string;
+  workerDelta?: string;
+}
 export interface HistoryItem {
   name: string; path: string; output_dir: string; processed_at: string; duration_seconds?: number;
   language?: string; model: string; device: string; status: string; detail?: string;
@@ -81,7 +99,10 @@ export interface LaudaAPI {
   selectFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
   selectFiles(): Promise<string[]>; selectFolder(): Promise<string | null>; mediaFromPaths(paths: string[]): Promise<string[]>;
   getHardwareInfo(options?: Partial<JobOptions>): Promise<HardwareInfo>; getPrefs(): Promise<Preferences>; savePrefs(prefs: Partial<Preferences>): Promise<boolean>;
-  getHistory(): Promise<HistoryItem[]>; clearHistory(): Promise<boolean>; getOutputFiles(dirPath: string): Promise<OutputFileEntry[]>;
+  getHistory(): Promise<HistoryItem[]>; clearHistory(): Promise<boolean>;
+  getOutputFiles(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputFileEntry[]>;
+  cancelOutputFiles?(scanKey?: string): Promise<void>;
+  readOutputSummary?(dataPath: string): Promise<OutputDataSummary | null>;
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
   getQueue(): Promise<QueueState>; enqueueJobs(options: JobOptions[]): Promise<QueueState>; startQueue(): Promise<QueueState>;
   pauseQueue(): Promise<QueueState>; reorderQueue(ids: string[]): Promise<QueueState>;
@@ -97,7 +118,7 @@ export interface LaudaAPI {
   runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult>;
   cancelTask(): Promise<boolean>;
   onTaskProgress(callback: (progress: TaskProgress | null) => void): () => void;
-  getLogs(): Promise<{ appLog: string; workerLog: string }>;
+  getLogs(cursor?: LogCursor): Promise<LogsResponse>;
   openLogsFolder(): Promise<boolean>;
   copyText(text: string): Promise<void>;
   listOllamaModels(): Promise<{ models: string[]; available: boolean; reason?: string; diagnosis?: Record<string, any> }>;

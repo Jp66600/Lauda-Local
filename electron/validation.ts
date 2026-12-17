@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { JobOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 
 const MAX_OPTIONS_BYTES = 500_000;
 const MAX_STORE_BYTES = 10_000_000;
@@ -439,4 +439,52 @@ export function parseReorderIds(value: unknown): string[] {
 export function parseCopyText(value: unknown): string {
   if (typeof value !== 'string' || value.length > MAX_COPY_TEXT_CHARS) throw new Error('Texto inválido.');
   return value;
+}
+
+export function parseOutputFilesOptions(value: unknown): OutputFilesQueryOptions | undefined {
+  if (value === undefined) return undefined;
+  const data = object(value, 'Opções de listagem inválidas.');
+  assertKnownKeys(data, new Set(['extensions', 'scanKey']), 'opções de listagem');
+  const out: OutputFilesQueryOptions = {};
+  if (data.extensions !== undefined) {
+    if (!Array.isArray(data.extensions) || data.extensions.length > 32) throw new Error('Extensões inválidas.');
+    out.extensions = data.extensions.map(ext => {
+      const clean = string(ext, 'extensions[]', 32, { nonEmpty: true, singleLine: true });
+      if (!/^\.[a-zA-Z0-9._-]+$/.test(clean)) throw new Error(`Extensão inválida: ${clean}`);
+      return clean.toLowerCase();
+    });
+  }
+  if (data.scanKey !== undefined) {
+    out.scanKey = string(data.scanKey, 'scanKey', 128, { nonEmpty: true, singleLine: true });
+  }
+  return out;
+}
+
+export function parseScanKey(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  return string(value, 'scanKey', 128, { nonEmpty: true, singleLine: true });
+}
+
+function parseLogCursorEntry(value: unknown, key: string): LogCursorEntry | null | undefined {
+  if (value === undefined || value === null) return value;
+  const data = object(value, `Cursor de log inválido: ${key}`);
+  assertKnownKeys(data, new Set(['offset', 'ino', 'birthtimeMs']), `cursor.${key}`);
+  for (const field of ['offset', 'ino', 'birthtimeMs'] as const) {
+    const num = data[field];
+    if (typeof num !== 'number' || !Number.isFinite(num) || num < 0) {
+      throw new Error(`Cursor de log inválido: ${key}.${field}`);
+    }
+  }
+  return { offset: data.offset, ino: data.ino, birthtimeMs: data.birthtimeMs };
+}
+
+export function parseLogCursor(value: unknown): LogCursor | undefined {
+  if (value === undefined) return undefined;
+  const data = object(value, 'Cursor de log inválido.');
+  assertKnownKeys(data, new Set(['lauda', 'main', 'worker']), 'cursor de log');
+  return {
+    lauda: parseLogCursorEntry(data.lauda, 'lauda'),
+    main: parseLogCursorEntry(data.main, 'main'),
+    worker: parseLogCursorEntry(data.worker, 'worker'),
+  };
 }

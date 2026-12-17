@@ -1,6 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { OutputFileEntry } from './contracts.js';
+import type { OutputDataSummary, OutputFileEntry, OutputSpeechSegment } from './contracts.js';
+
+const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json)$/i;
+
+function createAbortError(): Error {
+  const error = new Error('Leitura de arquivos cancelada.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createAbortError();
+}
 
 export function mergePrefs(current: any, patch: any) {
   return {
@@ -18,13 +30,93 @@ export function outputFiles(root: string): OutputFileEntry[] {
       const filePath = path.join(dir, entry.name);
       // Não segue links para fora da pasta de resultados.
       if (entry.isDirectory()) visit(filePath);
-      else if (entry.isFile() && /\.(txt|srt|vtt|json)$/i.test(entry.name)) {
+      else if (entry.isFile() && OUTPUT_FILE_PATTERN.test(entry.name)) {
         files.push({ path: filePath, name: entry.name, type: path.extname(entry.name).slice(1), relativePath: path.relative(root, filePath) });
       }
     }
   }
   visit(root);
   return files.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export async function outputFilesAsync(
+  root: string,
+  options: { signal?: AbortSignal; extensions?: string[] } = {},
+): Promise<OutputFileEntry[]> {
+  const { signal, extensions } = options;
+  throwIfAborted(signal);
+  if (!root) return [];
+  try {
+    await fs.promises.access(root);
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+  const normalizedExts = extensions?.length ? extensions.map(ext => ext.toLowerCase()) : null;
+  const files: OutputFileEntry[] = [];
+  const stack: string[] = [root];
+  let visitedDirs = 0;
+
+  while (stack.length > 0) {
+    throwIfAborted(signal);
+    const dir = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (error: any) {
+      if (error?.code === 'ENOENT' && dir !== root) continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      // Não segue links simbólicos para fora da pasta de resultados.
+      if (entry.isSymbolicLink()) continue;
+      const filePath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(filePath);
+        continue;
+      }
+      if (!entry.isFile() || !OUTPUT_FILE_PATTERN.test(entry.name)) continue;
+      if (normalizedExts) {
+        const lowerName = entry.name.toLowerCase();
+        if (!normalizedExts.some(ext => lowerName.endsWith(ext))) continue;
+      }
+      files.push({
+        path: filePath,
+        name: entry.name,
+        type: path.extname(entry.name).slice(1),
+        relativePath: path.relative(root, filePath),
+      });
+    }
+    visitedDirs++;
+    if (visitedDirs % 32 === 0) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+
+  throwIfAborted(signal);
+  return files.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDataSummary | null> {
+  try {
+    const raw = await fs.promises.readFile(dataPath, 'utf8');
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object') return null;
+    const segments: OutputSpeechSegment[] = Array.isArray(data.segments)
+      ? data.segments
+          .filter((seg: any) => seg && typeof seg === 'object' && typeof seg.text === 'string')
+          .map((seg: any) => ({
+            start: typeof seg.start === 'number' && Number.isFinite(seg.start) ? seg.start : 0,
+            end: typeof seg.end === 'number' && Number.isFinite(seg.end) ? seg.end : 0,
+            text: seg.text,
+            ...(typeof seg.speaker === 'string' || seg.speaker === null ? { speaker: seg.speaker } : {}),
+          }))
+      : [];
+    const zip = typeof data.outputs?.zip === 'string' ? data.outputs.zip : '';
+    return { segments, zip };
+  } catch {
+    return null;
+  }
 }
 
 export function historyItems(raw: unknown): any[] {

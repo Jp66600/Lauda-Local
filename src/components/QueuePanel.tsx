@@ -1,37 +1,122 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, CalendarClock, GripVertical, Pause, Play, RotateCcw, X } from 'lucide-react';
+import type { Preferences, QueueItem } from '../types';
 import { api, useDesktop, buttonClass, primaryClass, fieldClass, cardClass, Field, Toggle } from '../desktop';
 import { ProgressBar } from './ProgressBar';
 import { capturedJobOptions, describeQueueState, formatCapturedOptions } from './queueState';
+export const QUEUE_PAGE_SIZE = 100;
 const labels = { pending: 'Na fila', running: 'Processando', paused: 'Pausado', done: 'Concluído', error: 'Erro', cancelled: 'Cancelado' };
 function localDateTime(date: Date) { return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+
+interface QueueRowProps {
+  item: QueueItem;
+  pendingIndex: number;
+  pendingCount: number;
+  isActive: boolean;
+  saving: boolean;
+  taskBusy: boolean;
+  draggingId: string | null;
+  prefs: Preferences;
+  onDragStart(id: string): void;
+  onDragEnd(): void;
+  onMove(id: string, direction: number): void;
+  onDrop(beforeId: string, draggedId: string): void;
+  onAction(fn: () => Promise<unknown>): void;
+}
+
+const QueueRow = memo<QueueRowProps>(({
+  item, pendingIndex, pendingCount, isActive, saving, taskBusy, draggingId, prefs,
+  onDragStart, onDragEnd, onMove, onDrop, onAction,
+}) => {
+  const movable = pendingIndex >= 0;
+  const capturedSummary = useMemo(() => formatCapturedOptions(item.options), [item.options]);
+  return (
+    <li
+      data-queue-id={item.id}
+      draggable={movable && !saving}
+      tabIndex={movable ? 0 : undefined}
+      onDragStart={event => {
+        if (!movable) return;
+        onDragStart(item.id);
+        event.dataTransfer.setData('application/x-lauda-queue', item.id);
+        event.dataTransfer.effectAllowed = 'move';
+      }}
+      onDragEnd={onDragEnd}
+      onDragOver={event => {
+        if (movable && draggingId) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+        }
+      }}
+      onDrop={event => {
+        event.preventDefault();
+        onDrop(item.id, event.dataTransfer.getData('application/x-lauda-queue'));
+      }}
+      onKeyDown={event => {
+        if (movable && event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+          event.preventDefault();
+          onMove(item.id, event.key === 'ArrowUp' ? -1 : 1);
+        }
+      }}
+      className={`flex items-center gap-3 rounded-lg py-3 text-xs ${draggingId === item.id ? 'bg-lauda-accent/10' : ''}`}
+    >
+      <span className={`w-4 shrink-0 ${movable ? 'cursor-grab text-lauda-inkSoft' : 'text-lauda-line'}`} title={movable ? 'Arraste para reordenar' : 'Arquivo fixo'}><GripVertical size={15} /></span>
+      <span className={`w-20 shrink-0 font-semibold ${item.status === 'error' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{labels[item.status]}</span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-semibold" title={item.options.input_path}>{item.name}</p>
+        <p className="mt-1 select-text text-lauda-inkSoft">{item.message}</p>
+        {capturedSummary && <p className="mt-0.5 text-[11px] text-lauda-inkSoft">Opções capturadas: {capturedSummary}</p>}
+      </div>
+      {movable && (
+        <div className="flex gap-1">
+          <button aria-label={`Subir ${item.name}`} className={buttonClass} disabled={pendingIndex === 0 || saving} onClick={() => onMove(item.id, -1)}><ArrowUp size={13} /></button>
+          <button aria-label={`Descer ${item.name}`} className={buttonClass} disabled={pendingIndex === pendingCount - 1 || saving} onClick={() => onMove(item.id, 1)}><ArrowDown size={13} /></button>
+        </div>
+      )}
+      {!isActive && ['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'] && (['resumo', 'título'] as const).map(kind => (
+        <button key={kind} title="Reaproveita a transcrição salva com as configurações atuais do Ollama." className={buttonClass} disabled={saving || taskBusy} onClick={() => onAction(async () => { await api().enqueueJobs([{ ...item.options, ...prefs.options, input_path: item.options.input_path, output_dir: item.options.output_dir, ollama_model: prefs.ollama_model, ollama_think: prefs.ollama_think, postprocess_from: item.outputs!['data.json'], summarize: kind === 'resumo', auto_title: kind === 'título', move_original: false }]); await api().startQueue(); })}>Repetir {kind}</button>
+      ))}
+      {item.outputs?.zip && <button className={buttonClass} onClick={() => onAction(() => api().revealPath(item.outputs!.zip))}>Mostrar ZIP</button>}
+      {['error', 'cancelled'].includes(item.status) && <button aria-label={`Retomar ${item.name}`} title="Reenfileira com as opções capturadas originalmente e retoma pelos checkpoints salvos." className={buttonClass} disabled={saving || taskBusy} onClick={() => onAction(async () => { await api().enqueueJobs([capturedJobOptions(item.options)]); await api().startQueue(); })}><RotateCcw size={14} />Retomar</button>}
+      {!isActive && <button disabled={saving} aria-label={`Remover ${item.name} da fila`} onClick={() => onAction(() => api().removeJob(item.id))}><X size={15} /></button>}
+    </li>
+  );
+});
+
 export const QueuePanel: React.FC = () => {
   const desktop = useDesktop();
   const { queue, reconciliation } = desktop;
-  const active = queue.items.find(item => item.id === queue.activeId);
-  const pending = queue.items.filter(item => item.status === 'pending' && item.id !== queue.activeId);
-  const ids = pending.map(item => item.id);
+  const active = useMemo(() => queue.items.find(item => item.id === queue.activeId), [queue.items, queue.activeId]);
+  const pending = useMemo(() => queue.items.filter(item => item.status === 'pending' && item.id !== queue.activeId), [queue.items, queue.activeId]);
+  const pendingIndexMap = useMemo(() => new Map(pending.map((item, idx) => [item.id, idx])), [pending]);
+  const ids = useMemo(() => pending.map(item => item.id), [pending]);
   const [date, setDate] = useState(() => localDateTime(new Date(Date.now() + 3600000)));
   const [launchWhenClosed, setLaunch] = useState(navigator.userAgent.includes('Windows'));
   const [wake, setWake] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [message, setMessage] = useState('');
+  const [page, setPage] = useState(0);
   useEffect(() => { if (queue.schedule) { setDate(localDateTime(new Date(queue.schedule.startsAt))); setLaunch(queue.schedule.launchWhenClosed); setWake(queue.schedule.wakeComputer); } }, [queue.schedule?.id]);
-  const action = (fn: () => Promise<unknown>) => { setMessage(''); void fn().catch(desktop.error); };
-  async function move(id: string, direction: number) {
-    const index = ids.indexOf(id), target = index + direction;
-    if (index < 0 || target < 0 || target >= ids.length) return;
-    const order = [...ids]; [order[index], order[target]] = [order[target], order[index]];
-    await api().reorderQueue(order);
-    setMessage('Ordem atualizada. O arquivo em processamento e seus checkpoints foram preservados.');
-  }
-  async function drop(before: string, id: string) {
-    if (!ids.includes(id) || !ids.includes(before) || id === before) return;
-    const order = ids.filter(value => value !== id); order.splice(order.indexOf(before), 0, id);
-    await api().reorderQueue(order); setDragging(null);
-    setMessage('Ordem atualizada. O processamento atual continua do mesmo ponto.');
-  }
+  const action = useCallback((fn: () => Promise<unknown>) => { setMessage(''); void fn().catch(desktop.error); }, [desktop.error]);
+  const move = useCallback((id: string, direction: number) => {
+    action(async () => {
+      const index = ids.indexOf(id), target = index + direction;
+      if (index < 0 || target < 0 || target >= ids.length) return;
+      const order = [...ids]; [order[index], order[target]] = [order[target], order[index]];
+      await api().reorderQueue(order);
+      setMessage('Ordem atualizada. O arquivo em processamento e seus checkpoints foram preservados.');
+    });
+  }, [action, ids]);
+  const drop = useCallback((before: string, id: string) => {
+    action(async () => {
+      if (!ids.includes(id) || !ids.includes(before) || id === before) return;
+      const order = ids.filter(value => value !== id); order.splice(order.indexOf(before), 0, id);
+      await api().reorderQueue(order); setDragging(null);
+      setMessage('Ordem atualizada. O processamento atual continua do mesmo ponto.');
+    });
+  }, [action, ids]);
+  const handleDragEnd = useCallback(() => setDragging(null), []);
   async function schedule(event: React.FormEvent) {
     event.preventDefault(); setSaving(true); setMessage('');
     try {
@@ -44,26 +129,37 @@ export const QueuePanel: React.FC = () => {
   }
   const available = !!pending.length || !!active;
   const stateInfo = describeQueueState(queue);
+  const totalPages = Math.max(1, Math.ceil(queue.items.length / QUEUE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const visibleItems = useMemo(
+    () => queue.items.length <= QUEUE_PAGE_SIZE ? queue.items : queue.items.slice(safePage * QUEUE_PAGE_SIZE, (safePage + 1) * QUEUE_PAGE_SIZE),
+    [queue.items, safePage],
+  );
+  const activeIndex = queue.activeId ? queue.items.findIndex(item => item.id === queue.activeId) : -1;
+  const activePage = activeIndex >= 0 ? Math.floor(activeIndex / QUEUE_PAGE_SIZE) : -1;
   return <section className={cardClass} aria-label="Fila de processamento">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-sm font-bold">Fila de processamento <span className="font-normal text-lauda-inkSoft">({pending.length} aguardando)</span></h2><p role="status" className={`mt-1 text-xs font-semibold ${stateInfo.isWarning ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{stateInfo.headerLabel}</p>{stateInfo.detail && <p className="mt-1 text-xs text-lauda-inkSoft">{stateInfo.detail}</p>}</div><div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={saving || !queue.items.some(item => ['done','error','cancelled'].includes(item.status))} onClick={() => action(() => api().clearFinished())}>Limpar concluídos</button><button className={buttonClass} disabled={!available || (!queue.running && !active) || queue.paused || saving} onClick={() => action(() => api().pauseQueue())}><Pause size={14} />Pausar fila</button><button className={primaryClass} disabled={!available || !!desktop.task || saving || (queue.running && !queue.paused)} onClick={() => action(() => api().startQueue())}><Play size={14} />{stateInfo.primaryActionLabel}</button></div></div>
     {active && <div className="space-y-3"><ProgressBar stage={active.stage} fraction={active.fraction} message={`${active.name}: ${active.message}`} /><div className="flex flex-wrap items-center gap-3 text-xs"><span className="text-lauda-inkSoft">{stateInfo.activeHint}</span><button className={buttonClass} disabled={saving} onClick={() => action(() => api().cancelJob())}>Cancelar só o atual</button><button className={buttonClass} disabled={saving} onClick={() => action(() => api().stopQueue())}>Cancelar atual e parar</button></div></div>}
-    {!!queue.items.length && <><p className="text-[11px] text-lauda-inkSoft">Arraste os itens aguardando ou use as setas. O arquivo em andamento fica fixo e cada trabalho mantém suas opções capturadas. Atalho: Alt + ↑ / ↓ no item.</p><ul className="divide-y divide-lauda-line">{queue.items.map(item => {
-      const index = ids.indexOf(item.id), movable = index >= 0;
-      const capturedSummary = formatCapturedOptions(item.options);
-      return <li key={item.id} data-queue-id={item.id} draggable={movable && !saving} tabIndex={movable ? 0 : undefined}
-        onDragStart={event => { if (!movable) return; setDragging(item.id); event.dataTransfer.setData('application/x-lauda-queue', item.id); event.dataTransfer.effectAllowed = 'move'; }}
-        onDragEnd={() => setDragging(null)} onDragOver={event => { if (movable && dragging) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
-        onDrop={event => { event.preventDefault(); action(() => drop(item.id, event.dataTransfer.getData('application/x-lauda-queue'))); }}
-        onKeyDown={event => { if (movable && event.altKey && ['ArrowUp','ArrowDown'].includes(event.key)) { event.preventDefault(); action(() => move(item.id, event.key === 'ArrowUp' ? -1 : 1)); } }}
-        className={`flex items-center gap-3 rounded-lg py-3 text-xs ${dragging === item.id ? 'bg-lauda-accent/10' : ''}`}>
-        <span className={`w-4 shrink-0 ${movable ? 'cursor-grab text-lauda-inkSoft' : 'text-lauda-line'}`} title={movable ? 'Arraste para reordenar' : 'Arquivo fixo'}><GripVertical size={15} /></span><span className={`w-20 shrink-0 font-semibold ${item.status === 'error' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{labels[item.status]}</span><div className="min-w-0 flex-1"><p className="truncate font-semibold" title={item.options.input_path}>{item.name}</p><p className="mt-1 select-text text-lauda-inkSoft">{item.message}</p>{capturedSummary && <p className="mt-0.5 text-[11px] text-lauda-inkSoft">Opções capturadas: {capturedSummary}</p>}</div>
-        {movable && <div className="flex gap-1"><button aria-label={`Subir ${item.name}`} className={buttonClass} disabled={index === 0 || saving} onClick={() => action(() => move(item.id, -1))}><ArrowUp size={13} /></button><button aria-label={`Descer ${item.name}`} className={buttonClass} disabled={index === ids.length - 1 || saving} onClick={() => action(() => move(item.id, 1))}><ArrowDown size={13} /></button></div>}
-        {item.id !== queue.activeId && ['done','error','cancelled'].includes(item.status) && item.outputs?.['data.json'] && (['resumo', 'título'] as const).map(kind => <button key={kind} title="Reaproveita a transcrição salva com as configurações atuais do Ollama." className={buttonClass} disabled={saving || !!desktop.task} onClick={() => action(async () => { await api().enqueueJobs([{ ...item.options, ...desktop.prefs.options, input_path: item.options.input_path, output_dir: item.options.output_dir, ollama_model: desktop.prefs.ollama_model, ollama_think: desktop.prefs.ollama_think, postprocess_from: item.outputs!['data.json'], summarize: kind === 'resumo', auto_title: kind === 'título', move_original: false }]); await api().startQueue(); })}>Repetir {kind}</button>)}
-        {item.outputs?.zip && <button className={buttonClass} onClick={() => action(() => api().revealPath(item.outputs!.zip))}>Mostrar ZIP</button>}
-        {['error','cancelled'].includes(item.status) && <button aria-label={`Retomar ${item.name}`} title="Reenfileira com as opções capturadas originalmente e retoma pelos checkpoints salvos." className={buttonClass} disabled={saving || !!desktop.task} onClick={() => action(async () => { await api().enqueueJobs([capturedJobOptions(item.options)]); await api().startQueue(); })}><RotateCcw size={14} />Retomar</button>}
-        {item.id !== queue.activeId && <button disabled={saving} aria-label={`Remover ${item.name} da fila`} onClick={() => action(() => api().removeJob(item.id))}><X size={15} /></button>}
-      </li>;
-    })}</ul></>}
+    {!!queue.items.length && <><p className="text-[11px] text-lauda-inkSoft">Arraste os itens aguardando ou use as setas. O arquivo em andamento fica fixo e cada trabalho mantém suas opções capturadas. Atalho: Alt + ↑ / ↓ no item.</p>
+    {queue.items.length > QUEUE_PAGE_SIZE && <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-lauda-inkSoft"><span>Mostrando {safePage * QUEUE_PAGE_SIZE + 1}–{Math.min(queue.items.length, (safePage + 1) * QUEUE_PAGE_SIZE)} de {queue.items.length} itens</span><div className="flex gap-2">{activePage >= 0 && activePage !== safePage && <button type="button" className={buttonClass} onClick={() => setPage(activePage)}>Ir para atual</button>}<button type="button" className={buttonClass} disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>Anterior</button><button type="button" className={buttonClass} disabled={safePage >= totalPages - 1} onClick={() => setPage(safePage + 1)}>Próxima</button></div></div>}
+    <ul className="divide-y divide-lauda-line">{visibleItems.map(item => (
+      <QueueRow
+        key={item.id}
+        item={item}
+        pendingIndex={pendingIndexMap.get(item.id) ?? -1}
+        pendingCount={pending.length}
+        isActive={item.id === queue.activeId}
+        saving={saving}
+        taskBusy={!!desktop.task}
+        draggingId={dragging}
+        prefs={desktop.prefs}
+        onDragStart={setDragging}
+        onDragEnd={handleDragEnd}
+        onMove={move}
+        onDrop={drop}
+        onAction={action}
+      />
+    ))}</ul></>}
     {!queue.items.length && <p className="text-xs text-lauda-inkSoft">Adicione os arquivos abaixo. A fila será guardada ao fechar o aplicativo.</p>}
     <details className="rounded-lg border border-lauda-line p-4" open={Boolean(queue.schedule || (reconciliation && reconciliation.status !== 'ok')) || undefined}><summary className="flex cursor-pointer items-center gap-2 text-xs font-semibold"><CalendarClock size={15} />Agendar execução da fila</summary><form className="mt-4 space-y-4" onSubmit={event => void schedule(event)}>
       {reconciliation && reconciliation.status !== 'ok' && <div role="alert" aria-label="Reconciliação do agendamento Windows" className="space-y-2 rounded-lg border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-xs">

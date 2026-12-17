@@ -7,13 +7,15 @@ import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { historyItems, mergePrefs, outputFiles } from './storage.js';
+import { historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
+import { readLogsSnapshotAsync } from './logs.js';
 import { readJson as readStoredJson, writeJson as writeStoredJson, updateJson as updateStoredJson, storageIssues } from './json-store.js';
 import { backendConsumer } from './backend-events.js';
 import { logMainError } from './error-log.js';
 import { terminateTree, terminateTreeSync } from './process-tree.js';
 import { resolveProfileDir, resolveProfileUserDataDir, shouldTriggerScheduleOnSecondInstance } from './profile-instance.js';
 import { resolveBackendCommand, resolveBackendEnv } from './backend-command.js';
+import { QueuePersistence } from './queue-persistence.js';
 import {
   migrateStore,
   parseAbsolutePath,
@@ -23,10 +25,13 @@ import {
   parseEvent,
   parseInfoResult,
   parseJobId,
+  parseLogCursor,
   parseMediaPaths,
   parseOptions,
+  parseOutputFilesOptions,
   parsePreferences,
   parseReorderIds,
+  parseScanKey,
   parseScheduleReconcileAction,
   parseScheduleRequest,
   parseTaskEvent,
@@ -247,15 +252,26 @@ function startBackend(action: string, payload: unknown, event: (value: any) => v
     process: proc,
   };
 }
+const outputScans = new Map<string, AbortController>();
+function cancelAllOutputScans() {
+  for (const controller of outputScans.values()) controller.abort();
+  outputScans.clear();
+}
+const queuePersistence = new QueuePersistence({
+  write: store => writeJson(QUEUE_PATH, store),
+  getStore: () => queue.persisted(),
+  emitUi: state => send('queue-changed', state),
+  onError: error => reportMainError('Falha ao salvar fila', error),
+});
 const queue = new JobQueue((options, event) => startBackend('run', options, value => {
   event(value as WorkerEvent);
   if (value.t === 'done' && prefs().open_folder && value.result?.zip) void shell.openPath(path.dirname(value.result.zip));
-}), state => {
+}), (state, meta) => {
   if (backupLegacyQueue) {
     fs.copyFileSync(QUEUE_PATH, path.join(USER_DIR, `electron-queue.v1-${Date.now()}.backup.json`));
     backupLegacyQueue = false;
   }
-  writeJson(QUEUE_PATH, queue.persisted());
+  queuePersistence.handleChange(state, meta);
   const oldTask = previousSchedule?.taskName;
   const taskChanged = Boolean(oldTask && (previousSchedule!.id !== state.schedule?.id || !state.schedule?.launchWhenClosed || oldTask !== state.schedule?.taskName));
   if (oldTask && taskChanged && !explicitTaskRemovals.has(oldTask.toLowerCase())) {
@@ -270,8 +286,10 @@ const queue = new JobQueue((options, event) => startBackend('run', options, valu
     pendingTaskRemoval = pendingTaskRemoval.then(() => removal, () => removal);
   }
   previousSchedule = state.schedule;
-  send('queue-changed', state);
-  if (quitAfterWork && !queue.busy) app.quit();
+  if (quitAfterWork && !queue.busy) {
+    queuePersistence.flush(false);
+    app.quit();
+  }
 }, restoredQueue, {
   canStart: () => !maintenance && !schedulingEdit && !quitAfterWork,
   onError: error => { reportMainError('Falha ao finalizar worker', error); send('queue-changed', queue.snapshot()); },
@@ -365,16 +383,17 @@ function handle(channel: string, fn: (...args: any[]) => any) {
   });
 }
 function absolute(value: unknown): string { return parseAbsolutePath(value); }
-function collectMedia(paths: string[]): string[] {
+async function collectMedia(paths: string[]): Promise<string[]> {
   const validated = parseMediaPaths(paths);
   const results = new Set<string>();
-  function visit(entry: string, explicit = false) {
-    const file = absolute(entry), stat = fs.lstatSync(file);
+  async function visit(entry: string, explicit = false) {
+    const file = absolute(entry), stat = await fs.promises.lstat(file);
     if (stat.isSymbolicLink()) return;
-    if (stat.isDirectory()) { for (const child of fs.readdirSync(file)) visit(path.join(file, child)); }
-    else if (stat.isFile() && (explicit || mediaSuffixes.has(path.extname(file).toLowerCase()))) results.add(file);
+    if (stat.isDirectory()) {
+      for (const child of await fs.promises.readdir(file)) await visit(path.join(file, child));
+    } else if (stat.isFile() && (explicit || mediaSuffixes.has(path.extname(file).toLowerCase()))) results.add(file);
   }
-  for (const entry of validated) visit(entry, true);
+  for (const entry of validated) await visit(entry, true);
   return [...results].sort();
 }
 async function info(action: string, overrides: Partial<JobOptions> = {}) {
@@ -441,6 +460,7 @@ function createWindow() {
       if (answer === 1) { quitAfterWork = true; queue.shutdown(); }
     }
   });
+  mainWindow.on('closed', () => { cancelAllOutputScans(); mainWindow = null; });
   if (DEV_URL) void mainWindow.loadURL(DEV_URL); else void mainWindow.loadFile(path.join(APP_ROOT, 'dist/renderer/index.html'));
 }
 app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
@@ -462,12 +482,16 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
 void app.whenReady().then(() => { createWindow(); if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); } powerMonitor.on('resume', () => { if (!startupFailure) { queue.checkSchedule(); void runReconciliation('check'); } }); });
 function haltAllWork(label: string, error: unknown) {
   queue.halt();
+  queuePersistence.flush(false);
   reportMainError(label, error);
   send('queue-changed', queue.snapshot());
   for (const child of backendProcesses) void terminateTree(child);
 }
 let quittingCleaned = false;
 app.on('will-quit', event => {
+  cancelAllOutputScans();
+  queuePersistence.flush(false);
+  queuePersistence.dispose();
   queue.dispose();
   if (quittingCleaned || backendProcesses.size === 0) return;
   event.preventDefault();
@@ -482,6 +506,9 @@ process.on('uncaughtException', error => haltAllWork('Exceção no processo prin
 process.on('unhandledRejection', error => haltAllWork('Rejeição no processo principal', error));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    cancelAllOutputScans();
+    queuePersistence.flush(false);
+    queuePersistence.dispose();
     queue.dispose();
     for (const child of backendProcesses) terminateTreeSync(child);
     app.exit(0);
@@ -505,8 +532,29 @@ handle('get-prefs', prefs); handle('save-prefs', savePrefs);
 handle('get-history', () => historyItems(readJson(HISTORY_PATH, [])));
 handle('clear-history', () => { idle(); writeJson(HISTORY_PATH, []); return true; });
 handle('get-hardware-info', options => info('hardware', options === undefined ? {} : parseOptions(options, true))); handle('list-ollama-models', () => info('models'));
-handle('get-output-files', dir => outputFiles(absolute(dir)));
-handle('read-file', file => fs.readFileSync(absolute(file), 'utf8'));
+handle('get-output-files', async (dir, rawOptions) => {
+  const targetDir = absolute(dir);
+  const options = parseOutputFilesOptions(rawOptions);
+  const scanKey = options?.scanKey || '__default__';
+  outputScans.get(scanKey)?.abort();
+  const controller = new AbortController();
+  outputScans.set(scanKey, controller);
+  try {
+    return await outputFilesAsync(targetDir, { signal: controller.signal, extensions: options?.extensions });
+  } catch (error: any) {
+    if (error?.name === 'AbortError' || controller.signal.aborted) return [];
+    throw error;
+  } finally {
+    if (outputScans.get(scanKey) === controller) outputScans.delete(scanKey);
+  }
+});
+handle('cancel-output-files', rawKey => {
+  const key = parseScanKey(rawKey) || '__default__';
+  outputScans.get(key)?.abort();
+  outputScans.delete(key);
+});
+handle('read-output-summary', file => readOutputSummaryAsync(absolute(file)));
+handle('read-file', file => fs.promises.readFile(absolute(file), 'utf8'));
 handle('open-path', async file => (await shell.openPath(absolute(file))) === '');
 handle('reveal-path', file => shell.showItemInFolder(absolute(file)));
 handle('get-queue', () => queue.snapshot());
@@ -561,8 +609,5 @@ handle('cancel-task', () => {
 });
 handle('copy-text', (text: unknown) => { clipboard.writeText(parseCopyText(text)); });
 handle('open-logs-folder', async () => { const folder = path.join(USER_DIR, 'logs'); fs.mkdirSync(folder, { recursive: true }); return (await shell.openPath(folder)) === ''; });
-handle('get-logs', () => {
-  const read = (name: string) => { try { return fs.readFileSync(path.join(USER_DIR, 'logs', name), 'utf8').slice(-2_000_000); } catch { return ''; } };
-  return { appLog: [read('lauda.log'), read('electron-main.log')].filter(Boolean).join('\n'), workerLog: read('lauda-worker.log') };
-});
+handle('get-logs', rawCursor => readLogsSnapshotAsync(path.join(USER_DIR, 'logs'), parseLogCursor(rawCursor)));
 }

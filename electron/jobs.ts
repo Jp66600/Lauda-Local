@@ -3,12 +3,27 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 export interface WorkerHandle { control(command: 'pause' | 'resume' | 'cancel'): void; done: Promise<void> }
 export type WorkerFactory = (options: JobOptions, event: (event: WorkerEvent) => void) => WorkerHandle;
+export type QueueChangeReason = 'progress' | 'transition' | 'command';
+export interface QueueChangeMeta { reason: QueueChangeReason; persist: 'immediate' | 'batched' }
 export interface QueueRuntime {
   now(): number;
   setTimer(callback: () => void, delay: number): unknown;
   clearTimer(timer: unknown): void;
   canStart(): boolean;
   onError(error: unknown): void;
+}
+function cloneQueueItem(item: QueueItem): QueueItem {
+  return {
+    ...item,
+    options: {
+      ...item.options,
+      ...(item.options.limits ? { limits: { ...item.options.limits } } : {}),
+    },
+    ...(item.outputs ? { outputs: { ...item.outputs } } : {}),
+  };
+}
+function cloneSchedule(schedule: QueueSchedule | null): QueueSchedule | null {
+  return schedule ? { ...schedule } : null;
 }
 const runtime: QueueRuntime = {
   now: Date.now,
@@ -30,7 +45,7 @@ export class JobQueue {
   private stopped = false;
   private active: { item: QueueItem; worker: WorkerHandle; requeue: boolean; cancelling: boolean } | null = null;
   private clock: QueueRuntime;
-  constructor(private factory: WorkerFactory, private changed: (state: QueueState) => void, restored: QueueItem[] | QueueStore = [], clock: Partial<QueueRuntime> = {}) {
+  constructor(private factory: WorkerFactory, private changed: (state: QueueState, meta: QueueChangeMeta) => void, restored: QueueItem[] | QueueStore = [], clock: Partial<QueueRuntime> = {}) {
     this.clock = { ...runtime, ...clock };
     const isLegacyArray = Array.isArray(restored);
     if (!isLegacyArray && (!restored || typeof restored !== 'object' || restored.version !== 2 || !Array.isArray(restored.items))) {
@@ -47,18 +62,26 @@ export class JobQueue {
     if (store?.schedule && Number.isFinite(Date.parse(store.schedule.startsAt)) && typeof store.schedule.id === 'string') this.schedule = structuredClone(store.schedule);
   }
   snapshot(): QueueState {
-    return structuredClone({
-      items: this.items, running: this.running, paused: this.paused, activeId: this.active?.item.id || null, schedule: this.schedule,
-      controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped,
-    });
+    return {
+      items: this.items.map(cloneQueueItem),
+      running: this.running,
+      paused: this.paused,
+      activeId: this.active?.item.id || null,
+      schedule: cloneSchedule(this.schedule),
+      controlState: this.controlState,
+      controlMessage: this.controlMessage,
+      stopped: this.stopped,
+    };
   }
-  persisted(): QueueStore { return { version: 2, items: this.snapshot().items, paused: this.paused, schedule: this.schedule ? structuredClone(this.schedule) : null }; }
+  persisted(): QueueStore { return { version: 2, items: this.items.map(cloneQueueItem), paused: this.paused, schedule: cloneSchedule(this.schedule) }; }
   get busy() { return this.active !== null; }
   halt() {
     this.running = false; this.paused = true; this.controlState = 'paused'; this.controlMessage = null; this.stopped = false;
     if (this.active) { this.active.cancelling = true; this.active.worker.control('cancel'); }
   }
-  private publish() { this.changed(this.snapshot()); }
+  private publish(reason: QueueChangeReason = 'command') {
+    this.changed(this.snapshot(), { reason, persist: reason === 'progress' ? 'batched' : 'immediate' });
+  }
   activateScheduling() { this.scheduling = true; this.checkSchedule(); }
   dispose() { this.scheduling = false; if (this.timer !== null) this.clock.clearTimer(this.timer); this.timer = null; }
   private arm() {
@@ -242,10 +265,27 @@ export class JobQueue {
     }
   }
   private event(item: QueueItem, event: WorkerEvent) {
-    const previous = structuredClone(item);
+    if (event.t === 'progress') {
+      if (finished.has(item.status)) { this.publish('transition'); return; }
+      const nextStage = event.stage || item.stage;
+      const nextFraction = event.fraction ?? item.fraction;
+      const nextMessage = event.message || '';
+      if (nextStage === item.stage && nextFraction === item.fraction && nextMessage === item.message) return;
+      const stageChanged = nextStage !== item.stage;
+      const previousProgress = { stage: item.stage, fraction: item.fraction, message: item.message };
+      item.stage = nextStage; item.fraction = nextFraction; item.message = nextMessage;
+      try { this.publish(stageChanged ? 'transition' : 'progress'); }
+      catch (error) {
+        item.stage = previousProgress.stage; item.fraction = previousProgress.fraction; item.message = previousProgress.message;
+        this.running = false; this.paused = true; this.controlState = 'paused';
+        if (this.active) { this.active.cancelling = true; this.active.worker.control('cancel'); }
+        throw error;
+      }
+      return;
+    }
+    const previous = cloneQueueItem(item);
     const previousControl = { controlState: this.controlState, controlMessage: this.controlMessage };
-    if (event.t === 'progress' && !finished.has(item.status)) { item.stage = event.stage || item.stage; item.fraction = event.fraction ?? item.fraction; item.message = event.message || ''; }
-    else if (event.t === 'state' && !finished.has(item.status)) {
+    if (event.t === 'state' && !finished.has(item.status)) {
       if (event.kind === 'pausado') {
         item.status = 'paused';
         if (this.paused) { this.controlState = 'paused'; this.controlMessage = event.message || null; }
@@ -270,7 +310,7 @@ export class JobQueue {
     else if (event.t === 'done') { item.status = 'done'; item.fraction = 1; item.outputs = event.result; item.message = event.message || 'Concluído'; }
     else if (event.t === 'error') { item.status = 'error'; item.message = event.message || 'Falha no processamento.'; }
     else if (event.t === 'cancelled') { item.status = 'cancelled'; item.message = 'Cancelado. O ponto de retomada (checkpoint em disco) foi preservado.' + (['summarize','title'].includes(item.stage) ? ' Parada da inferência no servidor Ollama não confirmada; o serviço compartilhado continua ativo.' : ''); }
-    try { this.publish(); }
+    try { this.publish('transition'); }
     catch (error) {
       for (const key of Object.keys(item)) if (!(key in previous)) delete (item as any)[key];
       Object.assign(item, previous);

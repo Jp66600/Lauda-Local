@@ -37,8 +37,9 @@ const run17 = process.argv.includes('--run17');
 const run18 = process.argv.includes('--run18');
 const run19 = process.argv.includes('--run19');
 const run21 = process.argv.includes('--run21');
+const run22 = process.argv.includes('--run22');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18;
+const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -1704,6 +1705,153 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
       missingBackendHandled: true,
       ffmpegStaged: true,
       distPreserved: true,
+    };
+  }
+  if (run22) {
+    console.error('[run22] preparing large fixtures');
+    const profile22 = path.join(temporary, 'profile-run22');
+    const out22 = path.join(temporary, 'out-run22');
+    const logs22 = path.join(profile22, 'logs');
+    const hookDir22 = path.join(temporary, 'run22-hook');
+    fs.mkdirSync(logs22, { recursive: true });
+    fs.mkdirSync(out22, { recursive: true });
+    fs.mkdirSync(hookDir22, { recursive: true });
+    fs.writeFileSync(path.join(profile22, 'ui.json'), JSON.stringify({ theme: 'auto', options: { output_dir: out22 } }), 'utf8');
+
+    // 1) Biblioteca grande: 500 pastas x 4 arquivos = 2.000 resultados, incluindo .srt de 2.500 blocos e .data.json de 2.500 trechos com words[].
+    const srtBlocks = [];
+    const dataSegments = [];
+    for (let i = 1; i <= 2500; i++) {
+      srtBlocks.push(`${i}\n00:00:01,000 --> 00:00:02,000\nLegenda longa ${i}\n`);
+      dataSegments.push({
+        start: i,
+        end: i + 0.8,
+        text: `Segmento longo ${i}`,
+        speaker: 'LOCUTOR 1',
+        words: [{ word: `Segmento`, start: i, end: i + 0.4 }, { word: `longo`, start: i + 0.4, end: i + 0.8 }],
+      });
+    }
+    const bigSrt = srtBlocks.join('\n');
+    const bigDataJson = JSON.stringify({ segments: dataSegments, outputs: { zip: path.join(out22, 'job-0000', '.arquivos', 'pacote.zip') } });
+    for (let i = 0; i < 500; i++) {
+      const sub = path.join(out22, `job-${String(i).padStart(4, '0')}`, '.arquivos');
+      fs.mkdirSync(sub, { recursive: true });
+      fs.writeFileSync(path.join(sub, 'item.report.txt'), i === 0 ? Array.from({ length: 800 }, (_, n) => `Linha laudo ${n + 1}`).join('\n') : `Laudo ${i}`);
+      fs.writeFileSync(path.join(sub, 'item.transcript.txt'), i === 0 ? 'Transcrição longa inicial' : `Transcrição ${i}`);
+      fs.writeFileSync(path.join(sub, 'item.srt'), i === 0 ? bigSrt : `1\n00:00:00,000 --> 00:00:01,000\nBloco ${i}\n`);
+      fs.writeFileSync(path.join(sub, 'item.data.json'), i === 0 ? bigDataJson : '{}');
+    }
+
+    // 2) Log grande (~8 MB) para validar leitura por cauda e polling incremental.
+    const workerLog22 = path.join(logs22, 'lauda-worker.log');
+    const logChunk = '2026-12-17T13:00:00Z INFO Linha de processamento de áudio com acentuação çãé\n'.repeat(500);
+    const logFd = fs.openSync(workerLog22, 'w');
+    for (let i = 0; i < 200; i++) fs.writeSync(logFd, logChunk);
+    fs.closeSync(logFd);
+
+    // 3) Fila grande (220 itens) + hook emitindo 50 progressos na mesma etapa antes de concluir.
+    const sitecustomize22 = `
+import pathlib, sys, time
+if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
+    import lauda.runner as lr
+    from lauda.pipeline import process_media
+    def fake_run(options, progress=None, **_kw):
+        for i in range(1, 51):
+            if progress:
+                progress('asr', round(i / 60, 4), f'Janela {i}')
+            time.sleep(0.004)
+        res = process_media(options, progress=progress)
+        return res, [lr.Attempt(number=1, exit_code=0)]
+    lr.run_with_recovery = fake_run
+`;
+    fs.writeFileSync(path.join(hookDir22, 'sitecustomize.py'), sitecustomize22.trimStart(), 'utf8');
+    const run22Env = {
+      PYTHONPATH: [hookDir22, path.join(root, 'src'), process.env.PYTHONPATH || ''].filter(Boolean).join(path.delimiter),
+    };
+
+    const child22 = launch(profile22, [], run22Env);
+    const ui22 = await connect(profile22, child22);
+    const main22 = await connectSocket(await until(() => child22.inspector, 'inspector run22'));
+    const wait22 = async (fn, label) => {
+      const limit = Date.now() + 20000;
+      while (Date.now() < limit) {
+        const value = await fn();
+        if (value) return value;
+        await sleep(100);
+      }
+      throw new Error(`Timeout run22 (${label})`);
+    };
+
+    // Espia escritas reais no electron-queue.json sem alterar comportamento.
+    await main22(`(() => {
+      const fsMod = process.getBuiltinModule('fs');
+      const queuePath = ${JSON.stringify(path.join(profile22, 'electron-queue.json'))};
+      globalThis.run22QueueWrites = 0;
+      const origRename = fsMod.renameSync;
+      fsMod.renameSync = (src, dst) => {
+        if (dst === queuePath) globalThis.run22QueueWrites++;
+        return origRename(src, dst);
+      };
+      return true;
+    })()`);
+
+    console.error('[run22] step 1: subtitles pagination');
+    await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Legendas').click()`);
+    await wait22(() => ui22(`document.body.innerText.includes('Mostrando 1–60 de 500 arquivos') && document.body.innerText.includes('Mostrando 1–100 de 2500 legendas')`), 'subtitles pagination');
+    const cueRowsRendered = await ui22(`document.querySelectorAll('tbody tr').length`);
+    if (cueRowsRendered !== 100) throw new Error(`Esperadas 100 linhas de legenda paginadas; obtido ${cueRowsRendered}`);
+
+    console.error('[run22] step 2: transcript pagination');
+    await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Transcrição').click()`);
+    await wait22(() => ui22(`document.body.innerText.includes('Mostrando 1–100 de 2500 trechos')`), 'transcript pagination');
+
+    console.error('[run22] step 3: log tail + incremental');
+    await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Log').click()`);
+    await wait22(() => ui22(`document.body.innerText.includes('Exibindo 400 de')`), 'log tail pagination');
+    const idleLogs = await ui22(`(async () => { const a = await window.laudaAPI.getLogs(); const b = await window.laudaAPI.getLogs(a.cursor); return { tailLen: a.workerLog.length, idleChanged: b.changed }; })()`);
+    if (idleLogs.tailLen > 530000 || idleLogs.idleChanged !== false) {
+      throw new Error(`Leitura de cauda/incremental de log inválida: ${JSON.stringify(idleLogs)}`);
+    }
+    fs.appendFileSync(workerLog22, '2026-12-17T13:05:00Z WARN Linha incremental RUN22\n', 'utf8');
+    await wait22(() => ui22(`document.body.innerText.includes('Linha incremental RUN22')`), 'incremental log append');
+
+    console.error('[run22] step 4: 220-item queue pagination + batched progress');
+    await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Novo trabalho').click()`);
+    await wait22(() => ui22(`document.querySelector('header h2')?.textContent === 'Novo Trabalho'`), 'back to job');
+    const batch22 = Array.from({ length: 220 }, (_, i) => ({
+      ...options[0],
+      input_path: i === 0 ? options[0].input_path : path.join(temporary, `run22-media-${i}.wav`),
+      output_dir: out22,
+      model: 'tiny',
+    }));
+    await ui22(`window.laudaAPI.enqueueJobs(${JSON.stringify(batch22)})`);
+    await wait22(() => ui22(`document.body.innerText.includes('Mostrando 1–100 de 220 itens')`), 'queue pagination');
+    const queueRowsRendered = await ui22(`document.querySelectorAll('[data-queue-id]').length`);
+    if (queueRowsRendered !== 100) throw new Error(`Esperados 100 itens paginados na fila; obtido ${queueRowsRendered}`);
+
+    await ui22(`window.laudaAPI.startQueue()`);
+    await wait22(async () => {
+      const q = await ui22('window.laudaAPI.getQueue()');
+      return q.items[0]?.status === 'done';
+    }, 'first job done');
+    await ui22(`window.laudaAPI.stopQueue()`);
+    const writesCount = await main22('globalThis.run22QueueWrites');
+    // 1 enqueue + 2 start/next + 1 done + 1 stop (+ eventuais transições de item 1 se iniciado) << 50+ writes!
+    if (writesCount >= 18) {
+      throw new Error(`Progresso causou escritas excessivas em electron-queue.json: ${writesCount}`);
+    }
+    const alerts22 = await ui22(`document.querySelector('[role="alert"]')?.textContent || ''`);
+    if (alerts22) throw new Error(`Erro inesperado na UI durante RUN-22: ${alerts22}`);
+
+    await terminateTree(child22);
+    await until(() => child22.exitCode !== null);
+    report.run22 = {
+      status: 'aprovado',
+      outputPaginationBounded: true,
+      transcriptSummaryWithoutWords: true,
+      logTailAndIncrementalOk: true,
+      queuePaginationBounded: true,
+      queueWritesFor50Progresses: writesCount,
     };
   }
   console.log(JSON.stringify(report));
