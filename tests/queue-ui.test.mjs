@@ -431,3 +431,10 @@ test('GI-22: QueuePanel e describeQueueState exibem recorrência, janela ativa e
   assert.equal(idleWait.headerLabel, 'Agendada');
   assert.match(idleWait.detail, /10 min de ociosidade/);
 });
+
+test('GI-30: JobPage distingue dica de falantes esperados e opção opt-in de forçar contagem', () => {
+  const jobHtml = renderWithDesktop(React.createElement(JobPage));
+  assert.match(jobHtml, /Falantes esperados \(dica\)/);
+  assert.match(jobHtml, /Forçar contagem de falantes/);
+  assert.match(jobHtml, /divergências são acusadas/);
+});

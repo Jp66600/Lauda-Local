@@ -443,6 +443,32 @@ def _section_diarization(result: JobResult) -> list[str]:
     lines += [
         _kv("Backend", diarization.backend),
         _kv("Falantes", diarization.speaker_count),
+    ]
+    has_expectation = (
+        diarization.expected_speakers is not None
+        or diarization.expected_min_speakers is not None
+        or diarization.expected_max_speakers is not None
+    )
+    if diarization.expected_speakers is not None:
+        modo = "contagem forçada" if diarization.forced_speakers else "dica esperada"
+        lines.append(_kv("Esperados", f"{diarization.expected_speakers} ({modo})"))
+    elif diarization.expected_min_speakers is not None or diarization.expected_max_speakers is not None:
+        modo = "faixa forçada" if diarization.forced_speakers else "faixa esperada"
+        if diarization.expected_min_speakers is not None and diarization.expected_max_speakers is not None:
+            faixa = f"{diarization.expected_min_speakers} a {diarization.expected_max_speakers}"
+        elif diarization.expected_min_speakers is not None:
+            faixa = f"mín. {diarization.expected_min_speakers}"
+        else:
+            faixa = f"máx. {diarization.expected_max_speakers}"
+        lines.append(_kv("Faixa esperada", f"{faixa} ({modo})"))
+    if diarization.detected_speakers is not None and (has_expectation or diarization.divergence_detected):
+        lines.append(_kv("Detectados (voz)", diarization.detected_speakers))
+    if diarization.applied_speakers is not None and (has_expectation or diarization.divergence_detected):
+        lines.append(_kv("Aplicados", diarization.applied_speakers))
+    if diarization.divergence_detected and diarization.divergence_reason:
+        lines.append("")
+        lines += wrap_text(f"[DIVERGÊNCIA] {diarization.divergence_reason}", width=WIDTH)
+    lines += [
         "",
         "  Tempo de fala por falante",
     ]

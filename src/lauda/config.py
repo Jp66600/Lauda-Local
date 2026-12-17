@@ -99,9 +99,10 @@ class JobOptions:
 
     # Diarização
     diarize_backend: str = "auto"     # auto | pyannote | ecapa
-    num_speakers: int | None = None   # quando você sabe quantos são
+    num_speakers: int | None = None   # dica esperada (ou forçada com force_num_speakers)
     min_speakers: int | None = None
     max_speakers: int | None = None
+    force_num_speakers: bool = False  # opt-in para forçar contagem/faixa mesmo com divergência
     speaker_threshold: float = 0.30   # distância de cosseno (backend ecapa)
 
     # Saídas
@@ -200,7 +201,7 @@ class JobOptions:
         if 0 < self.asr_chunk_seconds < 30:
             raise ValueError("Janela ASR mínima: 30 segundos")
         for name in (
-            "diarize", "visual", "summarize", "auto_title", "move_original",
+            "diarize", "force_num_speakers", "visual", "summarize", "auto_title", "move_original",
             "vad", "word_timestamps", "write_txt", "write_transcript",
             "write_json", "write_srt", "write_vtt", "condition_on_previous_text",
             "ollama_allow_fallback", "ollama_unload", "ollama_autostart",

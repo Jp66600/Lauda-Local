@@ -633,6 +633,7 @@ test('GI-10: schemas completos, limites de tamanho, migração v1->v2 e fuzzing 
     { ollama_num_ctx: 256 },
     { asr_chunk_seconds: 15 },
     { min_speakers: 4, max_speakers: 2 },
+    { force_num_speakers: 'sim' },
     { limits: { cpu_percent: 5, ram_percent: 50, gpu_percent: 0, vram_percent: 50 } },
     { limits: { cpu_percent: 50.5, ram_percent: 50, gpu_percent: 0, vram_percent: 50 } },
     { limits: { cpu_percent: 50 } },

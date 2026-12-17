@@ -94,6 +94,29 @@ test('GI-12: outputFilesAsync percorre biblioteca grande assincronamente, filtra
     });
     assert.equal('words' in summary.segments[0], false);
     assert.equal(await readOutputSummaryAsync(path.join(dir, 'inexistente.data.json')), null);
+
+    const divJson = path.join(dir, 'trabalho-0000', '.arquivos', 'divergencia.data.json');
+    fs.writeFileSync(divJson, JSON.stringify({
+      segments: [{ start: 0, end: 1, text: 'oi', speaker: 'SPEAKER_00' }],
+      outputs: { zip: '' },
+      diarization: {
+        available: true,
+        speaker_count: 2,
+        expected_speakers: 99,
+        expected_min_speakers: null,
+        expected_max_speakers: null,
+        detected_speakers: 2,
+        applied_speakers: 2,
+        forced_speakers: false,
+        divergence_detected: true,
+        divergence_reason: 'Esperados 99 falante(s), mas a análise acústica detectou 2 voz(es).',
+      },
+    }));
+    const divSummary = await readOutputSummaryAsync(divJson);
+    assert.equal(divSummary?.diarization?.divergence_detected, true);
+    assert.equal(divSummary?.diarization?.expected_speakers, 99);
+    assert.equal(divSummary?.diarization?.detected_speakers, 2);
+    assert.equal(divSummary?.diarization?.applied_speakers, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

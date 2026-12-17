@@ -281,6 +281,14 @@ class DiarizationInfo:
     speakers: list[SpeakerStat] = field(default_factory=list)
     speaker_count: int | None = None
     reason: str | None = None
+    expected_speakers: int | None = None
+    expected_min_speakers: int | None = None
+    expected_max_speakers: int | None = None
+    detected_speakers: int | None = None
+    applied_speakers: int | None = None
+    forced_speakers: bool = False
+    divergence_detected: bool = False
+    divergence_reason: str | None = None
 
 
 @dataclass

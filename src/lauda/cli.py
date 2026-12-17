@@ -97,13 +97,18 @@ def run_command(
         "(ecapa não exige token do Hugging Face).",
     ),
     num_speakers: int | None = typer.Option(
-        None, "--num-speakers", help="Número exato de falantes, se você souber."
+        None, "--num-speakers", help="Número esperado de falantes (dica; usa detecção acústica salvo com --force-speakers)."
     ),
     min_speakers: int | None = typer.Option(
-        None, "--min-speakers", help="Mínimo de falantes esperado."
+        None, "--min-speakers", help="Mínimo de falantes esperado (dica, salvo com --force-speakers)."
     ),
     max_speakers: int | None = typer.Option(
-        None, "--max-speakers", help="Máximo de falantes esperado."
+        None, "--max-speakers", help="Máximo de falantes esperado (dica, salvo com --force-speakers)."
+    ),
+    force_speakers: bool = typer.Option(
+        False,
+        "--force-speakers/--no-force-speakers",
+        help="Força o número/faixa de falantes mesmo quando houver divergência acústica.",
     ),
     speaker_threshold: float = typer.Option(
         0.30,
@@ -205,6 +210,7 @@ def run_command(
             num_speakers=num_speakers,
             min_speakers=min_speakers,
             max_speakers=max_speakers,
+            force_num_speakers=force_speakers,
             speaker_threshold=speaker_threshold,
             write_srt=srt,
             write_vtt=vtt,

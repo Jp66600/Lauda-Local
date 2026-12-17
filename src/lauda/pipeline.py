@@ -396,6 +396,8 @@ def process_media(
             result.diarization = diarization
             if not diarization.available:
                 partial_failures.append(f"Diarização: {diarization.reason}")
+            elif diarization.divergence_detected and diarization.divergence_reason:
+                partial_failures.append(f"Diarização (divergência): {diarization.divergence_reason}")
             if store is not None:
                 store.save(
                     "diarize", result, wav=wav_path,

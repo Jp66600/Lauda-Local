@@ -146,6 +146,36 @@ def test_diarizacao_separa_dois_locutores(dialogo_wav: Path, tmp_path: Path):
     assert "[SPEAKER_00]" in srt
 
 
+@ffmpeg_required
+@asr_required
+@diarize_required
+def test_diarizacao_acusa_divergencia_com_99_falantes(dialogo_wav: Path, tmp_path: Path):
+    """Informar 99 falantes num diálogo de 2 pessoas deve acusar divergência real."""
+    options = JobOptions(
+        input_path=dialogo_wav,
+        output_dir=tmp_path,
+        model="small",
+        language="pt",
+        diarize=True,
+        diarize_backend="ecapa",
+        num_speakers=99,
+        force_num_speakers=False,
+    )
+    result = process_media(options)
+
+    if not result.diarization.available:
+        pytest.skip(f"diarização indisponível neste ambiente: {result.diarization.reason}")
+
+    assert result.diarization.expected_speakers == 99
+    assert result.diarization.detected_speakers == 2
+    assert result.diarization.applied_speakers == 2
+    assert result.diarization.speaker_count == 2
+    assert result.diarization.divergence_detected is True
+    assert result.diarization.divergence_reason
+    report = Path(result.outputs["report.txt"]).read_text(encoding="utf-8")
+    assert "[DIVERGÊNCIA]" in report
+
+
 # --------------------------------------------------------------------------- #
 # Retomada
 # --------------------------------------------------------------------------- #

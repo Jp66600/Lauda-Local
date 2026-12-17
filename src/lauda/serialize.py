@@ -47,6 +47,14 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
             "backend": result.diarization.backend,
             "speaker_count": result.diarization.speaker_count,
             "reason": result.diarization.reason,
+            "expected_speakers": result.diarization.expected_speakers,
+            "expected_min_speakers": result.diarization.expected_min_speakers,
+            "expected_max_speakers": result.diarization.expected_max_speakers,
+            "detected_speakers": result.diarization.detected_speakers,
+            "applied_speakers": result.diarization.applied_speakers,
+            "forced_speakers": result.diarization.forced_speakers,
+            "divergence_detected": result.diarization.divergence_detected,
+            "divergence_reason": result.diarization.divergence_reason,
         },
         "text": result.text,
         "segments": [
@@ -115,6 +123,33 @@ def _build(cls, data: Any):
         raise ValueError(f"Resultado JSON inválido ({cls.__name__}): {exc}") from exc
 
 
+def _opt_non_neg_int(data: dict[str, Any], key: str) -> int | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if type(value) is not int or value < 0:
+        raise ValueError(f"Resultado JSON inválido: diarization.{key} deve ser inteiro não negativo.")
+    return value
+
+
+def _opt_str(data: dict[str, Any], key: str) -> str | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ValueError(f"Resultado JSON inválido: diarization.{key} deve ser string.")
+    return value
+
+
+def _opt_bool(data: dict[str, Any], key: str) -> bool:
+    value = data.get(key)
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise ValueError(f"Resultado JSON inválido: diarization.{key} deve ser booleano.")
+    return value
+
+
 def from_json_dict(payload: dict[str, Any]) -> JobResult:
     """Refaz o JobResult a partir do dicionário gerado por `to_json_dict`.
 
@@ -158,10 +193,18 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
     diarization_data = _expect_dict(payload.get("diarization"), "diarization")
     diarization = DiarizationInfo(
         available=bool(diarization_data.get("available")),
-        backend=diarization_data.get("backend"),
+        backend=_opt_str(diarization_data, "backend"),
         speakers=[_build(SpeakerStat, item) for item in _expect_list(payload.get("speakers"), "speakers")],
-        speaker_count=diarization_data.get("speaker_count"),
-        reason=diarization_data.get("reason"),
+        speaker_count=_opt_non_neg_int(diarization_data, "speaker_count"),
+        reason=_opt_str(diarization_data, "reason"),
+        expected_speakers=_opt_non_neg_int(diarization_data, "expected_speakers"),
+        expected_min_speakers=_opt_non_neg_int(diarization_data, "expected_min_speakers"),
+        expected_max_speakers=_opt_non_neg_int(diarization_data, "expected_max_speakers"),
+        detected_speakers=_opt_non_neg_int(diarization_data, "detected_speakers"),
+        applied_speakers=_opt_non_neg_int(diarization_data, "applied_speakers"),
+        forced_speakers=_opt_bool(diarization_data, "forced_speakers"),
+        divergence_detected=_opt_bool(diarization_data, "divergence_detected"),
+        divergence_reason=_opt_str(diarization_data, "divergence_reason"),
     )
 
     stats = _build(TextStats, _expect_dict(payload.get("stats"), "stats"))

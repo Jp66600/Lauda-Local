@@ -97,6 +97,7 @@ def diarize_fingerprint(options: JobOptions) -> str:
         "num_speakers": options.num_speakers,
         "min_speakers": options.min_speakers,
         "max_speakers": options.max_speakers,
+        "force_num_speakers": options.force_num_speakers,
         "speaker_threshold": options.speaker_threshold,
     }
     payload = json.dumps(relevant, sort_keys=True, ensure_ascii=False)

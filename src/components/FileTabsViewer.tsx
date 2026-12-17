@@ -1,6 +1,6 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Copy, RefreshCw, FolderOpen, FileText } from 'lucide-react';
-import type { OutputFileEntry, Density, OutputSpeechSegment } from '../types';
+import { Copy, RefreshCw, FolderOpen, FileText, AlertTriangle } from 'lucide-react';
+import type { OutputFileEntry, Density, OutputSpeechSegment, OutputDiarizationSummary } from '../types';
 import { api, useDesktop, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
 import { formatSpokenClockRange, formatSpokenSubtitleRange, handleLinearKeyNavigation } from '../accessibility';
 
@@ -65,6 +65,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [current, setCurrent] = useState('');
   const [content, setContent] = useState('');
   const [segments, setSegments] = useState<OutputSpeechSegment[]>([]);
+  const [diarization, setDiarization] = useState<OutputDiarizationSummary | null>(null);
   const [zip, setZip] = useState('');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -110,6 +111,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     let cancelled = false;
     setContent('');
     setSegments([]);
+    setDiarization(null);
     setZip('');
     setContentPage(0);
     if (!current) return;
@@ -123,12 +125,13 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       ? api().readOutputSummary!(dataPath)
       : api().readFile(dataPath).then(value => {
           const data = JSON.parse(value);
-          return { segments: data.segments || [], zip: data.outputs?.zip || '' };
+          return { segments: data.segments || [], zip: data.outputs?.zip || '', diarization: data.diarization };
         });
     void summaryLoader
       .then(summary => {
         if (!cancelled && summary) {
           setSegments(summary.segments || []);
+          setDiarization(summary.diarization ?? null);
           setZip(summary.zip || '');
         }
       })
@@ -202,6 +205,25 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     {!selected ? <div className={`${cardClass} py-12 text-center text-xs text-lauda-inkSoft`}><FileText aria-hidden="true" className="mx-auto mb-3" />{loading ? <span role="status">Lendo a pasta...</span> : emptyMessage}</div> : <>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong className="break-all">{selected.name}</strong><div className="flex flex-wrap gap-2">{(isSubtitle || isTranscript) && <button type="button" className={buttonClass} onClick={() => setMode(value => value === 'text' ? 'structured' : 'text')}>{mode === 'text' ? 'Ver blocos' : 'Ver texto'}</button>}<button type="button" className={buttonClass} disabled={!content} onClick={() => act(async () => { await api().copyText(content); setMessage('Texto copiado.'); })}><Copy aria-hidden="true" size={13} />Copiar</button><button type="button" className={buttonClass} onClick={() => act(() => api().openPath(current))}>Abrir arquivo</button><button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(current))}><FolderOpen aria-hidden="true" size={13} />Mostrar na pasta</button>{zip && <button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(zip))}>Mostrar ZIP</button>}</div></div>
       {!allowBackfill && message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}
+      {diarization?.divergence_detected && (
+        <section role="status" aria-label="Divergência de falantes" className="rounded-lg border border-lauda-accentWarm bg-lauda-accentWarm/10 p-3 text-xs space-y-1">
+          <div className="flex items-center gap-2 font-semibold text-lauda-ink">
+            <AlertTriangle aria-hidden="true" size={14} className="text-lauda-accentWarm shrink-0" />
+            <span>Divergência na contagem de falantes</span>
+          </div>
+          <p className="text-lauda-inkSoft">
+            {diarization.expected_speakers != null
+              ? `Esperados: ${diarization.expected_speakers}`
+              : `Faixa esperada: ${diarization.expected_min_speakers ?? '—'} a ${diarization.expected_max_speakers ?? '—'}`}
+            {' · '}
+            {`Detectados pela voz: ${diarization.detected_speakers ?? '—'}`}
+            {' · '}
+            {`Aplicados: ${diarization.applied_speakers ?? diarization.speaker_count ?? '—'}`}
+            {diarization.forced_speakers ? ' · Modo forçado' : ' · Contagem natural mantida'}
+          </p>
+          {diarization.divergence_reason && <p className="text-lauda-ink">{diarization.divergence_reason}</p>}
+        </section>
+      )}
       {!loading && mode === 'structured' && isSubtitle && cues.length > 0 && <PageControls page={contentPage} totalItems={cues.length} pageSize={BLOCK_PAGE_SIZE} unit="legendas" onChange={setContentPage} />}
       {!loading && mode === 'structured' && isTranscript && segments.length > 0 && <PageControls page={contentPage} totalItems={segments.length} pageSize={BLOCK_PAGE_SIZE} unit="trechos" onChange={setContentPage} />}
       {!loading && !(mode === 'structured' && ((isSubtitle && cues.length > 0) || (isTranscript && segments.length > 0))) && <PageControls page={contentPage} totalItems={textLines.length} pageSize={TEXT_PAGE_LINES} unit="linhas" onChange={setContentPage} />}

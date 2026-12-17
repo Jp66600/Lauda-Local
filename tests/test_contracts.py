@@ -40,6 +40,7 @@ def test_job_options_e_from_dict_recusam_payloads_malformados(tmp_path: Path):
         {"speaker_threshold": 1.5},
         {"min_speakers": 4, "max_speakers": 2},
         {"num_speakers": 999},
+        {"force_num_speakers": "sim"},
         {"summarize": "false"},
         {"ollama_host": "file:///etc/passwd"},
         {"ollama_host": "http://user:pass@127.0.0.1:11434"},
@@ -73,6 +74,8 @@ def test_serialize_from_json_dict_valida_versao_e_estrutura():
         {**valid, "processing": {"stages": "invalido"}},
         {**valid, "outputs": {"zip": 123}},
         {**valid, "text": 42},
+        {**valid, "diarization": {**valid["diarization"], "detected_speakers": -1}},
+        {**valid, "diarization": {**valid["diarization"], "forced_speakers": "sim"}},
     ):
         with pytest.raises(ValueError):
             from_json_dict(bad)  # type: ignore[arg-type]

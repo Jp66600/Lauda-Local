@@ -220,6 +220,7 @@ def test_a_digital_de_quem_fala_separa_o_que_mudou(tmp_path: Path):
     base = diarize_fingerprint(_options(tmp_path, diarize=True))
     assert base != diarize_fingerprint(_options(tmp_path, diarize=False))
     assert base != diarize_fingerprint(_options(tmp_path, diarize=True, num_speakers=3))
+    assert base != diarize_fingerprint(_options(tmp_path, diarize=True, force_num_speakers=True))
     assert base == diarize_fingerprint(_options(tmp_path, diarize=True))
     # E o que é da transcrição não entra nela.
     assert base == diarize_fingerprint(_options(tmp_path, diarize=True, model="tiny"))

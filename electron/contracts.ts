@@ -5,6 +5,7 @@ export interface JobOptions {
   input_path: string; output_dir: string; model: string; language: string | null;
   device: string; compute_type: string; beam_size: number; temperature: number;
   diarize: boolean; num_speakers?: number | null; min_speakers?: number | null; max_speakers?: number | null;
+  force_num_speakers?: boolean;
   speaker_threshold?: number; diarize_backend?: string; summarize: boolean; visual: boolean;
   subtitle_density: Density; initial_prompt?: string; vad?: boolean; word_timestamps?: boolean;
   batch_size?: number; condition_on_previous_text?: boolean; write_txt?: boolean; write_transcript?: boolean;
@@ -40,7 +41,19 @@ export interface HardwareInfo {
 export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string }
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
 export interface OutputSpeechSegment { start: number; end: number; text: string; speaker?: string | null }
-export interface OutputDataSummary { segments: OutputSpeechSegment[]; zip?: string }
+export interface OutputDiarizationSummary {
+  available: boolean;
+  speaker_count: number | null;
+  expected_speakers: number | null;
+  expected_min_speakers: number | null;
+  expected_max_speakers: number | null;
+  detected_speakers: number | null;
+  applied_speakers: number | null;
+  forced_speakers: boolean;
+  divergence_detected: boolean;
+  divergence_reason: string | null;
+}
+export interface OutputDataSummary { segments: OutputSpeechSegment[]; zip?: string; diarization?: OutputDiarizationSummary }
 export interface LogCursorEntry { offset: number; ino: number; birthtimeMs: number }
 export interface LogCursor { lauda?: LogCursorEntry | null; main?: LogCursorEntry | null; worker?: LogCursorEntry | null }
 export interface LogsResponse {

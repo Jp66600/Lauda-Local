@@ -57,6 +57,107 @@ class SpeakerTurn:
 
 
 @dataclass(frozen=True)
+class SpeakerDivergence:
+    """Resumo da comparação entre falantes esperados e evidência acústica."""
+
+    expected_speakers: int | None = None
+    expected_min_speakers: int | None = None
+    expected_max_speakers: int | None = None
+    detected_speakers: int | None = None
+    applied_speakers: int = 0
+    forced_speakers: bool = False
+    divergence_detected: bool = False
+    divergence_reason: str | None = None
+
+
+def evaluate_speaker_divergence(
+    options: JobOptions,
+    *,
+    detected_speakers: int | None,
+    applied_speakers: int,
+    backend_kind: str,
+) -> SpeakerDivergence:
+    """Compara expectativa do usuário contra a contagem acústica sustentada."""
+    expected = options.num_speakers
+    expected_min = options.min_speakers
+    expected_max = options.max_speakers
+    has_expectation = expected is not None or expected_min is not None or expected_max is not None
+    forced = bool(options.force_num_speakers and has_expectation)
+    observed = detected_speakers if detected_speakers is not None else applied_speakers
+
+    threshold_str = f"{options.speaker_threshold:.2f}".replace(".", ",")
+    evidence = (
+        f"pelo limiar acústico {threshold_str}"
+        if backend_kind == "ecapa"
+        else f"pelo backend {backend_kind}"
+    )
+
+    divergence_detected = False
+    divergence_reason: str | None = None
+
+    if expected is not None:
+        if observed != expected or (forced and applied_speakers != expected):
+            divergence_detected = True
+            if forced:
+                if detected_speakers is not None and detected_speakers != expected:
+                    divergence_reason = (
+                        f"Esperados {expected} falante(s) (contagem forçada), mas a análise acústica "
+                        f"detectou {detected_speakers} voz(es) {evidence}; aplicados {applied_speakers} falante(s)."
+                    )
+                else:
+                    divergence_reason = (
+                        f"Esperados {expected} falante(s) (contagem forçada), mas foram aplicados "
+                        f"{applied_speakers} falante(s) {evidence}."
+                    )
+            else:
+                divergence_reason = (
+                    f"Esperados {expected} falante(s), mas a análise acústica detectou "
+                    f"{observed} voz(es) {evidence}; aplicada a contagem acústica natural ({applied_speakers})."
+                )
+    elif expected_min is not None or expected_max is not None:
+        below = expected_min is not None and observed < expected_min
+        above = expected_max is not None and observed > expected_max
+        forced_below = forced and expected_min is not None and applied_speakers < expected_min
+        forced_above = forced and expected_max is not None and applied_speakers > expected_max
+        if below or above or forced_below or forced_above:
+            divergence_detected = True
+            if expected_min is not None and expected_max is not None:
+                range_desc = f"de {expected_min} a {expected_max} falante(s)"
+            elif expected_min is not None:
+                range_desc = f"ao menos {expected_min} falante(s)"
+            else:
+                range_desc = f"no máximo {expected_max} falante(s)"
+
+            if forced:
+                if detected_speakers is not None and (below or above):
+                    divergence_reason = (
+                        f"Faixa esperada {range_desc} (contagem forçada), mas a análise acústica "
+                        f"detectou {detected_speakers} voz(es) {evidence}; aplicados {applied_speakers} falante(s)."
+                    )
+                else:
+                    divergence_reason = (
+                        f"Faixa esperada {range_desc} (contagem forçada), mas foram aplicados "
+                        f"{applied_speakers} falante(s) {evidence}."
+                    )
+            else:
+                divergence_reason = (
+                    f"Faixa esperada {range_desc}, mas a análise acústica detectou "
+                    f"{observed} voz(es) {evidence}; aplicada a contagem acústica natural ({applied_speakers})."
+                )
+
+    return SpeakerDivergence(
+        expected_speakers=expected,
+        expected_min_speakers=expected_min,
+        expected_max_speakers=expected_max,
+        detected_speakers=detected_speakers,
+        applied_speakers=applied_speakers,
+        forced_speakers=forced,
+        divergence_detected=divergence_detected,
+        divergence_reason=divergence_reason,
+    )
+
+
+@dataclass(frozen=True)
 class DiarizationReadiness:
     ready: bool
     reason: str
@@ -139,13 +240,14 @@ def _run_pyannote(wav_path: Path, options: JobOptions) -> list[SpeakerTurn]:
         pipeline.to(torch.device("cuda"))
 
     kwargs: dict[str, int] = {}
-    if options.num_speakers:
-        kwargs["num_speakers"] = options.num_speakers
-    else:
-        if options.min_speakers:
-            kwargs["min_speakers"] = options.min_speakers
-        if options.max_speakers:
-            kwargs["max_speakers"] = options.max_speakers
+    if options.force_num_speakers:
+        if options.num_speakers:
+            kwargs["num_speakers"] = options.num_speakers
+        else:
+            if options.min_speakers:
+                kwargs["min_speakers"] = options.min_speakers
+            if options.max_speakers:
+                kwargs["max_speakers"] = options.max_speakers
 
     annotation = pipeline(str(wav_path), **kwargs)
     return [
@@ -205,11 +307,14 @@ def _agglomerative(
     num_speakers: int | None,
     min_speakers: int,
     max_speakers: int,
+    force_speakers: bool = False,
 ) -> list[int]:
     """Clusterização aglomerativa (average linkage) sobre distância de cosseno.
 
-    Implementada aqui para não arrastar scipy/sklearn só por isto. O número de
-    trechos é da ordem de centenas, então O(n²) é irrelevante.
+    Por padrão (`force_speakers=False`), para estritamente na evidência acústica
+    (`distance > threshold`), tratando `num_speakers`/`min_speakers`/`max_speakers`
+    como dicas avaliadas na camada de divergência em vez de forçar clusters
+    artificiais. Com `force_speakers=True` (opt-in), impõe a contagem ou faixa.
     """
     import numpy as np
 
@@ -225,7 +330,14 @@ def _agglomerative(
     def cluster_distance(left: list[int], right: list[int]) -> float:
         return float(distances[np.ix_(left, right)].mean())
 
+    target = num_speakers or 0
     while len(clusters) > 1:
+        if force_speakers:
+            if target and len(clusters) <= target:
+                break
+            if not target and len(clusters) <= min_speakers:
+                break
+
         best = (math.inf, -1, -1)
         for i in range(len(clusters)):
             for j in range(i + 1, len(clusters)):
@@ -234,13 +346,10 @@ def _agglomerative(
                     best = (distance, i, j)
 
         distance, i, j = best
-        target = num_speakers or 0
-        if target:
-            if len(clusters) <= target:
+        if not force_speakers:
+            if distance > threshold:
                 break
-        elif distance > threshold and len(clusters) <= max_speakers:
-            break
-        if len(clusters) <= min_speakers and not target:
+        elif not target and distance > threshold and len(clusters) <= max_speakers:
             break
         clusters[i] = clusters[i] + clusters[j]
         del clusters[j]
@@ -273,12 +382,12 @@ def _limit_torch_threads(options: JobOptions) -> None:
     log.debug("torch limitado a %d thread(s) na diarização.", threads)
 
 
-def _run_ecapa(
+def _run_ecapa_with_diagnostics(
     wav_path: Path,
     options: JobOptions,
     segments: list[SegmentInfo],
     progress: ProgressFn | None = None,
-) -> list[SpeakerTurn]:
+) -> tuple[list[SpeakerTurn], int | None]:
     import numpy as np
     import torch
     from speechbrain.inference.speaker import EncoderClassifier
@@ -288,7 +397,7 @@ def _run_ecapa(
 
     chunks = _chunks_from_segments(segments)
     if not chunks:
-        return []
+        return [], None
 
     audio, rate = _read_wav_mono(wav_path)
     device = "cuda" if (options.effective_device != "cpu" and torch.cuda.is_available()) else "cpu"
@@ -340,15 +449,30 @@ def _run_ecapa(
         kept.append((segment_index, start, end))
 
     if not embeddings:
-        return []
+        return [], None
 
-    labels = _agglomerative(
-        np.vstack(embeddings),
+    matrix = np.vstack(embeddings)
+    natural_labels = _agglomerative(
+        matrix,
         threshold=options.speaker_threshold,
-        num_speakers=options.num_speakers,
-        min_speakers=max(1, options.min_speakers or 1),
-        max_speakers=max(1, options.max_speakers or 10),
+        num_speakers=None,
+        min_speakers=1,
+        max_speakers=len(kept),
+        force_speakers=False,
     )
+    detected_speakers = len(set(natural_labels))
+
+    if options.force_num_speakers:
+        labels = _agglomerative(
+            matrix,
+            threshold=options.speaker_threshold,
+            num_speakers=options.num_speakers,
+            min_speakers=max(1, options.min_speakers or 1),
+            max_speakers=max(1, options.max_speakers or len(kept)),
+            force_speakers=True,
+        )
+    else:
+        labels = natural_labels
 
     # strict=True de proposito: um numero de rotulos diferente do numero de
     # trechos seria um bug de clusterizacao, e falhar alto e melhor que rotular
@@ -357,7 +481,17 @@ def _run_ecapa(
         SpeakerTurn(start=start, end=end, speaker=f"SPEAKER_{label:02d}")
         for (_, start, end), label in zip(kept, labels, strict=True)
     ]
-    return _merge_turns(turns)
+    return _merge_turns(turns), detected_speakers
+
+
+def _run_ecapa(
+    wav_path: Path,
+    options: JobOptions,
+    segments: list[SegmentInfo],
+    progress: ProgressFn | None = None,
+) -> list[SpeakerTurn]:
+    turns, _ = _run_ecapa_with_diagnostics(wav_path, options, segments, progress)
+    return turns
 
 
 def _merge_turns(turns: list[SpeakerTurn], gap: float = 0.4) -> list[SpeakerTurn]:
@@ -457,6 +591,7 @@ def diarize(
         return DiarizationInfo(available=False, reason=readiness.reason)
 
     backend = readiness.backend
+    detected_speakers: int | None = None
     try:
         if backend == "pyannote":
             # O pyannote e uma chamada unica e fechada: nao da para subdividir,
@@ -465,7 +600,9 @@ def diarize(
                 progress(0.0, "identificando falantes (pyannote)")
             turns = _run_pyannote(wav_path, options)
         else:
-            turns = _run_ecapa(wav_path, options, segments, progress)
+            turns, detected_speakers = _run_ecapa_with_diagnostics(
+                wav_path, options, segments, progress
+            )
     except Exception as exc:
         reason = f"o backend '{backend}' falhou: {exc.__class__.__name__}: {exc}"
         log.warning("Diarização falhou: %s", reason)
@@ -488,10 +625,30 @@ def diarize(
         )
 
     stats = speaker_stats(segments, None)
-    log.info("Diarização (%s): %d falante(s) em %d turnos.", backend, len(stats), len(turns))
+    applied_speakers = len(stats)
+    if backend == "pyannote" and not options.force_num_speakers:
+        detected_speakers = applied_speakers
+
+    divergence = evaluate_speaker_divergence(
+        options,
+        detected_speakers=detected_speakers,
+        applied_speakers=applied_speakers,
+        backend_kind=backend,
+    )
+    log.info("Diarização (%s): %d falante(s) em %d turnos.", backend, applied_speakers, len(turns))
+    if divergence.divergence_detected and divergence.divergence_reason:
+        log.warning("Divergência de falantes: %s", divergence.divergence_reason)
     return DiarizationInfo(
         available=True,
         backend=f"{backend} ({PYANNOTE_PIPELINE if backend == 'pyannote' else ECAPA_MODEL})",
         speakers=stats,
-        speaker_count=len(stats),
+        speaker_count=applied_speakers,
+        expected_speakers=divergence.expected_speakers,
+        expected_min_speakers=divergence.expected_min_speakers,
+        expected_max_speakers=divergence.expected_max_speakers,
+        detected_speakers=divergence.detected_speakers,
+        applied_speakers=divergence.applied_speakers,
+        forced_speakers=divergence.forced_speakers,
+        divergence_detected=divergence.divergence_detected,
+        divergence_reason=divergence.divergence_reason,
     )

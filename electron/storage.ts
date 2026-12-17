@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { OutputDataSummary, OutputFileEntry, OutputSpeechSegment } from './contracts.js';
+import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment } from './contracts.js';
 
 const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json)$/i;
 
@@ -97,6 +97,27 @@ export async function outputFilesAsync(
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+function optNullableInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+export function normalizeOutputDiarization(raw: unknown): OutputDiarizationSummary | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const data = raw as Record<string, unknown>;
+  return {
+    available: Boolean(data.available),
+    speaker_count: optNullableInt(data.speaker_count),
+    expected_speakers: optNullableInt(data.expected_speakers),
+    expected_min_speakers: optNullableInt(data.expected_min_speakers),
+    expected_max_speakers: optNullableInt(data.expected_max_speakers),
+    detected_speakers: optNullableInt(data.detected_speakers),
+    applied_speakers: optNullableInt(data.applied_speakers),
+    forced_speakers: Boolean(data.forced_speakers),
+    divergence_detected: Boolean(data.divergence_detected),
+    divergence_reason: typeof data.divergence_reason === 'string' ? data.divergence_reason : null,
+  };
+}
+
 export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDataSummary | null> {
   try {
     const raw = await fs.promises.readFile(dataPath, 'utf8');
@@ -113,7 +134,8 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
           }))
       : [];
     const zip = typeof data.outputs?.zip === 'string' ? data.outputs.zip : '';
-    return { segments, zip };
+    const diarization = normalizeOutputDiarization(data.diarization);
+    return diarization ? { segments, zip, diarization } : { segments, zip };
   } catch {
     return null;
   }
