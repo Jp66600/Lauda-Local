@@ -5,6 +5,7 @@ import { normalizeHistoryRetention } from './history-store.js';
 import { formatLocalTimeOfDay, MAX_IDLE_MINUTES, normalizeDaysOfWeek, parseTimeOfDay } from './schedule-rules.js';
 
 const MAX_OPTIONS_BYTES = 500_000;
+const MAX_TRANSCRIPT_EDIT_BYTES = 10_000_000;
 const MAX_STORE_BYTES = 10_000_000;
 const MAX_EVENT_BYTES = 500_000;
 const MAX_TASK_EVENT_BYTES = 2_000_000;
@@ -50,13 +51,14 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result']);
-const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   backfill: new Set(['output_dir', 'formats', 'density']),
   benchmark: new Set(['options']),
   'pull-model': new Set(['model', 'options']),
   'plan-migration': new Set(['old_root', 'new_root', 'media_dirs', 'auto_title', 'move_original', 'options']),
   'apply-migration': new Set(['planToken']),
+  'edit-transcript': new Set(['data_path', 'expected_segment_count', 'edits', 'speaker_renames', 'include_vtt', 'density']),
 };
 
 function cloneDefined<T extends Record<string, any>>(data: T): T {
@@ -419,7 +421,8 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
   }
   const typedAction = action as TaskAction;
   const payload = object(rawPayload, 'Payload da operação inválido.');
-  assertMaxJsonBytes(payload, MAX_OPTIONS_BYTES, 'Payload da operação excede o tamanho permitido.');
+  const maxBytes = typedAction === 'edit-transcript' ? MAX_TRANSCRIPT_EDIT_BYTES : MAX_OPTIONS_BYTES;
+  assertMaxJsonBytes(payload, maxBytes, 'Payload da operação excede o tamanho permitido.');
   assertKnownKeys(payload, ALLOWED_TASK_PAYLOAD_KEYS[typedAction], `operação ${typedAction}`);
 
   if (typedAction === 'backfill') {
@@ -469,8 +472,94 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
     return { action: typedAction, payload: out };
   }
 
+  if (typedAction === 'edit-transcript') {
+    const dataPath = parseAbsolutePath(payload.data_path, 'data_path');
+    if (!dataPath.toLowerCase().endsWith('.data.json')) {
+      throw new Error('Caminho inválido: esperado arquivo .data.json.');
+    }
+    const out: Record<string, unknown> = { data_path: dataPath };
+    if (payload.expected_segment_count !== undefined) {
+      if (
+        typeof payload.expected_segment_count !== 'number' ||
+        !Number.isInteger(payload.expected_segment_count) ||
+        payload.expected_segment_count < 0
+      ) {
+        throw new Error('expected_segment_count inválido.');
+      }
+      out.expected_segment_count = payload.expected_segment_count;
+    }
+    if (payload.include_vtt !== undefined) {
+      out.include_vtt = parseBoolean(payload.include_vtt, 'include_vtt');
+    }
+    if (payload.density !== undefined) {
+      if (!OPTION_ENUMS.subtitle_density.includes(payload.density)) throw new Error('Densidade de legenda inválida.');
+      out.density = payload.density;
+    }
+    if (payload.speaker_renames !== undefined) {
+      const renames = object(payload.speaker_renames, 'speaker_renames inválido.');
+      const entries = Object.entries(renames);
+      if (entries.length > 512) throw new Error('speaker_renames excede o limite de entradas.');
+      const cleanRenames: Record<string, string | null> = {};
+      for (const [oldName, nextName] of entries) {
+        string(oldName, 'speaker_renames.chave', 128, { nonEmpty: true, singleLine: true });
+        if (nextName === null) cleanRenames[oldName] = null;
+        else cleanRenames[oldName] = string(nextName, `speaker_renames[${oldName}]`, 128, { singleLine: true });
+      }
+      out.speaker_renames = cleanRenames;
+    }
+    if (payload.edits !== undefined) {
+      if (!Array.isArray(payload.edits) || payload.edits.length > 50_000) {
+        throw new Error('Lista de edições inválida.');
+      }
+      const allowedEditKeys = new Set(['index', 'id', 'text', 'speaker']);
+      out.edits = payload.edits.map((rawEntry, pos) => {
+        const entry = object(rawEntry, `edits[${pos}] inválido.`);
+        assertKnownKeys(entry, allowedEditKeys, `edits[${pos}]`);
+        if (typeof entry.index !== 'number' || !Number.isInteger(entry.index) || entry.index < 0) {
+          throw new Error(`edits[${pos}].index inválido.`);
+        }
+        const hasText = entry.text !== undefined;
+        const hasSpeaker = entry.speaker !== undefined;
+        if (!hasText && !hasSpeaker) {
+          throw new Error(`edits[${pos}] precisa alterar text ou speaker.`);
+        }
+        const clean: Record<string, unknown> = { index: entry.index };
+        if (entry.id !== undefined) {
+          if (typeof entry.id !== 'number' || !Number.isInteger(entry.id) || entry.id < 0) {
+            throw new Error(`edits[${pos}].id inválido.`);
+          }
+          clean.id = entry.id;
+        }
+        if (hasText) clean.text = string(entry.text, `edits[${pos}].text`, 32768);
+        if (hasSpeaker) {
+          clean.speaker = entry.speaker === null ? null : string(entry.speaker, `edits[${pos}].speaker`, 128, { singleLine: true });
+        }
+        return clean;
+      });
+    }
+    return { action: typedAction, payload: out };
+  }
+
   const planToken = string(payload.planToken, 'planToken', 128, { nonEmpty: true, singleLine: true });
   return { action: typedAction, payload: { planToken } };
+}
+
+export function parseAudioClipRequest(rawValue: unknown): { dataPath: string; start: number; end: number } {
+  const data = object(rawValue, 'Pedido de áudio inválido.');
+  assertKnownKeys(data, new Set(['dataPath', 'start', 'end']), 'read-audio-clip');
+  const dataPath = parseAbsolutePath(data.dataPath, 'dataPath');
+  if (!dataPath.toLowerCase().endsWith('.data.json')) {
+    throw new Error('Caminho inválido: esperado arquivo .data.json.');
+  }
+  const start = data.start;
+  const end = data.end;
+  if (typeof start !== 'number' || !Number.isFinite(start) || start < 0) {
+    throw new Error('Tempo inicial inválido para reprodução.');
+  }
+  if (typeof end !== 'number' || !Number.isFinite(end) || end <= start) {
+    throw new Error('Tempo final inválido para reprodução.');
+  }
+  return { dataPath, start, end };
 }
 
 export function parseMediaPaths(value: unknown): string[] {

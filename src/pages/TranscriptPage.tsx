@@ -11,7 +11,7 @@ export const TranscriptPage: React.FC<TranscriptPageProps> = ({ outputDir }) => 
       <div>
         <h3 className="text-sm font-bold text-lauda-ink">Texto Corrido (.transcript.txt)</h3>
         <p className="text-xs text-lauda-inkSoft">
-          Visualização do texto transcrito limpo em parágrafos contínuos.
+          Visualização e edição interativa de falas e falantes, com mini-player por trecho e regeneração de saídas.
         </p>
       </div>
 
@@ -20,6 +20,7 @@ export const TranscriptPage: React.FC<TranscriptPageProps> = ({ outputDir }) => 
           outputDir={outputDir}
           fileExtensions={['.transcript.txt']}
           emptyMessage="Nenhum arquivo de transcrição (.transcript.txt) encontrado na pasta de saída."
+          allowEdit={true}
         />
       </div>
     </div>

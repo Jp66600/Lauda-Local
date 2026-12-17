@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
+import { extractAudioClip } from './audio-clip.js';
 import {
   applyHistoryRetention,
   buildHistoryImportPreview,
@@ -29,6 +30,7 @@ import { QueuePersistence } from './queue-persistence.js';
 import {
   migrateStore,
   parseAbsolutePath,
+  parseAudioClipRequest,
   parseBoolean,
   parseCheckpointKeys,
   parseCopyText,
@@ -404,7 +406,7 @@ function idle() { if (queue.busy || (queue.snapshot().running && !queue.snapshot
 function handle(channel: string, fn: (...args: any[]) => any) {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: any[]) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Origem IPC não autorizada.');
-    if (startupFailure && !/^(get-|read-file|open-|reveal-path|copy-text|select-|list-|preview-)/.test(channel)) throw new Error(startupFailure);
+    if (startupFailure && !/^(get-|read-|open-|reveal-path|copy-text|select-|list-|preview-)/.test(channel)) throw new Error(startupFailure);
     try { return await fn(...args); }
     catch (error) { reportMainError(`IPC ${channel}`, error); throw error; }
   });
@@ -659,6 +661,10 @@ handle('cancel-output-files', rawKey => {
   outputScans.delete(key);
 });
 handle('read-output-summary', file => readOutputSummaryAsync(absolute(file)));
+handle('read-audio-clip', raw => {
+  const req = parseAudioClipRequest(raw);
+  return extractAudioClip(req.dataPath, req.start, req.end, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+});
 handle('read-file', file => fs.promises.readFile(absolute(file), 'utf8'));
 handle('open-path', async file => (await shell.openPath(absolute(file))) === '');
 handle('reveal-path', file => shell.showItemInFolder(absolute(file)));

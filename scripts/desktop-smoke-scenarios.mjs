@@ -41,6 +41,7 @@ const run22 = process.argv.includes('--run22');
 const run23 = process.argv.includes('--run23');
 const run24 = process.argv.includes('--run24');
 const run25 = process.argv.includes('--run25');
+const run27 = process.argv.includes('--run27');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -2382,6 +2383,194 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
       weeklyWindowAndConditionsPersisted: true,
       reorderPreservedSchedule: true,
       expiredOneShotWindowPausedSafely: true,
+    };
+  }
+  if (run27) {
+    console.error('[run27] starting transcript editor, audio clip player, and re-export smoke');
+    const profile27 = path.join(temporary, 'profile-run27');
+    const outDir27 = path.join(temporary, 'out-run27');
+    const jobDir27 = path.join(outDir27, 'reuniao');
+    const workDir27 = path.join(jobDir27, '.arquivos');
+    fs.mkdirSync(profile27, { recursive: true });
+    fs.mkdirSync(workDir27, { recursive: true });
+    fs.writeFileSync(path.join(profile27, 'ui.json'), JSON.stringify({ options: { output_dir: outDir27 } }, null, 2), 'utf8');
+
+    const media27 = path.join(jobDir27, 'reuniao.wav');
+    const sr = 16000;
+    const frames = sr * 4;
+    const wavBuf = Buffer.alloc(44 + frames * 2);
+    wavBuf.write('RIFF', 0, 'ascii');
+    wavBuf.writeUInt32LE(36 + frames * 2, 4);
+    wavBuf.write('WAVE', 8, 'ascii');
+    wavBuf.write('fmt ', 12, 'ascii');
+    wavBuf.writeUInt32LE(16, 16);
+    wavBuf.writeUInt16LE(1, 20);
+    wavBuf.writeUInt16LE(1, 22);
+    wavBuf.writeUInt32LE(sr, 24);
+    wavBuf.writeUInt32LE(sr * 2, 28);
+    wavBuf.writeUInt16LE(2, 32);
+    wavBuf.writeUInt16LE(16, 34);
+    wavBuf.write('data', 36, 'ascii');
+    wavBuf.writeUInt32LE(frames * 2, 40);
+    for (let i = 0; i < frames; i++) {
+      wavBuf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / sr) * 10000), 44 + i * 2);
+    }
+    fs.writeFileSync(media27, wavBuf);
+    const mediaShaBefore27 = createHash('sha256').update(wavBuf).digest('hex');
+
+    const data27Path = path.join(workDir27, 'reuniao.data.json');
+    const seedScript = `
+import json, sys
+from pathlib import Path
+from lauda.archive import write_archive
+from lauda.config import JobOptions, OutputPaths
+from lauda.pipeline import _write_outputs
+from lauda.report import write_report
+from lauda.serialize import write_json
+from lauda.types import (
+    AudioDiagnostics, DiarizationInfo, JobResult, LanguageInfo, ProbeResult,
+    ProcessingInfo, SegmentInfo, SourceInfo, SpeakerStat, SummaryInfo, VisualInfo,
+)
+
+media = Path(sys.argv[1])
+out_dir = Path(sys.argv[2])
+job_dir = Path(sys.argv[3])
+work_dir = Path(sys.argv[4])
+
+result = JobResult(
+    source=SourceInfo(path=str(media), name=media.name, size_bytes=media.stat().st_size, size_human="125 KB", sha256=sys.argv[5], modified_at="2026-12-17T12:00:00"),
+    probe=ProbeResult(duration=4.0),
+    processing=ProcessingInfo(app_name="Lauda Local", app_version="0.22.0-beta", engine="faster-whisper", model="tiny", device="cpu", compute_type="int8", finished_at="2026-12-17T12:01:00"),
+    language=LanguageInfo(code="pt", probability=0.99, source="auto"),
+    diagnostics=AudioDiagnostics(),
+    text="Bom dia equipe. Vamos revisar o plano.",
+    segments=[
+        SegmentInfo(id=0, start=0.0, end=1.8, text="Bom dia equipe.", speaker="SPEAKER_00"),
+        SegmentInfo(id=1, start=2.0, end=3.8, text="Vamos revisar o plano.", speaker="SPEAKER_01"),
+    ],
+    diarization=DiarizationInfo(
+        available=True, backend="ecapa", speaker_count=2,
+        speakers=[SpeakerStat(speaker="SPEAKER_00", seconds=1.8, ratio=0.5, segments=1), SpeakerStat(speaker="SPEAKER_01", seconds=1.8, ratio=0.5, segments=1)],
+    ),
+    summary=SummaryInfo(available=False, reason="desligado"),
+    visual=VisualInfo(enabled=False, reason="desligada"),
+)
+opts = JobOptions(input_path=media, output_dir=out_dir, write_txt=True, write_transcript=True, write_json=True, write_srt=True, write_vtt=False)
+result.processing.effective_options = opts.to_dict()
+paths = OutputPaths(base_dir=work_dir, stem="reuniao", job_dir=job_dir, job_name="reuniao")
+outputs = _write_outputs(paths, result, opts)
+outputs["zip"] = str(paths.archive)
+outputs["original"] = str(media)
+result.outputs = outputs
+write_json(paths.data_json, result)
+write_report(paths.report_txt, result)
+write_archive(paths)
+`;
+    execFileSync(python, ['-c', seedScript, media27, outDir27, jobDir27, workDir27, mediaShaBefore27], {
+      cwd: root,
+      env: { ...process.env, PYTHONPATH: path.join(root, 'src'), PYTHONUTF8: '1' },
+    });
+
+    const child27 = launch(profile27);
+    const ui27 = await connect(profile27, child27);
+    await until(() => ui27('Boolean(window.laudaAPI && document.querySelector("nav button"))'), 'RUN-27 pronto');
+
+    // Abre a aba Texto Corrido (Transcrição) e entra no modo Editar.
+    await ui27(`[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Transcrição')).click()`);
+    await until(() => ui27(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar'))`), 'botão Editar visível');
+    await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar').click()`);
+    await until(() => ui27(`Boolean(document.querySelector('button[aria-label^="Ouvir trecho 1"]'))`), 'editor aberto');
+
+    // 1) Ouve o trecho 1 e confirma <audio> com duração válida carregado via blob:.
+    await ui27(`document.querySelector('button[aria-label^="Ouvir trecho 1"]').click()`);
+    await until(() => ui27(`(() => { const a = document.querySelector('section[aria-label="Mini-player do trecho"] audio'); return Boolean(a && a.src.startsWith('blob:') && a.readyState >= 1 && a.duration > 1.0 && a.duration < 2.5); })()`), 'mini-player de áudio carregado');
+
+    // 2) Renomeia SPEAKER_00 -> Maria globalmente.
+    await ui27(`(() => {
+      const setVal = (el, val) => {
+        const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const sel = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Falante atual');
+      const selectEl = document.getElementById(sel.htmlFor);
+      setVal(selectEl, 'SPEAKER_00');
+      const toLbl = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Novo nome');
+      setVal(document.getElementById(toLbl.htmlFor), 'Maria');
+    })()`);
+    await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Renomear falante').click()`);
+    await until(() => ui27(`document.body.innerText.includes('renomeado para "Maria"')`), 'renomeação global aplicada');
+
+    // 3) Seleciona trecho 2 e atribui João em lote + edita fala do trecho 2.
+    await ui27(`document.querySelector('input[type="checkbox"][aria-label^="Selecionar trecho 2"]').click()`);
+    await ui27(`(() => {
+      const setVal = (el, val, proto) => {
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const batchLbl = [...document.querySelectorAll('label')].find(l => l.textContent.includes('Falante para 1 selecionado'));
+      setVal(document.getElementById(batchLbl.htmlFor), 'João', HTMLInputElement.prototype);
+      const txtLbl = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Fala do trecho 2');
+      setVal(document.getElementById(txtLbl.htmlFor), 'Texto revisado no editor.', HTMLTextAreaElement.prototype);
+    })()`);
+    await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Aplicar aos selecionados').click()`);
+
+    // 4) Testa proteção de alterações não salvas via <dialog> antes de sair do modo Editar.
+    await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Ver texto').click()`);
+    await until(() => ui27(`Boolean(document.querySelector('dialog[open]'))`), 'diálogo de alterações não salvas aberto');
+    await ui27(`[...document.querySelectorAll('dialog button')].find(b => b.textContent.trim() === 'Continuar editando').click()`);
+    await until(() => ui27(`!document.querySelector('dialog[open]')`), 'diálogo fechado mantendo edições');
+
+    // 5) Marca .vtt e salva atomically + regera todas as saídas e o ZIP.
+    await ui27(`(() => {
+      const lbl = [...document.querySelectorAll('label')].find(l => l.textContent.includes('Também gerar/atualizar .vtt'));
+      const cb = document.getElementById(lbl.htmlFor);
+      if (!cb.checked) cb.click();
+    })()`);
+    await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Salvar e regerar saídas')).click()`);
+    await until(() => ui27(`document.body.innerText.includes('Transcrição salva')`), 'salvamento e regeneração concluídos');
+
+    const verifyScript = `
+import json, hashlib, zipfile, sys
+from pathlib import Path
+work_dir = Path(sys.argv[1])
+job_dir = Path(sys.argv[2])
+media = Path(sys.argv[3])
+expected_sha = sys.argv[4]
+
+assert hashlib.sha256(media.read_bytes()).hexdigest() == expected_sha
+bak = json.loads((work_dir / "reuniao.data.json.bak").read_text(encoding="utf-8"))
+assert bak["segments"][0]["speaker"] == "SPEAKER_00"
+data = json.loads((work_dir / "reuniao.data.json").read_text(encoding="utf-8"))
+assert data["segments"][0]["speaker"] == "Maria"
+assert data["segments"][1]["speaker"] == "João"
+assert data["segments"][1]["text"] == "Texto revisado no editor."
+for ext in ("report.txt", "transcript.txt", "srt", "vtt"):
+    text = (work_dir / f"reuniao.{ext}").read_text(encoding="utf-8")
+    assert "Texto revisado no editor." in text, ext
+    if ext != "transcript.txt":
+        assert "Maria" in text and "João" in text and "SPEAKER_00" not in text, ext
+with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
+    assert "Texto revisado no editor." in zf.read("reuniao/reuniao.srt").decode("utf-8")
+    assert "João" in zf.read("reuniao/reuniao.vtt").decode("utf-8")
+    assert "Maria" in zf.read("reuniao/reuniao.report.txt").decode("utf-8")
+`;
+    execFileSync(python, ['-c', verifyScript, workDir27, jobDir27, media27, mediaShaBefore27], {
+      cwd: root,
+      env: { ...process.env, PYTHONPATH: path.join(root, 'src'), PYTHONUTF8: '1' },
+    });
+
+    await terminateTree(child27);
+    await until(() => child27.exitCode !== null);
+    report.run27 = {
+      status: 'aprovado',
+      audioClipPlayerVerified: true,
+      globalRenameAndBatchAssignVerified: true,
+      unsavedDialogGuardVerified: true,
+      backupAndAllOutputsRegeneratedInZip: true,
+      originalMediaUntouched: true,
     };
   }
   console.log(JSON.stringify(report));

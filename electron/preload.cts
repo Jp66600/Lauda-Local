@@ -23,6 +23,7 @@ const api: LaudaAPI = {
   getOutputFiles: (dir, options) => ipcRenderer.invoke('get-output-files', dir, options),
   cancelOutputFiles: scanKey => ipcRenderer.invoke('cancel-output-files', scanKey),
   readOutputSummary: dataPath => ipcRenderer.invoke('read-output-summary', dataPath),
+  readAudioClip: (dataPath, start, end) => ipcRenderer.invoke('read-audio-clip', { dataPath, start, end }),
   readFile: file => ipcRenderer.invoke('read-file', file), openPath: file => ipcRenderer.invoke('open-path', file),
   revealPath: file => ipcRenderer.invoke('reveal-path', file), getLogs: cursor => ipcRenderer.invoke('get-logs', cursor),
   openLogsFolder: () => ipcRenderer.invoke('open-logs-folder'),

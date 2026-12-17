@@ -40,7 +40,7 @@ export interface HardwareInfo {
 }
 export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string }
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
-export interface OutputSpeechSegment { start: number; end: number; text: string; speaker?: string | null }
+export interface OutputSpeechSegment { id?: number; start: number; end: number; text: string; speaker?: string | null }
 export interface OutputDiarizationSummary {
   available: boolean;
   speaker_count: number | null;
@@ -53,7 +53,37 @@ export interface OutputDiarizationSummary {
   divergence_detected: boolean;
   divergence_reason: string | null;
 }
-export interface OutputDataSummary { segments: OutputSpeechSegment[]; zip?: string; diarization?: OutputDiarizationSummary }
+export interface OutputDataSummary {
+  segments: OutputSpeechSegment[];
+  zip?: string;
+  diarization?: OutputDiarizationSummary;
+  mediaPath?: string;
+  mediaAvailable?: boolean;
+  hasVtt?: boolean;
+}
+export interface AudioClipResult {
+  ok: boolean;
+  mimeType: string;
+  bytes: Uint8Array;
+  start: number;
+  end: number;
+  duration: number;
+  mediaPath: string;
+}
+export interface TranscriptSegmentEdit {
+  index: number;
+  id?: number;
+  text?: string;
+  speaker?: string | null;
+}
+export interface EditTranscriptPayload {
+  data_path: string;
+  expected_segment_count?: number;
+  edits?: TranscriptSegmentEdit[];
+  speaker_renames?: Record<string, string | null>;
+  include_vtt?: boolean;
+  density?: Density;
+}
 export interface LogCursorEntry { offset: number; ino: number; birthtimeMs: number }
 export interface LogCursor { lauda?: LogCursorEntry | null; main?: LogCursorEntry | null; worker?: LogCursorEntry | null }
 export interface LogsResponse {
@@ -210,7 +240,7 @@ export interface QueueState {
   stopped?: boolean;
   scheduleWaitReason?: ScheduleWaitReason | null;
 }
-export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration';
+export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface LaudaAPI {
@@ -229,6 +259,7 @@ export interface LaudaAPI {
   getOutputFiles(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputFileEntry[]>;
   cancelOutputFiles?(scanKey?: string): Promise<void>;
   readOutputSummary?(dataPath: string): Promise<OutputDataSummary | null>;
+  readAudioClip?(dataPath: string, start: number, end: number): Promise<AudioClipResult>;
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
   getQueue(): Promise<QueueState>; enqueueJobs(options: JobOptions[]): Promise<QueueState>; startQueue(): Promise<QueueState>;
   pauseQueue(): Promise<QueueState>; reorderQueue(ids: string[]): Promise<QueueState>;

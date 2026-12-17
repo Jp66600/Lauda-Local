@@ -155,6 +155,11 @@ def run_task(action: str, payload: dict) -> dict:
         return plan_migration(payload)
     if action == "apply-migration":
         return apply_migration(payload)
+    if action == "edit-transcript":
+        from .transcript_edit import edit_transcript
+
+        _progress("Salvando edições e regenerando saídas...")
+        return edit_transcript(payload)
     if action == "pull-model":
         from .summarize import ensure_ollama, pull_model, stop_ollama
 

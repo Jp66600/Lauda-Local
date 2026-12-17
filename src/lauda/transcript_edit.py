@@ -1,0 +1,275 @@
+"""Edição atômica de falas/falantes em .data.json e regeneração das saídas."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from . import archive, json_store
+from .cues import DEFAULT_DENSITY
+from .diarize import speaker_stats
+from .report import render_plain_transcript, render_report
+from .serialize import from_json_dict, to_json_dict
+from .subtitles import render_srt, render_vtt
+from .textstats import compute_stats
+
+_MAX_SPEAKER_CHARS = 128
+_MAX_SEGMENT_TEXT_CHARS = 32768
+_VALID_DENSITIES = ("curta", "equilibrada", "longa")
+
+
+def _normalize_speaker(value: Any, label: str) -> str | None:
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ValueError(f"{label} deve ser texto ou nulo.")
+    if "\0" in value or "\r" in value or "\n" in value:
+        raise ValueError(f"{label} contém caracteres inválidos.")
+    if len(value) > _MAX_SPEAKER_CHARS:
+        raise ValueError(f"{label} excede {_MAX_SPEAKER_CHARS} caracteres.")
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _normalize_text(value: Any, label: str) -> str:
+    if type(value) is not str:
+        raise ValueError(f"{label} deve ser texto.")
+    if "\0" in value:
+        raise ValueError(f"{label} contém caracteres inválidos.")
+    if len(value) > _MAX_SEGMENT_TEXT_CHARS:
+        raise ValueError(f"{label} excede {_MAX_SEGMENT_TEXT_CHARS} caracteres.")
+    return value.strip()
+
+
+def _parse_speaker_renames(raw: Any) -> dict[str, str | None]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("speaker_renames deve ser um objeto.")
+    if len(raw) > 512:
+        raise ValueError("speaker_renames excede o limite de entradas.")
+    renames: dict[str, str | None] = {}
+    for old_key, new_val in raw.items():
+        if type(old_key) is not str or not old_key.strip():
+            raise ValueError("Chave inválida em speaker_renames.")
+        if "\0" in old_key or "\r" in old_key or "\n" in old_key or len(old_key) > _MAX_SPEAKER_CHARS:
+            raise ValueError("Nome de falante original inválido em speaker_renames.")
+        renames[old_key] = _normalize_speaker(new_val, f"speaker_renames[{old_key}]")
+    return renames
+
+
+def _parse_edits(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("edits deve ser uma lista.")
+    parsed: list[dict[str, Any]] = []
+    for pos, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise ValueError(f"edits[{pos}] deve ser um objeto.")
+        idx = entry.get("index")
+        if type(idx) is not int or idx < 0:
+            raise ValueError(f"edits[{pos}].index deve ser inteiro não negativo.")
+        has_text = "text" in entry
+        has_speaker = "speaker" in entry
+        if not has_text and not has_speaker:
+            raise ValueError(f"edits[{pos}] precisa alterar text ou speaker.")
+        item: dict[str, Any] = {"index": idx}
+        if "id" in entry and entry["id"] is not None:
+            if type(entry["id"]) is not int or entry["id"] < 0:
+                raise ValueError(f"edits[{pos}].id inválido.")
+            item["id"] = entry["id"]
+        if has_text:
+            item["text"] = _normalize_text(entry["text"], f"edits[{pos}].text")
+        if has_speaker:
+            item["speaker"] = _normalize_speaker(entry["speaker"], f"edits[{pos}].speaker")
+        parsed.append(item)
+    return parsed
+
+
+def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
+    """Aplica edições em `*.data.json` sob lock/backup e regera TXT/SRT/VTT/ZIP."""
+    if not isinstance(payload, dict):
+        raise ValueError("Payload inválido para edição da transcrição.")
+
+    raw_path = payload.get("data_path")
+    if type(raw_path) is not str or not raw_path.strip() or "\0" in raw_path:
+        raise ValueError("Caminho do arquivo .data.json obrigatório.")
+    candidate = Path(raw_path).expanduser()
+    if candidate.is_symlink():
+        raise ValueError("Links simbólicos não são permitidos na edição.")
+    data_path = candidate.resolve()
+    if data_path.is_symlink():
+        raise ValueError("Links simbólicos não são permitidos na edição.")
+    if not data_path.name.lower().endswith(".data.json") or not data_path.is_file():
+        raise ValueError(f"Arquivo .data.json não encontrado: {data_path}")
+
+    expected_count = payload.get("expected_segment_count")
+    if expected_count is not None and (type(expected_count) is not int or expected_count < 0):
+        raise ValueError("expected_segment_count inválido.")
+
+    include_vtt = payload.get("include_vtt", False)
+    if type(include_vtt) is not bool:
+        raise ValueError("include_vtt deve ser booleano.")
+
+    density_raw = payload.get("density")
+    if density_raw is not None and density_raw not in _VALID_DENSITIES:
+        raise ValueError("Densidade de legenda inválida.")
+
+    speaker_renames = _parse_speaker_renames(payload.get("speaker_renames"))
+    edits = _parse_edits(payload.get("edits"))
+
+    with json_store.locked(data_path):
+        raw_data = json_store._read(data_path, None)
+        if not isinstance(raw_data, dict):
+            raise ValueError(f"Conteúdo inválido em {data_path}")
+        result = from_json_dict(raw_data)
+
+        if expected_count is not None and len(result.segments) != expected_count:
+            raise ValueError(
+                "A transcrição foi modificada fora do editor. Atualize os arquivos antes de salvar."
+            )
+
+        for entry in edits:
+            idx = entry["index"]
+            if idx >= len(result.segments):
+                raise ValueError(f"Índice de segmento fora do intervalo: {idx}")
+            if "id" in entry and result.segments[idx].id != entry["id"]:
+                raise ValueError(
+                    f"Segmento #{idx} não corresponde ao ID esperado ({entry['id']})."
+                )
+
+        changed_indices: set[int] = set()
+        if speaker_renames:
+            for idx, segment in enumerate(result.segments):
+                if segment.speaker is not None and segment.speaker in speaker_renames:
+                    updated_speaker = speaker_renames[segment.speaker]
+                    if updated_speaker != segment.speaker:
+                        segment.speaker = updated_speaker
+                        changed_indices.add(idx)
+
+        for entry in edits:
+            idx = entry["index"]
+            segment = result.segments[idx]
+            if "text" in entry and entry["text"] != segment.text:
+                segment.text = entry["text"]
+                # Timestamps por palavra antigos perdem correspondência após edição manual.
+                segment.words = []
+                changed_indices.add(idx)
+            if "speaker" in entry and entry["speaker"] != segment.speaker:
+                segment.speaker = entry["speaker"]
+                changed_indices.add(idx)
+
+        result.text = " ".join(
+            segment.text.strip() for segment in result.segments if segment.text.strip()
+        ).strip()
+
+        computed_speakers = speaker_stats(result.segments, result.probe.duration)
+        result.diarization.speakers = computed_speakers
+        result.diarization.speaker_count = len(computed_speakers)
+        if computed_speakers and not result.diarization.available:
+            result.diarization.available = True
+            result.diarization.backend = result.diarization.backend or "manual"
+            result.diarization.reason = None
+        if result.diarization.applied_speakers is not None:
+            result.diarization.applied_speakers = len(computed_speakers)
+
+        eff = result.processing.effective_options
+        raw_top_n = eff.get("top_words", 20)
+        top_n = raw_top_n if type(raw_top_n) is int and raw_top_n > 0 else 20
+        result.stats = compute_stats(
+            result.text,
+            result.segments,
+            language=result.language.code,
+            duration=result.probe.duration,
+            top_n=top_n,
+        )
+
+        stem = data_path.name[: -len(".data.json")]
+        archive._ZIPS.pop(str(data_path), None)
+        paths = archive.locate_job(data_path.parent, stem)
+        density = str(density_raw or eff.get("subtitle_density") or DEFAULT_DENSITY)
+        if density not in _VALID_DENSITIES:
+            density = DEFAULT_DENSITY
+        if density_raw is not None:
+            eff["subtitle_density"] = density
+
+        do_report = (
+            "report.txt" in result.outputs
+            or paths.report_txt.is_file()
+            or bool(eff.get("write_txt", True))
+        )
+        do_transcript = (
+            "transcript.txt" in result.outputs
+            or paths.transcript_txt.is_file()
+            or bool(eff.get("write_transcript", True))
+        )
+        do_srt = bool(result.segments) and (
+            "srt" in result.outputs
+            or paths.srt.is_file()
+            or bool(eff.get("write_srt", True))
+        )
+        do_vtt = bool(result.segments) and (
+            include_vtt
+            or "vtt" in result.outputs
+            or paths.vtt.is_file()
+            or bool(eff.get("write_vtt", False))
+        )
+        do_zip = (
+            "zip" in result.outputs
+            or paths.archive.is_file()
+            or do_report
+            or do_transcript
+            or do_srt
+            or do_vtt
+        )
+
+        outputs = dict(result.outputs)
+        outputs["data.json"] = str(data_path)
+        if do_report:
+            outputs["report.txt"] = str(paths.report_txt)
+        if do_transcript:
+            outputs["transcript.txt"] = str(paths.transcript_txt)
+        if do_srt:
+            outputs["srt"] = str(paths.srt)
+        if do_vtt:
+            outputs["vtt"] = str(paths.vtt)
+        if do_zip:
+            outputs["zip"] = str(paths.archive)
+        result.outputs = outputs
+
+        backup_path = Path(str(data_path) + ".bak")
+        json_store._atomic(backup_path, raw_data)
+        json_store._atomic(data_path, to_json_dict(result))
+        archive._ZIPS.pop(str(data_path), None)
+
+        if do_transcript:
+            json_store.atomic_write_text(
+                paths.transcript_txt, render_plain_transcript(result)
+            )
+        if do_srt:
+            json_store.atomic_write_text(
+                paths.srt, render_srt(result.segments, density=density)
+            )
+        if do_vtt:
+            json_store.atomic_write_text(
+                paths.vtt, render_vtt(result.segments, density=density)
+            )
+        if do_report:
+            json_store.atomic_write_text(paths.report_txt, render_report(result))
+        if do_zip:
+            archive.write_archive(paths)
+
+        return {
+            "ok": True,
+            "data_path": str(data_path),
+            "backup_path": str(backup_path),
+            "outputs": dict(result.outputs),
+            "edited_segments": len(changed_indices),
+            "speaker_count": len(computed_speakers),
+            "text": result.text,
+            "message": (
+                f"Transcrição salva ({len(changed_indices)} trecho(s) alterado(s)) "
+                "e saídas regeneradas."
+            ),
+        }

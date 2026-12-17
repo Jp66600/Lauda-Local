@@ -118,6 +118,17 @@ export function normalizeOutputDiarization(raw: unknown): OutputDiarizationSumma
   };
 }
 
+async function existingRegularFile(candidate: unknown): Promise<string | null> {
+  if (typeof candidate !== 'string' || !candidate.trim() || !path.isAbsolute(candidate)) return null;
+  try {
+    const stat = await fs.promises.lstat(candidate);
+    if (!stat.isSymbolicLink() && stat.isFile()) return candidate;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDataSummary | null> {
   try {
     const raw = await fs.promises.readFile(dataPath, 'utf8');
@@ -127,6 +138,7 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
       ? data.segments
           .filter((seg: any) => seg && typeof seg === 'object' && typeof seg.text === 'string')
           .map((seg: any) => ({
+            ...(typeof seg.id === 'number' && Number.isInteger(seg.id) && seg.id >= 0 ? { id: seg.id } : {}),
             start: typeof seg.start === 'number' && Number.isFinite(seg.start) ? seg.start : 0,
             end: typeof seg.end === 'number' && Number.isFinite(seg.end) ? seg.end : 0,
             text: seg.text,
@@ -135,7 +147,21 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
       : [];
     const zip = typeof data.outputs?.zip === 'string' ? data.outputs.zip : '';
     const diarization = normalizeOutputDiarization(data.diarization);
-    return diarization ? { segments, zip, diarization } : { segments, zip };
+    const declaredMedia = [data.outputs?.original, data.source?.path].find(
+      (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
+    );
+    const summary: OutputDataSummary = diarization ? { segments, zip, diarization } : { segments, zip };
+    if (declaredMedia) {
+      const existingMedia =
+        (await existingRegularFile(data.outputs?.original)) ||
+        (await existingRegularFile(data.source?.path));
+      summary.mediaPath = existingMedia || declaredMedia;
+      summary.mediaAvailable = Boolean(existingMedia);
+    }
+    if (typeof data.outputs?.vtt === 'string' && data.outputs.vtt.trim().length > 0) {
+      summary.hasVtt = true;
+    }
+    return summary;
   } catch {
     return null;
   }
