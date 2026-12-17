@@ -39,6 +39,7 @@ const run19 = process.argv.includes('--run19');
 const run21 = process.argv.includes('--run21');
 const run22 = process.argv.includes('--run22');
 const run23 = process.argv.includes('--run23');
+const run24 = process.argv.includes('--run24');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -75,15 +76,20 @@ async function connectSocket(url) {
   await new Promise((resolve,reject) => { socket.addEventListener('open',resolve,{once:true}); socket.addEventListener('error',reject,{once:true}); });
   let id = 0; const pending = new Map();
   socket.addEventListener('message', event => { const value = JSON.parse(event.data); if (value.id && pending.has(value.id)) { pending.get(value.id)(value); pending.delete(value.id); } });
-  async function evaluate(expression) {
+  async function cdp(method, params = {}) {
     const key = ++id;
-    const reply = new Promise(resolve => pending.set(key,resolve));
-    socket.send(JSON.stringify({id:key,method:'Runtime.evaluate',params:{expression,awaitPromise:true,returnByValue:true}}));
+    const reply = new Promise(resolve => pending.set(key, resolve));
+    socket.send(JSON.stringify({ id: key, method, params }));
     let timer;
-    const response = await Promise.race([reply,new Promise((_,reject) => { timer = setTimeout(() => reject(new Error(`CDP timeout: ${expression.slice(0,80)}`)),15000); })]).finally(() => clearTimeout(timer));
+    const response = await Promise.race([reply, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`CDP timeout: ${method}`)), 15000); })]).finally(() => clearTimeout(timer));
     if (response.error || response.result?.exceptionDetails) throw new Error(JSON.stringify(response));
-    return response.result.result.value;
+    return response.result;
   }
+  async function evaluate(expression) {
+    const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    return result.result.value;
+  }
+  evaluate.cdp = cdp;
   return evaluate;
 }
 try {
@@ -2036,6 +2042,217 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
       checkpointSpaceAndAgeDisplayed: true,
       checkpointPreviewAndSelectiveDeleteOk: true,
       originalsAndResultsPreserved: true,
+    };
+  }
+  if (run24) {
+    console.error('[run24] starting accessibility and keyboard smoke');
+    const profile24 = path.join(temporary, 'profile-run24');
+    const outDir24 = path.join(temporary, 'out-run24');
+    const cpRoot24 = path.join(profile24, 'checkpoints');
+    fs.mkdirSync(outDir24, { recursive: true });
+    fs.mkdirSync(cpRoot24, { recursive: true });
+
+    const jobDir24 = path.join(outDir24, '2026-12-17_auditoria');
+    fs.mkdirSync(jobDir24, { recursive: true });
+    const srtA = path.join(jobDir24, 'sessao_a.srt');
+    const srtB = path.join(jobDir24, 'sessao_b.srt');
+    const dataA = path.join(jobDir24, 'sessao_a.data.json');
+    fs.writeFileSync(srtA, '1\n00:01:23,450 --> 00:01:27,800\nPrimeira legenda\n', 'utf8');
+    fs.writeFileSync(srtB, '1\n00:00:05,000 --> 00:00:09,000\nSegunda legenda\n', 'utf8');
+    fs.writeFileSync(dataA, JSON.stringify({ segments: [{ start: 83, end: 87, speaker: 'SPEAKER_00', text: 'Primeira fala' }], outputs: {} }), 'utf8');
+
+    const hist24 = [
+      {
+        finished_at: '2026-12-17T14:30:00',
+        file_name: 'sessao_a.wav',
+        input_path: path.join(temporary, 'sessao_a.wav'),
+        output_dir: jobDir24,
+        report_path: srtA,
+        transcript_path: srtA,
+        status: 'ok',
+        duration: 180,
+        model: 'small',
+        device: 'cpu',
+        realtime_factor: 1.5,
+        coverage: 0.98,
+      },
+      {
+        finished_at: '2026-12-17T15:00:00',
+        file_name: 'sessao_b.wav',
+        input_path: path.join(temporary, 'sessao_b.wav'),
+        output_dir: jobDir24,
+        report_path: srtB,
+        transcript_path: srtB,
+        status: 'ok',
+        duration: 90,
+        model: 'tiny',
+        device: 'cpu',
+        realtime_factor: 2.1,
+        coverage: 0.95,
+      },
+    ];
+    fs.writeFileSync(path.join(profile24, 'history.json'), JSON.stringify(hist24, null, 2), 'utf8');
+    fs.writeFileSync(path.join(profile24, 'ui.json'), JSON.stringify({ options: { output_dir: outDir24 } }, null, 2), 'utf8');
+
+    const child24 = launch(profile24);
+    const ui24 = await connect(profile24, child24);
+    await until(() => ui24('Boolean(window.laudaAPI && document.querySelector("a.skip-link"))'), 'RUN-24 pronto');
+
+    const sendKey = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+      await ui24.cdp('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key,
+        code,
+        windowsVirtualKeyCode,
+        modifiers,
+        ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}),
+      });
+      await ui24.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode, modifiers });
+    };
+    const wait24 = async (fn, label) => {
+      const limit = Date.now() + 10000;
+      while (Date.now() < limit) {
+        const value = await fn();
+        if (value) return value;
+        await sleep(80);
+      }
+      throw new Error(`Timeout RUN-24 (10s): ${label}`);
+    };
+
+    // 1) Skip link é o primeiro foco de Tab e move o foco para #main-content.
+    console.error('[run24] step 1: skip link');
+    await ui24(`document.body.focus()`);
+    await sendKey('Tab', 'Tab', 9);
+    const skipFocused = await ui24(`document.activeElement?.classList.contains('skip-link')`);
+    if (!skipFocused) throw new Error('Skip link não recebeu o primeiro Tab.');
+    await ui24(`document.activeElement.click()`);
+    const mainFocused = await ui24(`document.activeElement?.id === 'main-content'`);
+    if (!mainFocused) throw new Error('Skip link não moveu foco para #main-content.');
+
+    // 2) Navegação por setas na Sidebar + atualização de document.title e aria-current.
+    console.error('[run24] step 2: sidebar arrow nav');
+    await ui24(`document.querySelector('nav[aria-label="Navegação principal"] button')?.focus()`);
+    await sendKey('ArrowDown', 'ArrowDown', 40);
+    await sendKey('Enter', 'Enter', 13);
+    await wait24(() => ui24(`document.title.startsWith('Relatório') && document.querySelector('nav button[aria-current="page"]')?.textContent === 'Relatório'`), 'Sidebar ArrowDown + Enter');
+
+    // 3) Fila: Alt+ArrowUp mantém o foco no item movido e anuncia a posição.
+    console.error('[run24] step 3: queue Alt+ArrowUp');
+    await ui24(`document.querySelector('nav button')?.click()`);
+    await wait24(() => ui24(`document.title.startsWith('Novo Trabalho')`), 'volta para Novo Trabalho');
+    await ui24(`window.laudaAPI.pauseQueue()`);
+    const qOpts24 = media.map(input_path => ({
+      input_path, output_dir: outDir24, model: 'tiny', device: 'cpu', compute_type: 'int8',
+      language: 'auto', beam_size: 1, temperature: 0, diarize: false, summarize: false,
+      auto_title: false, visual: false, subtitle_density: 'equilibrada',
+    }));
+    await ui24(`window.laudaAPI.enqueueJobs(${JSON.stringify(qOpts24)})`);
+    await wait24(() => ui24(`document.querySelectorAll('li[data-queue-id]').length === 2`), 'fila RUN-24 com 2 itens');
+    const secondId24 = await ui24(`document.querySelectorAll('li[data-queue-id]')[1].dataset.queueId`);
+    await ui24(`document.querySelectorAll('li[data-queue-id]')[1].focus()`);
+    await sendKey('ArrowUp', 'ArrowUp', 38, 1); // Alt+ArrowUp
+    await wait24(() => ui24(`document.querySelector('li[data-queue-id]')?.dataset.queueId === ${JSON.stringify(secondId24)}`), 'Alt+ArrowUp reordenou fila');
+    await wait24(() => ui24(`document.activeElement?.dataset?.queueId === ${JSON.stringify(secondId24)}`), 'Alt+ArrowUp preservou foco no item');
+    await wait24(() => ui24(`[...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('posição 1 de 2'))`), 'anúncio de posição na fila');
+
+    // 4) Legendas: tabela com caption, scope="col", leitura de horário falada, navegação por setas e feedback ao copiar.
+    console.error('[run24] step 4: subtitles + file tabs');
+    await ui24(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Legendas').click()`);
+    await wait24(() => ui24(`document.querySelectorAll('[aria-label="Arquivos de resultado disponíveis"] button').length === 2`), '2 arquivos de legenda');
+    const subtitleCheck = await ui24(`(() => {
+      const table = document.querySelector('table');
+      const caption = table?.querySelector('caption')?.textContent || '';
+      const cols = [...(table?.querySelectorAll('th[scope="col"]') || [])].map(th => th.textContent);
+      const spoken = table?.querySelector('tbody td .sr-only')?.textContent || '';
+      return { hasCaption: Boolean(caption), cols, spoken };
+    })()`);
+    if (!subtitleCheck.hasCaption || subtitleCheck.cols.join(',') !== 'Tempo,Legenda' || !subtitleCheck.spoken.includes('De 1 minuto e 23 segundos até 1 minuto e 28 segundos')) {
+      throw new Error('Tabela de legendas sem acessibilidade/leitura esperada: ' + JSON.stringify(subtitleCheck));
+    }
+    await ui24(`document.querySelector('[aria-label="Arquivos de resultado disponíveis"] button')?.focus()`);
+    await sendKey('ArrowRight', 'ArrowRight', 39);
+    const secondTabFocused = await ui24(`document.activeElement?.textContent?.includes('sessao_b')`);
+    if (!secondTabFocused) throw new Error('Navegação por setas entre abas de resultado falhou.');
+    await ui24(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Copiar')).click()`);
+    await wait24(() => ui24(`[...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('Texto copiado'))`), 'feedback de cópia ausente');
+
+    // 5) Arquivos: setas na tabela, diálogo nativo foca botão seguro Cancelar e Esc devolve foco ao disparador.
+    console.error('[run24] step 5: files table + dialog');
+    await ui24(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Arquivos').click()`);
+    await wait24(() => ui24(`document.querySelectorAll('tbody button').length === 2`), '2 linhas de histórico');
+    await ui24(`document.querySelector('tbody button')?.focus()`);
+    await sendKey('ArrowDown', 'ArrowDown', 40);
+    await sendKey('Enter', 'Enter', 13);
+    await wait24(() => ui24(`document.querySelectorAll('tbody button')[1]?.getAttribute('aria-pressed') === 'true'`), 'seleção no histórico via teclado');
+    await ui24(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Limpar histórico').focus()`);
+    await ui24(`document.activeElement.click()`);
+    await wait24(() => ui24(`Boolean(document.querySelector('#clear-history-title')?.closest('dialog')?.open)`), 'diálogo limpar histórico abriu');
+    const cancelFocused = await ui24(`document.activeElement?.textContent?.trim() === 'Cancelar'`);
+    if (!cancelFocused) throw new Error('Foco inicial do diálogo não foi para o botão seguro Cancelar.');
+    await sendKey('Escape', 'Escape', 27);
+    await wait24(() => ui24(`!document.querySelector('#clear-history-title')?.closest('dialog')?.open`), 'Esc fechou diálogo');
+    const focusReturned = await ui24(`document.activeElement?.textContent?.trim() === 'Limpar histórico'`);
+    if (!focusReturned) throw new Error('Foco não retornou ao botão disparador após Esc.');
+
+    // 6) Auditoria de nomes acessíveis, tamanho mínimo de alvo (>= 24x24) e zoom 200% / viewport 960x680.
+    console.error('[run24] step 6: all pages audit + zoom');
+    const auditPage = async (pageLabel) => {
+      await ui24(`[...document.querySelectorAll('nav button')].find(b => b.textContent === ${JSON.stringify(pageLabel)}).click()`);
+      await sleep(80);
+      return ui24(`(() => {
+        const badButtons = [];
+        for (const btn of document.querySelectorAll('button')) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) continue;
+          const label = (btn.getAttribute('aria-label') || btn.textContent || '').trim();
+          if (!label) badButtons.push({ html: btn.outerHTML.slice(0, 80), reason: 'no-name' });
+          if (rect.width < 24 || rect.height < 24) badButtons.push({ label, width: rect.width, height: rect.height, reason: 'small-target' });
+        }
+        const badInputs = [];
+        for (const el of document.querySelectorAll('input, select, textarea')) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) continue;
+          const hasFor = el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+          const hasWrap = el.closest('label');
+          const hasAria = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
+          if (!hasFor && !hasWrap && !hasAria) badInputs.push(el.outerHTML.slice(0, 80));
+        }
+        return { badButtons, badInputs };
+      })()`);
+    };
+
+    const pageAudits = {};
+    for (const label of ['Novo trabalho', 'Relatório', 'Log', 'Transcrição', 'Legendas', 'Arquivos', 'Desempenho', 'Configurações', 'Ajuda']) {
+      const res = await auditPage(label);
+      if (res.badButtons.length || res.badInputs.length) {
+        throw new Error(`Falha de acessibilidade em ${label}: ${JSON.stringify(res)}`);
+      }
+      pageAudits[label] = true;
+    }
+
+    await ui24.cdp('Emulation.setDeviceMetricsOverride', { width: 640, height: 453, deviceScaleFactor: 2, mobile: false });
+    await sleep(100);
+    const zoomAudit = await ui24(`(() => {
+      const rootOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      const aside = document.querySelector('aside');
+      const asideOverflow = getComputedStyle(aside).overflowY;
+      return { rootOverflow, asideOverflow, innerWidth: window.innerWidth };
+    })()`);
+    if (zoomAudit.rootOverflow || !['auto', 'scroll'].includes(zoomAudit.asideOverflow)) {
+      throw new Error('Layout falhou em zoom/escala reduzida: ' + JSON.stringify(zoomAudit));
+    }
+
+    await terminateTree(child24);
+    await until(() => child24.exitCode !== null);
+    report.run24 = {
+      status: 'aprovado',
+      skipLinkAndMainFocus: true,
+      sidebarArrowNavigationAndTitle: true,
+      queueReorderPreservedFocus: true,
+      subtitlesSpokenTimeRangeAndCopyStatus: true,
+      historyArrowsDialogFocusAndEscapeReturn: true,
+      allPagesNamedAndTargetSized: Object.keys(pageAudits).length,
+      zoomAndScaleNoOverflow: true,
     };
   }
   console.log(JSON.stringify(report));

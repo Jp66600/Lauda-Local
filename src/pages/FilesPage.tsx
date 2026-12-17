@@ -2,6 +2,13 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'r
 import { Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import type { HistoryImportMode, HistoryImportPreview, HistoryItem } from '../types';
 import { api, useDesktop, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
+import {
+  formatDisplayDateTime,
+  formatSpokenDateTime,
+  formatSpokenDuration,
+  handleLinearKeyNavigation,
+  syncModalDialog,
+} from '../accessibility';
 import { CheckpointsPanel } from '../components/CheckpointsPanel';
 import { MigrationPanel } from '../components/MigrationPanel';
 
@@ -27,6 +34,7 @@ export const FilesPage: React.FC = () => {
   const clearDialogRef = useRef<HTMLDialogElement | null>(null);
   const retentionDialogRef = useRef<HTMLDialogElement | null>(null);
   const importDialogRef = useRef<HTMLDialogElement | null>(null);
+  const historyBodyRef = useRef<HTMLTableSectionElement | null>(null);
 
   const busy = !!desktop.queue.activeId || desktop.queue.running || !!desktop.task;
 
@@ -48,33 +56,15 @@ export const FilesPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const dialog = clearDialogRef.current;
-    if (!dialog) return;
-    if (clearConfirmOpen && !dialog.open) dialog.showModal();
-    else if (!clearConfirmOpen && dialog.open) {
-      dialog.close();
-      dialog.returnValue = '';
-    }
+    syncModalDialog(clearDialogRef.current, clearConfirmOpen);
   }, [clearConfirmOpen]);
 
   useEffect(() => {
-    const dialog = retentionDialogRef.current;
-    if (!dialog) return;
-    if (retentionConfirm && !dialog.open) dialog.showModal();
-    else if (!retentionConfirm && dialog.open) {
-      dialog.close();
-      dialog.returnValue = '';
-    }
+    syncModalDialog(retentionDialogRef.current, Boolean(retentionConfirm));
   }, [retentionConfirm]);
 
   useEffect(() => {
-    const dialog = importDialogRef.current;
-    if (!dialog) return;
-    if (importPreview && !dialog.open) dialog.showModal();
-    else if (!importPreview && dialog.open) {
-      dialog.close();
-      dialog.returnValue = '';
-    }
+    syncModalDialog(importDialogRef.current, Boolean(importPreview));
   }, [importPreview]);
 
   const filtered = useMemo(() => {
@@ -234,34 +224,34 @@ export const FilesPage: React.FC = () => {
           </button>
         </form>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <input
             aria-label="Buscar no histórico"
-            className={fieldClass}
+            className={`${fieldClass} min-w-48 flex-1`}
             placeholder="Procurar por nome ou caminho..."
             value={search}
             onChange={event => setSearch(event.target.value)}
           />
-          <label className="flex shrink-0 gap-2 text-xs">
-            <input type="checkbox" checked={warnings} onChange={event => setWarnings(event.target.checked)} />
+          <label className="flex shrink-0 items-center gap-2 text-xs">
+            <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={warnings} onChange={event => setWarnings(event.target.checked)} />
             Com avisos
           </label>
         </div>
 
         {filtered.length > HISTORY_PAGE_SIZE && (
-          <div className="flex items-center justify-between text-[11px] text-lauda-inkSoft">
+          <nav aria-label="Paginação do histórico" className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-lauda-inkSoft">
             <span>
               Mostrando {safePage * HISTORY_PAGE_SIZE + 1}–{Math.min(filtered.length, (safePage + 1) * HISTORY_PAGE_SIZE)} de {filtered.length} registros
             </span>
             <div className="flex gap-2">
-              <button type="button" className={buttonClass} disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
+              <button type="button" aria-label="Anterior — histórico" className={buttonClass} disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
                 Anterior
               </button>
-              <button type="button" className={buttonClass} disabled={safePage >= totalPages - 1} onClick={() => setPage(safePage + 1)}>
+              <button type="button" aria-label="Próxima — histórico" className={buttonClass} disabled={safePage >= totalPages - 1} onClick={() => setPage(safePage + 1)}>
                 Próxima
               </button>
             </div>
-          </div>
+          </nav>
         )}
 
         <div tabIndex={0} role="region" aria-labelledby="history-table-caption" className="overflow-auto">
@@ -278,23 +268,68 @@ export const FilesPage: React.FC = () => {
                 ))}
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={historyBodyRef}>
               {visible.map((item, index) => (
                 <tr
                   key={`${item.processed_at}-${index}`}
                   className={`cursor-pointer border-b border-lauda-line hover:bg-lauda-surface ${selected === item ? 'bg-lauda-surface' : ''}`}
                   onClick={() => setSelected(item)}
                 >
-                  <td className="whitespace-nowrap p-3">{item.processed_at ? new Date(item.processed_at).toLocaleString('pt-BR') : '—'}</td>
-                  <td className="max-w-xs truncate p-3" title={item.path}>
-                    <button type="button" className="text-left font-semibold" onClick={() => setSelected(item)}>
+                  <td className="whitespace-nowrap p-3">
+                    {item.processed_at ? (
+                      <time dateTime={item.processed_at}>
+                        <span aria-hidden="true">{formatDisplayDateTime(item.processed_at)}</span>
+                        <span className="sr-only">{formatSpokenDateTime(item.processed_at)}</span>
+                      </time>
+                    ) : (
+                      <>
+                        <span aria-hidden="true">—</span>
+                        <span className="sr-only">não informado</span>
+                      </>
+                    )}
+                  </td>
+                  <td className="max-w-xs truncate p-2" title={item.path}>
+                    <button
+                      type="button"
+                      aria-pressed={selected === item}
+                      onKeyDown={event => handleLinearKeyNavigation(event, historyBodyRef.current, 'button', 'vertical')}
+                      className="block min-h-7 w-full truncate rounded px-1 py-1 text-left font-semibold"
+                      onClick={event => {
+                        event.stopPropagation();
+                        setSelected(item);
+                      }}
+                    >
                       {item.name || item.path}
                     </button>
                   </td>
-                  <td className="p-3">{item.duration_seconds ? `${Math.round(item.duration_seconds / 60)} min` : '—'}</td>
-                  <td className="p-3">{item.model || '—'}</td>
-                  <td className="p-3">{item.realtime_factor ? `${item.realtime_factor.toFixed(1)}×` : '—'}</td>
-                  <td className="p-3">{percent(item.coverage)}</td>
+                  <td className="p-3">
+                    {item.duration_seconds ? (
+                      <>
+                        <span aria-hidden="true">{Math.round(item.duration_seconds / 60)} min</span>
+                        <span className="sr-only">{formatSpokenDuration(item.duration_seconds)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span aria-hidden="true">—</span>
+                        <span className="sr-only">não informado</span>
+                      </>
+                    )}
+                  </td>
+                  <td className="p-3">{item.model || <><span aria-hidden="true">—</span><span className="sr-only">não informado</span></>}</td>
+                  <td className="p-3">
+                    {item.realtime_factor ? (
+                      <>
+                        <span aria-hidden="true">{item.realtime_factor.toFixed(1)}×</span>
+                        <span className="sr-only">{item.realtime_factor.toFixed(1)} vezes o tempo real</span>
+                      </>
+                    ) : (
+                      <>
+                        <span aria-hidden="true">—</span>
+                        <span className="sr-only">não informado</span>
+                      </>
+                    )}
+                  </td>
+                  <td className="p-3">{item.coverage === undefined || item.coverage === null ? <><span aria-hidden="true">—</span><span className="sr-only">não informado</span></> : percent(item.coverage)}</td>
                   <td className={`p-3 ${item.status === 'erro' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>
                     {item.status === 'erro' ? 'Erro' : 'Concluído'}
                   </td>
@@ -306,12 +341,12 @@ export const FilesPage: React.FC = () => {
         </div>
 
         {selected && (
-          <div className="space-y-3 rounded-lg border border-lauda-line bg-lauda-surface p-4 text-xs">
+          <section aria-label={`Detalhes do trabalho ${selected.name || selected.path}`} className="space-y-3 rounded-lg border border-lauda-line bg-lauda-surface p-4 text-xs">
             <strong>{selected.name}</strong>
             <p className="break-all select-text text-lauda-inkSoft">{selected.path}</p>
             <p>
-              CPU/GPU: {selected.device || '—'} · Cobertura: {percent(selected.coverage)} · Confiança média:{' '}
-              {selected.confidence?.toFixed(2) ?? '—'}
+              CPU/GPU: {selected.device || 'não informado'} · Cobertura: {percent(selected.coverage)} · Confiança média:{' '}
+              {selected.confidence?.toFixed(2) ?? 'não informada'}
             </p>
             {selected.detail && <p className="select-text text-lauda-danger">{selected.detail}</p>}
             <div className="flex flex-wrap gap-2">
@@ -336,7 +371,7 @@ export const FilesPage: React.FC = () => {
                 </button>
               )}
             </div>
-          </div>
+          </section>
         )}
 
         {message && (
@@ -360,7 +395,7 @@ export const FilesPage: React.FC = () => {
               pontos de retomada permanecerão intactos no disco.
             </p>
             <div className="flex justify-end gap-2">
-              <button type="button" autoFocus className={buttonClass} onClick={() => setClearConfirmOpen(false)}>
+              <button type="button" data-dialog-initial-focus className={buttonClass} onClick={() => setClearConfirmOpen(false)}>
                 Cancelar
               </button>
               <button type="button" className={primaryClass} onClick={() => void confirmClearHistory()}>
@@ -387,7 +422,7 @@ export const FilesPage: React.FC = () => {
                 original será apagado.
               </p>
               <div className="flex flex-wrap justify-end gap-2">
-                <button type="button" autoFocus className={buttonClass} onClick={() => setRetentionConfirm(null)}>
+                <button type="button" data-dialog-initial-focus className={buttonClass} onClick={() => setRetentionConfirm(null)}>
                   Cancelar
                 </button>
                 <button type="button" className={buttonClass} onClick={() => void applyRetention(retentionConfirm.nextLimit, false)}>
@@ -436,7 +471,7 @@ export const FilesPage: React.FC = () => {
                 )}
               </div>
               <div className="flex flex-wrap justify-end gap-2">
-                <button type="button" autoFocus className={buttonClass} onClick={() => setImportPreview(null)}>
+                <button type="button" data-dialog-initial-focus className={buttonClass} onClick={() => setImportPreview(null)}>
                   Cancelar
                 </button>
                 <button type="button" className={buttonClass} onClick={() => void handleConfirmImport('replace')}>

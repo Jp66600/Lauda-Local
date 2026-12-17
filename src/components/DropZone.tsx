@@ -47,7 +47,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
       }`}
     >
       <div className="flex flex-col items-center justify-center gap-3">
-        <div className="w-12 h-12 rounded-full bg-lauda-paper flex items-center justify-center shadow-sm border border-lauda-line">
+        <div aria-hidden="true" className="w-12 h-12 rounded-full bg-lauda-paper flex items-center justify-center shadow-sm border border-lauda-line">
           <UploadCloud className="w-6 h-6 text-lauda-accent" />
         </div>
 
@@ -73,19 +73,21 @@ export const DropZone: React.FC<DropZoneProps> = ({
 
         <div className="flex items-center gap-3 mt-2">
           <button
+            type="button"
             onClick={onSelectFile}
-            className="flex items-center gap-2 px-4 py-2 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg transition-colors border border-lauda-line"
+            className="flex min-h-8 items-center gap-2 px-4 py-2 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg transition-colors border border-lauda-line"
           >
-            <FileAudio className="w-4 h-4 text-lauda-accent" />
+            <FileAudio aria-hidden="true" className="w-4 h-4 text-lauda-accent" />
             <span>Selecionar arquivo...</span>
           </button>
 
           {onSelectFolder && (
             <button
+              type="button"
               onClick={onSelectFolder}
-              className="flex items-center gap-2 px-4 py-2 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg transition-colors border border-lauda-line"
+              className="flex min-h-8 items-center gap-2 px-4 py-2 bg-lauda-button hover:bg-lauda-buttonActive text-lauda-ink text-xs font-semibold rounded-lg transition-colors border border-lauda-line"
             >
-              <Folder className="w-4 h-4 text-lauda-accent" />
+              <Folder aria-hidden="true" className="w-4 h-4 text-lauda-accent" />
               <span>Selecionar pasta...</span>
             </button>
           )}

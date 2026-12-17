@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { version } from '../../package.json';
 import { PageKey } from '../types';
+import { handleLinearKeyNavigation } from '../accessibility';
 import {
   FileAudio,
   FileText,
@@ -31,11 +32,13 @@ const NAV_ITEMS: { key: PageKey; label: string; icon: React.ElementType }[] = [
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) => {
+  const navRef = useRef<HTMLElement | null>(null);
+
   return (
-    <aside className="w-44 bg-lauda-sidebar border-r border-lauda-line flex flex-col justify-between p-3 select-none h-full">
+    <aside className="w-44 shrink-0 overflow-y-auto bg-lauda-sidebar border-r border-lauda-line flex flex-col justify-between p-3 select-none h-full">
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2 px-3 py-3 mb-2 border-b border-lauda-line">
-          <div className="w-7 h-7 rounded-lg bg-lauda-primary flex items-center justify-center text-white font-bold text-sm shadow-sm">
+          <div aria-hidden="true" className="w-7 h-7 shrink-0 rounded-lg bg-lauda-primary flex items-center justify-center text-white font-bold text-sm shadow-sm">
             L
           </div>
           <div>
@@ -46,21 +49,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) =
           </div>
         </div>
 
-        <nav className="flex flex-col gap-1">
+        <nav ref={navRef} aria-label="Navegação principal" className="flex flex-col gap-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = currentPage === item.key;
             return (
               <button
                 key={item.key}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => onPageChange(item.key)}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-all ${
+                onKeyDown={event => handleLinearKeyNavigation(event, navRef.current, 'button', 'vertical')}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-left transition-all ${
                   isActive
                     ? 'bg-lauda-navActive text-lauda-accent shadow-sm border border-lauda-line/40'
                     : 'text-lauda-inkSoft hover:text-lauda-ink hover:bg-lauda-paper/50'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-lauda-accent' : 'text-lauda-inkSoft'}`} />
+                <Icon aria-hidden="true" className={`w-4 h-4 shrink-0 ${isActive ? 'text-lauda-accent' : 'text-lauda-inkSoft'}`} />
                 <span>{item.label}</span>
               </button>
             );

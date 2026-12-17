@@ -79,17 +79,17 @@ export const LogPage: React.FC = () => {
     <div className={`${cardClass} mx-auto max-w-6xl`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-bold">Registro do processamento</h2>
-        <div className="flex items-center gap-3 text-xs">
-          <label className="flex gap-2">
-            <input type="checkbox" checked={live} onChange={event => setLive(event.target.checked)} />
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={live} onChange={event => setLive(event.target.checked)} />
             Atualizar ao vivo
           </label>
-          <button className={buttonClass} onClick={() => void refresh(false)}>Atualizar</button>
-          <button className={buttonClass} onClick={() => { void api().copyText(lines.join('\n')).then(() => setMessage('Registro copiado.')).catch(desktop.error); }}>Copiar registro</button>
-          <button className={buttonClass} onClick={() => { void api().openLogsFolder().catch(desktop.error); }}>Abrir pasta dos logs</button>
+          <button type="button" className={buttonClass} onClick={() => void refresh(false)}>Atualizar</button>
+          <button type="button" className={buttonClass} onClick={() => { void api().copyText(lines.join('\n')).then(() => setMessage('Registro copiado.')).catch(desktop.error); }}>Copiar registro</button>
+          <button type="button" className={buttonClass} onClick={() => { void api().openLogsFolder().catch(desktop.error); }}>Abrir pasta dos logs</button>
         </div>
       </div>
-      <div className="flex gap-3">
+      <div className="flex flex-wrap gap-3">
         <select aria-label="Fonte do registro" className={`${fieldClass} !w-auto`} value={source} onChange={event => setSource(event.target.value)}>
           <option value="worker">Motor de processamento</option>
           <option value="app">Aplicativo / supervisor</option>
@@ -99,20 +99,20 @@ export const LogPage: React.FC = () => {
           <option value="warning">Avisos e erros</option>
           <option value="error">Somente erros</option>
         </select>
-        <input className={fieldClass} placeholder="Procurar no registro..." value={search} onChange={event => setSearch(event.target.value)} />
+        <input aria-label="Procurar no registro" className={`${fieldClass} min-w-48 flex-1`} placeholder="Procurar no registro..." value={search} onChange={event => setSearch(event.target.value)} />
       </div>
       {lines.length > LOG_PAGE_LINES && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-lauda-inkSoft">
+        <nav aria-label="Paginação do registro" className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-lauda-inkSoft">
           <span>Exibindo {visibleSlice.length} de {lines.length} linhas da cauda</span>
           <div className="flex items-center gap-2">
             <button type="button" className={buttonClass} disabled={safeOffset >= totalPages - 1} onClick={() => setPageOffsetFromEnd(safeOffset + 1)}>Mais antigas</button>
             <button type="button" className={buttonClass} disabled={safeOffset === 0} onClick={() => setPageOffsetFromEnd(safeOffset - 1)}>Mais recentes</button>
             {safeOffset > 0 && <button type="button" className={buttonClass} onClick={() => setPageOffsetFromEnd(0)}>Ir para o fim</button>}
           </div>
-        </div>
+        </nav>
       )}
-      <pre className="max-h-[65vh] min-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-lauda-surface p-4 font-mono text-xs leading-relaxed select-text">{visibleSlice.join('\n') || 'Ainda não há linhas para este filtro.'}</pre>
-      <p role="status" className="text-xs text-lauda-accent">{message}</p>
+      <pre tabIndex={0} aria-label="Conteúdo do registro" className="max-h-[65vh] min-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-lauda-surface p-4 font-mono text-xs leading-relaxed select-text">{visibleSlice.join('\n') || 'Ainda não há linhas para este filtro.'}</pre>
+      {message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}
     </div>
   );
 };

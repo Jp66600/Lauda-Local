@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HardDrive, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import type { CheckpointDeletePreview, CheckpointEntry, CheckpointListResponse } from '../types';
 import { api, buttonClass, cardClass, primaryClass, useDesktop } from '../desktop';
+import { handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 
 export function formatCheckpointBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -28,6 +29,7 @@ export const CheckpointsPanel: React.FC = () => {
   const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState('');
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const tableBodyRef = useRef<HTMLTableSectionElement | null>(null);
 
   const busy = !!desktop.task || !!desktop.queue.activeId || desktop.queue.running || deleting;
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
@@ -52,14 +54,7 @@ export const CheckpointsPanel: React.FC = () => {
   }, [desktop.queue.activeId, desktop.queue.items.length]);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (preview && !dialog.open) {
-      dialog.showModal();
-    } else if (!preview && dialog.open) {
-      dialog.close();
-      dialog.returnValue = '';
-    }
+    syncModalDialog(dialogRef.current, Boolean(preview));
   }, [preview]);
 
   function toggleKey(key: string) {
@@ -196,7 +191,7 @@ export const CheckpointsPanel: React.FC = () => {
               <th scope="col" className="p-3 font-semibold">Idade</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={tableBodyRef}>
             {data.items.map(item => {
               const checked = selectedSet.has(item.key);
               return (
@@ -204,8 +199,10 @@ export const CheckpointsPanel: React.FC = () => {
                   <td className="p-3">
                     <input
                       type="checkbox"
-                      aria-label={`Selecionar checkpoint de ${item.sourceName}`}
+                      className="h-4 w-4 cursor-pointer accent-teal-600"
+                      aria-label={`Selecionar checkpoint de ${item.sourceName} (${item.stage}, ${item.key.slice(0, 8)})`}
                       checked={checked}
+                      onKeyDown={event => handleLinearKeyNavigation(event, tableBodyRef.current, 'input[type="checkbox"]', 'vertical')}
                       onChange={() => toggleKey(item.key)}
                     />
                   </td>
@@ -295,7 +292,7 @@ export const CheckpointsPanel: React.FC = () => {
               ))}
             </ul>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" autoFocus className={buttonClass} onClick={closePreview}>
+              <button type="button" data-dialog-initial-focus className={buttonClass} onClick={closePreview}>
                 Cancelar
               </button>
               <button

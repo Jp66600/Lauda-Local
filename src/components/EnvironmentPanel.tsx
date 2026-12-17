@@ -36,7 +36,7 @@ export function EnvironmentPanel({ options }: { options: Partial<JobOptions> }) 
     return () => { current = false; clearTimeout(timer); };
   }, [key, revision]);
   return <section className={cardClass} aria-label="Verificação inicial do ambiente">
-    <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-bold">Verificação do ambiente</h2><button className={buttonClass} disabled={loading} onClick={() => setRevision(value => value + 1)}>Verificar ambiente</button></div>
+    <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-bold">Verificação do ambiente</h2><button type="button" className={buttonClass} disabled={loading} onClick={() => setRevision(value => value + 1)}>Verificar ambiente</button></div>
     <p className="text-xs text-lauda-inkSoft">Opções da seleção abaixo. A fila existente mantém suas próprias opções. Esta consulta não baixa pesos nem inicia serviços.</p>
     {loading && <p role="status" className="text-xs">Verificando requisitos e destino do Ollama...</p>}
     {error && <p role="alert" className="text-xs">Não foi possível verificar o ambiente: {error}. Confira o Python usado pelo Lauda e tente novamente.</p>}
