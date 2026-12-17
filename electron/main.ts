@@ -51,6 +51,7 @@ import {
   parseTaskPayload,
 } from './validation.js';
 import { JobQueue } from './jobs.js';
+import { resolveScheduleOccurrence } from './schedule-rules.js';
 import { taskName, WindowsQueueScheduler } from './windows-scheduler.js';
 import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, ScheduleReconcileAction, ScheduleReconciliation, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 
@@ -306,6 +307,8 @@ const queue = new JobQueue((options, event) => startBackend('run', options, valu
   }
 }, restoredQueue, {
   canStart: () => !maintenance && !schedulingEdit && !quitAfterWork,
+  isOnBattery: () => (app.isReady() ? powerMonitor.isOnBatteryPower() : false),
+  getIdleSeconds: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
   onError: error => { reportMainError('Falha ao finalizar worker', error); send('queue-changed', queue.snapshot()); },
 });
 function publishReconciliation(next: ScheduleReconciliation, logFailure = true): ScheduleReconciliation {
@@ -342,7 +345,8 @@ function runReconciliation(action: ScheduleReconcileAction = 'check', options: {
       return publishReconciliation(result);
     }
     if (action === 'repair') {
-      if (Date.parse(current.startsAt) <= Date.now()) {
+      const occ = resolveScheduleOccurrence(current, Date.now());
+      if ((current.recurrence ?? 'once') === 'once' && Date.parse(current.startsAt) <= Date.now() && (!current.windowEndTime || occ.phase === 'expired-window')) {
         throw new Error('O horário agendado já passou. Escolha um novo horário ou clique em Iniciar agora.');
       }
       schedulingEdit = true;
@@ -502,7 +506,13 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
     queue.checkSchedule();
   }
 });
-void app.whenReady().then(() => { createWindow(); if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); } powerMonitor.on('resume', () => { if (!startupFailure) { queue.checkSchedule(); void runReconciliation('check'); } }); });
+void app.whenReady().then(() => {
+  createWindow();
+  if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); }
+  powerMonitor.on('resume', () => { if (!startupFailure) { queue.checkSchedule(); void runReconciliation('check'); } });
+  powerMonitor.on('on-ac', () => { if (!startupFailure) queue.checkSchedule(); });
+  powerMonitor.on('on-battery', () => { if (!startupFailure) queue.checkSchedule(); });
+});
 function haltAllWork(label: string, error: unknown) {
   queue.halt();
   queuePersistence.flush(false);
@@ -675,7 +685,7 @@ handle('reconcile-schedule', action => runReconciliation(parseScheduleReconcileA
 handle('schedule-queue', async (rawOptions: unknown) => {
   if (maintenance || schedulingEdit) throw new Error('Aguarde a operação em andamento.');
   const options = parseScheduleRequest(rawOptions);
-  let schedule = queue.planSchedule(options.startsAt, options.launchWhenClosed, options.wakeComputer);
+  let schedule = queue.planSchedule(options.startsAt, options.launchWhenClosed, options.wakeComputer, options);
   schedulingEdit = true;
   try {
     if (schedule.launchWhenClosed) schedule = await windowsScheduler.register(schedule);

@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { QueueSchedule, ScheduleReconciliation } from './contracts.js';
+import type { QueueSchedule, ScheduleRecurrence, ScheduleReconciliation, ScheduleWeekday } from './contracts.js';
+import { formatLocalTimeOfDay, resolveScheduleOccurrence } from './schedule-rules.js';
+const WEEKDAY_XML_TAGS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 const execute = (file: string, args: readonly string[], options: { windowsHide?: boolean; timeout?: number }) =>
   new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     childProcess.execFile(file, args, options, (error, stdout, stderr) => {
@@ -120,12 +122,23 @@ export interface WindowsTaskInspection {
   workingDirectory: string | null;
   startsAt: string | null;
   scheduleId: string | null;
+  recurrence: ScheduleRecurrence;
+  daysOfWeek: ScheduleWeekday[];
+  disallowStartIfOnBatteries: boolean | null;
+  wakeToRun: boolean | null;
 }
 export function parseTaskXml(task: string, rawXml: string): WindowsTaskInspection {
   const clean = rawXml.replace(/\0/g, '').replace(/^\ufeff/, '');
   const tag = (name: string): string | null => {
     const match = clean.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, 'i'));
     return match ? unxml(match[1]).trim() : null;
+  };
+  const boolTag = (name: string): boolean | null => {
+    const value = tag(name);
+    if (value === null) return null;
+    if (value.toLowerCase() === 'true') return true;
+    if (value.toLowerCase() === 'false') return false;
+    return null;
   };
   const command = tag('Command');
   const args = tag('Arguments');
@@ -134,7 +147,30 @@ export function parseTaskXml(task: string, rawXml: string): WindowsTaskInspectio
   const startsAt = tag('StartBoundary');
   const idArg = argsList.find(arg => arg.startsWith('--run-scheduled-queue='));
   const scheduleId = idArg ? idArg.slice('--run-scheduled-queue='.length) : null;
-  return { taskName: task, command, args, argsList, workingDirectory, startsAt, scheduleId };
+  const hasDaily = /<ScheduleByDay\b/i.test(clean);
+  const hasWeekly = /<ScheduleByWeek\b/i.test(clean);
+  const recurrence: ScheduleRecurrence = hasWeekly ? 'weekly' : hasDaily ? 'daily' : 'once';
+  const daysOfWeek: ScheduleWeekday[] = [];
+  if (hasWeekly) {
+    WEEKDAY_XML_TAGS.forEach((dayName, idx) => {
+      if (new RegExp(`<${dayName}\\s*/?>`, 'i').test(clean)) {
+        daysOfWeek.push(idx as ScheduleWeekday);
+      }
+    });
+  }
+  return {
+    taskName: task,
+    command,
+    args,
+    argsList,
+    workingDirectory,
+    startsAt,
+    scheduleId,
+    recurrence,
+    daysOfWeek,
+    disallowStartIfOnBatteries: boolTag('DisallowStartIfOnBatteries'),
+    wakeToRun: boolTag('WakeToRun'),
+  };
 }
 function sameWindowsValue(a: string, b: string) {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -149,12 +185,24 @@ function sameArgList(actual: string[], expected: string[]) {
 export function taskXml(schedule: QueueSchedule, executable: string, args: string[], workingDirectory: string, sid: string) {
   if (!/^S-\d-(\d+-)+\d+$/.test(sid)) throw new Error('Identificador de usuário Windows inválido.');
   if (!Number.isFinite(Date.parse(schedule.startsAt))) throw new Error('Horário inválido.');
+  const startBoundary = xml(new Date(schedule.startsAt).toISOString());
+  const recurrence = schedule.recurrence ?? 'once';
+  let triggerXml = `<TimeTrigger><StartBoundary>${startBoundary}</StartBoundary><Enabled>true</Enabled></TimeTrigger>`;
+  if (recurrence === 'daily') {
+    triggerXml = `<CalendarTrigger><StartBoundary>${startBoundary}</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>`;
+  } else if (recurrence === 'weekly') {
+    const days = [...new Set(schedule.daysOfWeek || [])].sort((a, b) => a - b);
+    if (!days.length) throw new Error('Escolha ao menos um dia da semana para o agendamento semanal.');
+    const dayTags = days.map(day => `<${WEEKDAY_XML_TAGS[day]} />`).join('');
+    triggerXml = `<CalendarTrigger><StartBoundary>${startBoundary}</StartBoundary><Enabled>true</Enabled><ScheduleByWeek><DaysOfWeek>${dayTags}</DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek></CalendarTrigger>`;
+  }
+  const disallowBattery = schedule.requireAcPower ? 'true' : 'false';
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Iniciar a fila local do Lauda no horário escolhido pelo usuário.</Description></RegistrationInfo>
-  <Triggers><TimeTrigger><StartBoundary>${xml(new Date(schedule.startsAt).toISOString())}</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>
+  <Triggers>${triggerXml}</Triggers>
   <Principals><Principal id="User"><UserId>${xml(sid)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><WakeToRun>${schedule.wakeComputer ? 'true' : 'false'}</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>${disallowBattery}</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><WakeToRun>${schedule.wakeComputer ? 'true' : 'false'}</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
   <Actions Context="User"><Exec><Command>${xml(executable)}</Command><Arguments>${xml(args.map(quoteWindowsArgument).join(' '))}</Arguments><WorkingDirectory>${xml(workingDirectory)}</WorkingDirectory></Exec></Actions>
 </Task>`;
 }
@@ -299,7 +347,11 @@ export class WindowsQueueScheduler {
     }
 
     const scheduledMs = Date.parse(persistedSchedule.startsAt);
-    const inFuture = Number.isFinite(scheduledMs) && scheduledMs > now;
+    const expectedRecurrence = persistedSchedule.recurrence ?? 'once';
+    const occ = Number.isFinite(scheduledMs) ? resolveScheduleOccurrence(persistedSchedule, now) : null;
+    const inFuture = expectedRecurrence !== 'once'
+      ? Boolean(occ)
+      : Boolean(occ && occ.phase !== 'expired-window' && (scheduledMs > now || occ.phase === 'in-window'));
     if (!matchingTask) {
       return {
         status: 'missing-task',
@@ -356,11 +408,24 @@ export class WindowsQueueScheduler {
     }
 
     const xmlTimeMs = inspected.startsAt ? Date.parse(inspected.startsAt) : NaN;
-    const timeMatches = Number.isFinite(xmlTimeMs) && Number.isFinite(scheduledMs) && Math.abs(xmlTimeMs - scheduledMs) <= 2000;
-    if (!timeMatches) {
+    const expectedDays = [...new Set(persistedSchedule.daysOfWeek || [])].sort((a, b) => a - b);
+    const actualDays = [...new Set(inspected.daysOfWeek)].sort((a, b) => a - b);
+    const recurrenceMatches = inspected.recurrence === expectedRecurrence
+      && (expectedRecurrence !== 'weekly' || (actualDays.length === expectedDays.length && actualDays.every((day, idx) => day === expectedDays[idx])));
+    const expectedLocalStart = persistedSchedule.localStartTime || (Number.isFinite(scheduledMs) ? formatLocalTimeOfDay(scheduledMs) : '');
+    const timeMatches = Number.isFinite(xmlTimeMs) && Number.isFinite(scheduledMs) && (
+      expectedRecurrence === 'once'
+        ? Math.abs(xmlTimeMs - scheduledMs) <= 2000
+        : formatLocalTimeOfDay(xmlTimeMs) === expectedLocalStart
+    );
+    const settingsMatch = (inspected.disallowStartIfOnBatteries === null || inspected.disallowStartIfOnBatteries === Boolean(persistedSchedule.requireAcPower))
+      && (inspected.wakeToRun === null || inspected.wakeToRun === Boolean(persistedSchedule.wakeComputer));
+    if (!recurrenceMatches || !timeMatches || !settingsMatch) {
       return {
         status: 'time-mismatch',
-        message: 'O horário registrado na tarefa do Windows diverge do agendamento salvo no Lauda.',
+        message: expectedRecurrence === 'once'
+          ? 'O horário ou condições registrados na tarefa do Windows divergem do agendamento salvo no Lauda.'
+          : 'A recorrência, horário ou condições registrados na tarefa do Windows divergem do agendamento salvo no Lauda.',
         nativeError,
         taskName: matchingTask,
         orphanTasks: remainingOrphans,

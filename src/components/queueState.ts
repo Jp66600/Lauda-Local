@@ -1,4 +1,32 @@
-import type { JobOptions, QueueControlState, QueueState } from '../types';
+import type { JobOptions, QueueControlState, QueueSchedule, QueueState } from '../types';
+
+export const WEEKDAY_SHORT_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
+export const WEEKDAY_FULL_NAMES = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'] as const;
+
+export function formatScheduleSummary(schedule: QueueSchedule): string {
+  const parts: string[] = [];
+  const recurrence = schedule.recurrence ?? 'once';
+  if (recurrence === 'daily') {
+    parts.push('Todos os dias');
+  } else if (recurrence === 'weekly') {
+    const days = (schedule.daysOfWeek || []).map(day => WEEKDAY_SHORT_NAMES[day]).filter(Boolean);
+    parts.push(days.length ? `Semanal (${days.join(', ')})` : 'Semanal');
+  } else {
+    parts.push('Uma vez');
+  }
+  if (schedule.windowEndTime) {
+    const d = new Date(schedule.startsAt);
+    const startClock = schedule.localStartTime || `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const pauseNote = (schedule.pauseAtWindowEnd ?? true) ? 'pausa no fim' : 'sem pausa automática';
+    parts.push(`janela ${startClock} às ${schedule.windowEndTime} (${pauseNote})`);
+  }
+  if (schedule.requireAcPower) parts.push('somente na tomada');
+  if (schedule.requireIdle) parts.push(`ocioso há ${schedule.idleMinutes ?? 5} min`);
+  if ((schedule.requireAcPower || schedule.requireIdle) && schedule.pauseWhenConditionsLost === false) {
+    parts.push('continua se perder condição');
+  }
+  return parts.join(' · ');
+}
 
 export interface QueueStateDescription {
   headerLabel: string;
@@ -28,9 +56,49 @@ export function describeQueueState(queue: QueueState): QueueStateDescription {
         : 'Pausar suspende o worker e mantém o ponto atual em memória; fechar o aplicativo recorre aos checkpoints em disco. Reordenar os próximos arquivos não reinicia o atual.'
     : '';
 
+  if (queue.running && !queue.paused) {
+    const scheduleDetail = queue.schedule
+      ? `Executando dentro do agendamento (${formatScheduleSummary(queue.schedule)}). Pausar fila manualmente encerra a recorrência/janela.`
+      : '';
+    if (controlState === 'resume-failed') {
+      return {
+        headerLabel: 'Retomada recusada — tentando novamente',
+        detail: `${queue.controlMessage || 'Não consegui retomar o processo; tentando novamente.'} O worker continua pausado em memória; você pode aguardar, pausar novamente ou cancelar.`,
+        primaryActionLabel: 'Retomando fila...',
+        isResuming: true,
+        isWarning: true,
+        activeHint,
+      };
+    }
+    if (controlState === 'resume-pending' || active?.status === 'paused') {
+      return {
+        headerLabel: 'Retomando fila',
+        detail: queue.controlMessage || 'Tentando retomar o worker pausado em memória do mesmo ponto.',
+        primaryActionLabel: 'Retomando fila...',
+        isResuming: true,
+        isWarning: false,
+        activeHint,
+      };
+    }
+    return {
+      headerLabel: 'Em execução',
+      detail: scheduleDetail,
+      primaryActionLabel: 'Iniciar fila',
+      isResuming: false,
+      isWarning: false,
+      activeHint,
+    };
+  }
+
   if (queue.schedule) {
     let detail = 'Fila agendada com opções capturadas e checkpoints salvos em disco para iniciar no horário.';
-    if (active) {
+    if (queue.scheduleWaitReason === 'battery') {
+      detail = queue.controlMessage || 'Agendada — aguardando alimentação na tomada para iniciar ou retomar.';
+    } else if (queue.scheduleWaitReason === 'idle') {
+      detail = queue.controlMessage || `Agendada — aguardando ${queue.schedule.idleMinutes ?? 5} min de ociosidade do computador para iniciar.`;
+    } else if (queue.scheduleWaitReason === 'maintenance') {
+      detail = 'Agendada — aguardando a operação de manutenção em andamento terminar.';
+    } else if (active) {
       if (controlState === 'pause-failed') {
         detail = 'Pausa do atual recusada — próximos aguardando pausados até o horário; atual continua até concluir ou ser cancelado.';
       } else if (controlState === 'pause-pending' || active.status !== 'paused') {
@@ -38,6 +106,8 @@ export function describeQueueState(queue: QueueState): QueueStateDescription {
       } else {
         detail = 'Agendada com pausa em memória confirmada: o worker atual aguarda o horário (fechar o app recorre aos checkpoints em disco).';
       }
+    } else if (queue.controlMessage) {
+      detail = queue.controlMessage;
     }
     return {
       headerLabel: 'Agendada',
@@ -74,39 +144,8 @@ export function describeQueueState(queue: QueueState): QueueStateDescription {
       headerLabel: 'Pausada',
       detail: active && active.status === 'paused'
         ? 'Pausa em memória confirmada: o worker atual está congelado com o modelo carregado (fechar o app usa checkpoints em disco). Os próximos arquivos aguardam pausados.'
-        : 'Fila pausada entre arquivos (sem worker em memória): o próximo início retomará os itens pendentes usando os checkpoints salvos em disco.',
+        : queue.controlMessage || 'Fila pausada entre arquivos (sem worker em memória): o próximo início retomará os itens pendentes usando os checkpoints salvos em disco.',
       primaryActionLabel: 'Retomar fila',
-      isResuming: false,
-      isWarning: false,
-      activeHint,
-    };
-  }
-
-  if (queue.running) {
-    if (controlState === 'resume-failed') {
-      return {
-        headerLabel: 'Retomada recusada — tentando novamente',
-        detail: `${queue.controlMessage || 'Não consegui retomar o processo; tentando novamente.'} O worker continua pausado em memória; você pode aguardar, pausar novamente ou cancelar.`,
-        primaryActionLabel: 'Retomando fila...',
-        isResuming: true,
-        isWarning: true,
-        activeHint,
-      };
-    }
-    if (controlState === 'resume-pending' || active?.status === 'paused') {
-      return {
-        headerLabel: 'Retomando fila',
-        detail: queue.controlMessage || 'Tentando retomar o worker pausado em memória do mesmo ponto.',
-        primaryActionLabel: 'Retomando fila...',
-        isResuming: true,
-        isWarning: false,
-        activeHint,
-      };
-    }
-    return {
-      headerLabel: 'Em execução',
-      detail: '',
-      primaryActionLabel: 'Iniciar fila',
       isResuming: false,
       isWarning: false,
       activeHint,

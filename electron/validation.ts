@@ -1,7 +1,8 @@
 import path from 'node:path';
-import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
+import { formatLocalTimeOfDay, MAX_IDLE_MINUTES, normalizeDaysOfWeek, parseTimeOfDay } from './schedule-rules.js';
 
 const MAX_OPTIONS_BYTES = 500_000;
 const MAX_STORE_BYTES = 10_000_000;
@@ -42,8 +43,12 @@ const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model',
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
 const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule']);
 const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs']);
-const ALLOWED_SCHEDULE_KEYS = new Set(['id', 'startsAt', 'launchWhenClosed', 'wakeComputer', 'taskName']);
-const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set(['startsAt', 'launchWhenClosed', 'wakeComputer']);
+const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
+  'startsAt', 'launchWhenClosed', 'wakeComputer',
+  'recurrence', 'daysOfWeek', 'localStartTime', 'windowEndTime',
+  'pauseAtWindowEnd', 'requireAcPower', 'requireIdle', 'idleMinutes', 'pauseWhenConditionsLost',
+]);
+const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result']);
 const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
@@ -198,16 +203,71 @@ export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false }
   return clean as Preferences;
 }
 
+function parseScheduleOptions(data: Record<string, any>, startsAtMs: number): QueueScheduleOptions {
+  const out: QueueScheduleOptions = {};
+  if (data.recurrence !== undefined) {
+    if (!['once', 'daily', 'weekly'].includes(data.recurrence)) throw new Error('Recorrência de agendamento inválida.');
+    out.recurrence = data.recurrence;
+  }
+  if (data.daysOfWeek !== undefined) {
+    out.daysOfWeek = normalizeDaysOfWeek(data.daysOfWeek);
+  }
+  if ((out.recurrence ?? 'once') === 'weekly' && (!out.daysOfWeek || out.daysOfWeek.length === 0)) {
+    throw new Error('Escolha ao menos um dia da semana para o agendamento semanal.');
+  }
+  if (data.localStartTime !== undefined) {
+    const raw = string(data.localStartTime, 'localStartTime', 16, { nonEmpty: true, singleLine: true });
+    if (!parseTimeOfDay(raw)) throw new Error('Horário inicial local inválido.');
+    out.localStartTime = raw;
+  }
+  if (data.windowEndTime !== undefined) {
+    if (data.windowEndTime === null) {
+      out.windowEndTime = null;
+    } else {
+      const raw = string(data.windowEndTime, 'windowEndTime', 16, { nonEmpty: true, singleLine: true });
+      if (!parseTimeOfDay(raw)) throw new Error('Horário de encerramento da janela inválido.');
+      const effectiveStart = out.localStartTime ?? formatLocalTimeOfDay(startsAtMs);
+      if (raw === effectiveStart) throw new Error('O fim da janela não pode ser igual ao horário de início.');
+      out.windowEndTime = raw;
+    }
+  }
+  if (data.pauseAtWindowEnd !== undefined) out.pauseAtWindowEnd = parseBoolean(data.pauseAtWindowEnd, 'pauseAtWindowEnd');
+  if (data.requireAcPower !== undefined) out.requireAcPower = parseBoolean(data.requireAcPower, 'requireAcPower');
+  if (data.requireIdle !== undefined) out.requireIdle = parseBoolean(data.requireIdle, 'requireIdle');
+  if (data.idleMinutes !== undefined) {
+    if (typeof data.idleMinutes !== 'number' || !Number.isInteger(data.idleMinutes) || data.idleMinutes < 1 || data.idleMinutes > MAX_IDLE_MINUTES) {
+      throw new Error(`Tempo de ociosidade inválido (1 a ${MAX_IDLE_MINUTES} minutos).`);
+    }
+    out.idleMinutes = data.idleMinutes;
+  }
+  if (data.pauseWhenConditionsLost !== undefined) out.pauseWhenConditionsLost = parseBoolean(data.pauseWhenConditionsLost, 'pauseWhenConditionsLost');
+  return out;
+}
+
 function parseScheduleObject(value: unknown): QueueSchedule {
   const schedule = object(value, 'Agendamento inválido.');
   assertKnownKeys(schedule, ALLOWED_SCHEDULE_KEYS, 'agendamento');
   string(schedule.id, 'schedule.id', 128, { nonEmpty: true, singleLine: true });
   string(schedule.startsAt, 'schedule.startsAt', 128, { nonEmpty: true, singleLine: true });
-  if (!Number.isFinite(Date.parse(schedule.startsAt))) throw new Error('Agendamento inválido.');
+  const startsAtMs = Date.parse(schedule.startsAt);
+  if (!Number.isFinite(startsAtMs)) throw new Error('Agendamento inválido.');
   parseBoolean(schedule.launchWhenClosed, 'schedule.launchWhenClosed');
   parseBoolean(schedule.wakeComputer, 'schedule.wakeComputer');
   if (schedule.taskName !== undefined) string(schedule.taskName, 'schedule.taskName', 256, { nonEmpty: true, singleLine: true });
-  return structuredClone(schedule) as QueueSchedule;
+  if (schedule.activeWindowEndAt !== undefined && schedule.activeWindowEndAt !== null) {
+    string(schedule.activeWindowEndAt, 'schedule.activeWindowEndAt', 128, { nonEmpty: true, singleLine: true });
+    if (!Number.isFinite(Date.parse(schedule.activeWindowEndAt))) throw new Error('Fim da janela ativa inválido.');
+  }
+  const extra = parseScheduleOptions(schedule, startsAtMs);
+  return {
+    id: schedule.id,
+    startsAt: schedule.startsAt,
+    launchWhenClosed: schedule.launchWhenClosed,
+    wakeComputer: schedule.wakeComputer,
+    ...(schedule.taskName !== undefined ? { taskName: schedule.taskName } : {}),
+    ...(schedule.activeWindowEndAt !== undefined ? { activeWindowEndAt: schedule.activeWindowEndAt } : {}),
+    ...extra,
+  };
 }
 
 export function migrateStore(value: unknown): { store: QueueStore; migrated: boolean } {
@@ -328,14 +388,21 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
   return data;
 }
 
-export function parseScheduleRequest(value: unknown): { startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean } {
+export function parseScheduleRequest(value: unknown): QueueScheduleRequest {
   const data = object(value, 'Agendamento inválido.');
   assertKnownKeys(data, ALLOWED_SCHEDULE_REQUEST_KEYS, 'agendamento');
   string(data.startsAt, 'startsAt', 128, { nonEmpty: true, singleLine: true });
-  if (!Number.isFinite(Date.parse(data.startsAt))) throw new Error('Horário de agendamento inválido.');
+  const startsAtMs = Date.parse(data.startsAt);
+  if (!Number.isFinite(startsAtMs)) throw new Error('Horário de agendamento inválido.');
   parseBoolean(data.launchWhenClosed, 'launchWhenClosed');
   parseBoolean(data.wakeComputer, 'wakeComputer');
-  return { startsAt: data.startsAt, launchWhenClosed: data.launchWhenClosed, wakeComputer: data.wakeComputer };
+  const extra = parseScheduleOptions(data, startsAtMs);
+  return {
+    startsAt: data.startsAt,
+    launchWhenClosed: data.launchWhenClosed,
+    wakeComputer: data.wakeComputer,
+    ...extra,
+  };
 }
 
 export function parseScheduleReconcileAction(value: unknown): ScheduleReconcileAction {

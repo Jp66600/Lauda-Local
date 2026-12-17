@@ -1,6 +1,16 @@
-import type { JobOptions, QueueControlState, QueueItem, QueueState, QueueSchedule, QueueStore, WorkerEvent } from './contracts.js';
+import type { JobOptions, QueueControlState, QueueItem, QueueState, QueueSchedule, QueueScheduleOptions, QueueStore, ScheduleWaitReason, WorkerEvent } from './contracts.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import {
+  alignStartToRecurrence,
+  DEFAULT_IDLE_MINUTES,
+  formatLocalTimeOfDay,
+  hasScheduleRules,
+  nextOccurrenceAfter,
+  normalizeDaysOfWeek,
+  parseTimeOfDay,
+  resolveScheduleOccurrence,
+} from './schedule-rules.js';
 export interface WorkerHandle { control(command: 'pause' | 'resume' | 'cancel'): void; done: Promise<void> }
 export type WorkerFactory = (options: JobOptions, event: (event: WorkerEvent) => void) => WorkerHandle;
 export type QueueChangeReason = 'progress' | 'transition' | 'command';
@@ -10,6 +20,8 @@ export interface QueueRuntime {
   setTimer(callback: () => void, delay: number): unknown;
   clearTimer(timer: unknown): void;
   canStart(): boolean;
+  isOnBattery(): boolean;
+  getIdleSeconds(): number;
   onError(error: unknown): void;
 }
 function cloneQueueItem(item: QueueItem): QueueItem {
@@ -23,13 +35,15 @@ function cloneQueueItem(item: QueueItem): QueueItem {
   };
 }
 function cloneSchedule(schedule: QueueSchedule | null): QueueSchedule | null {
-  return schedule ? { ...schedule } : null;
+  return schedule ? structuredClone(schedule) : null;
 }
 const runtime: QueueRuntime = {
   now: Date.now,
   setTimer: (callback, delay) => { const timer = setTimeout(callback, delay); timer.unref(); return timer; },
   clearTimer: timer => clearTimeout(timer as NodeJS.Timeout),
   canStart: () => true,
+  isOnBattery: () => false,
+  getIdleSeconds: () => 0,
   onError: error => console.error('Falha na fila:', error),
 };
 const finished = new Set(['done', 'error', 'cancelled']);
@@ -38,6 +52,7 @@ export class JobQueue {
   private running = false;
   private paused = false;
   private schedule: QueueSchedule | null = null;
+  private scheduleWaitReason: ScheduleWaitReason | null = null;
   private timer: unknown = null;
   private scheduling = false;
   private controlState: QueueControlState = 'idle';
@@ -59,7 +74,10 @@ export class JobQueue {
     }));
     this.paused = Boolean(store?.paused);
     this.controlState = this.paused ? 'paused' : 'idle';
-    if (store?.schedule && Number.isFinite(Date.parse(store.schedule.startsAt)) && typeof store.schedule.id === 'string') this.schedule = structuredClone(store.schedule);
+    if (store?.schedule && Number.isFinite(Date.parse(store.schedule.startsAt)) && typeof store.schedule.id === 'string') {
+      this.schedule = structuredClone(store.schedule);
+      if (this.paused) this.scheduleWaitReason = 'time';
+    }
   }
   snapshot(): QueueState {
     return {
@@ -71,12 +89,13 @@ export class JobQueue {
       controlState: this.controlState,
       controlMessage: this.controlMessage,
       stopped: this.stopped,
+      scheduleWaitReason: this.scheduleWaitReason,
     };
   }
   persisted(): QueueStore { return { version: 2, items: this.items.map(cloneQueueItem), paused: this.paused, schedule: cloneSchedule(this.schedule) }; }
   get busy() { return this.active !== null; }
   halt() {
-    this.running = false; this.paused = true; this.controlState = 'paused'; this.controlMessage = null; this.stopped = false;
+    this.running = false; this.paused = true; this.schedule = null; this.scheduleWaitReason = null; this.controlState = 'paused'; this.controlMessage = null; this.stopped = false;
     if (this.active) { this.active.cancelling = true; this.active.worker.control('cancel'); }
   }
   private publish(reason: QueueChangeReason = 'command') {
@@ -88,20 +107,293 @@ export class JobQueue {
     if (this.timer !== null) this.clock.clearTimer(this.timer);
     this.timer = null;
     if (!this.scheduling || !this.schedule) return;
-    const remaining = Date.parse(this.schedule.startsAt) - this.clock.now();
-    const delay = remaining <= 0 ? 1000 : Math.max(10, Math.min(30000, remaining));
+    const now = this.clock.now();
+    let delay: number | null = null;
+    if (this.running && !this.paused) {
+      if (this.schedule.activeWindowEndAt) {
+        const endMs = Date.parse(this.schedule.activeWindowEndAt);
+        if (Number.isFinite(endMs)) delay = Math.max(10, Math.min(30000, endMs - now));
+      }
+      if ((this.schedule.pauseWhenConditionsLost ?? true) && this.schedule.requireIdle) {
+        delay = delay === null ? 5000 : Math.min(delay, 5000);
+      }
+      if ((this.schedule.pauseWhenConditionsLost ?? true) && this.schedule.requireAcPower) {
+        delay = delay === null ? 15000 : Math.min(delay, 15000);
+      }
+      if (delay === null) return;
+    } else if (this.scheduleWaitReason === 'idle') {
+      delay = 5000;
+    } else if (this.scheduleWaitReason === 'battery') {
+      delay = 15000;
+    } else {
+      const remaining = Date.parse(this.schedule.startsAt) - now;
+      delay = remaining <= 0 ? 1000 : Math.max(10, Math.min(30000, remaining));
+    }
     this.timer = this.clock.setTimer(() => { this.timer = null; this.checkSchedule(); }, delay);
+  }
+  private hasQueuedWork(): boolean {
+    return Boolean((this.active && !finished.has(this.active.item.status)) || this.items.some(item => item.status === 'pending'));
+  }
+  private setScheduleWaitState(reason: ScheduleWaitReason, message: string | null, nextSchedule?: QueueSchedule) {
+    const scheduleChanged = Boolean(nextSchedule && (nextSchedule.startsAt !== this.schedule?.startsAt || nextSchedule.activeWindowEndAt !== this.schedule?.activeWindowEndAt));
+    const reasonChanged = this.scheduleWaitReason !== reason;
+    const messageChanged = message !== null && this.controlMessage !== message;
+    if (!scheduleChanged && !reasonChanged && !messageChanged && this.paused && !this.running) return;
+    const previous = {
+      schedule: this.schedule,
+      scheduleWaitReason: this.scheduleWaitReason,
+      running: this.running,
+      paused: this.paused,
+      controlState: this.controlState,
+      controlMessage: this.controlMessage,
+    };
+    if (nextSchedule) this.schedule = nextSchedule;
+    this.scheduleWaitReason = reason;
+    this.running = false;
+    this.paused = true;
+    this.applyPauseControl();
+    if (message !== null && this.controlState === 'paused') {
+      this.controlMessage = message;
+    }
+    try { this.publish(); }
+    catch (error) { Object.assign(this, previous); throw error; }
+  }
+  private pauseForScheduleRule(reason: ScheduleWaitReason | 'window-end', message: string, nextSchedule: QueueSchedule | null) {
+    const previous = {
+      schedule: this.schedule,
+      scheduleWaitReason: this.scheduleWaitReason,
+      paused: this.paused,
+      controlState: this.controlState,
+      controlMessage: this.controlMessage,
+    };
+    this.schedule = nextSchedule;
+    this.scheduleWaitReason = nextSchedule ? (reason === 'window-end' ? 'time' : reason) : null;
+    this.paused = true;
+    this.applyPauseControl();
+    if (this.controlState === 'paused') {
+      this.controlMessage = message;
+    }
+    try { this.publish(); }
+    catch (error) { Object.assign(this, previous); throw error; }
+    if (this.active && !this.active.cancelling && !finished.has(this.active.item.status)) {
+      this.active.worker.control('pause');
+    }
+    this.arm();
+  }
+  private startScheduled(startMs: number, windowEndMs: number | null) {
+    if (!this.clock.canStart()) return;
+    const previous = {
+      schedule: this.schedule,
+      scheduleWaitReason: this.scheduleWaitReason,
+      running: this.running,
+      paused: this.paused,
+      controlState: this.controlState,
+      controlMessage: this.controlMessage,
+      stopped: this.stopped,
+    };
+    if (hasScheduleRules(this.schedule)) {
+      this.schedule = {
+        ...cloneSchedule(this.schedule)!,
+        startsAt: new Date(startMs).toISOString(),
+        activeWindowEndAt: windowEndMs !== null ? new Date(windowEndMs).toISOString() : null,
+      };
+    } else {
+      this.schedule = null;
+    }
+    this.scheduleWaitReason = null;
+    this.running = true;
+    this.paused = false;
+    this.stopped = false;
+    if (this.active && !this.active.cancelling && !finished.has(this.active.item.status) && this.active.item.status === 'paused') {
+      this.controlState = 'resume-pending';
+      this.controlMessage = 'Tentando retomar o processamento do ponto em memória.';
+    } else {
+      this.controlState = 'idle';
+      this.controlMessage = null;
+    }
+    try { this.publish(); }
+    catch (error) { Object.assign(this, previous); throw error; }
+    this.arm();
+    if (this.active && !this.active.cancelling && !finished.has(this.active.item.status)) this.active.worker.control('resume');
+    this.next();
   }
   checkSchedule() {
     if (!this.scheduling || !this.schedule) return;
-    if (Date.parse(this.schedule.startsAt) <= this.clock.now() && this.clock.canStart()) { this.start(); return; }
-    this.arm();
+    if (!this.hasQueuedWork()) {
+      const previous = { schedule: this.schedule, scheduleWaitReason: this.scheduleWaitReason };
+      this.schedule = null;
+      this.scheduleWaitReason = null;
+      try { this.publish(); }
+      catch (error) { Object.assign(this, previous); throw error; }
+      this.arm();
+      return;
+    }
+    const now = this.clock.now();
+    if (this.running && !this.paused) {
+      if (this.schedule.activeWindowEndAt) {
+        const endMs = Date.parse(this.schedule.activeWindowEndAt);
+        if (Number.isFinite(endMs) && now >= endMs) {
+          const recurrence = this.schedule.recurrence ?? 'once';
+          const pauseAtEnd = this.schedule.pauseAtWindowEnd ?? true;
+          const nextSchedule = recurrence === 'once'
+            ? null
+            : {
+              ...cloneSchedule(this.schedule)!,
+              startsAt: new Date(nextOccurrenceAfter(this.schedule, endMs)).toISOString(),
+              activeWindowEndAt: null,
+            };
+          if (pauseAtEnd) {
+            this.pauseForScheduleRule(
+              'window-end',
+              nextSchedule
+                ? `Fim da janela de execução (${this.schedule.windowEndTime}); fila pausada até o próximo horário agendado.`
+                : `Fim da janela de execução (${this.schedule.windowEndTime}); fila pausada automaticamente.`,
+              nextSchedule,
+            );
+          } else {
+            const previous = this.schedule;
+            this.schedule = nextSchedule;
+            try { this.publish(); }
+            catch (error) { this.schedule = previous; throw error; }
+            this.arm();
+          }
+          return;
+        }
+      }
+      if (this.schedule.pauseWhenConditionsLost ?? true) {
+        if (this.schedule.requireAcPower && this.clock.isOnBattery()) {
+          this.pauseForScheduleRule(
+            'battery',
+            'Execução pausada automaticamente: computador passou para bateria (regra Somente na tomada).',
+            cloneSchedule(this.schedule),
+          );
+          return;
+        }
+        if (this.schedule.requireIdle) {
+          const minIdleSec = (this.schedule.idleMinutes ?? DEFAULT_IDLE_MINUTES) * 60;
+          if (this.clock.getIdleSeconds() < minIdleSec) {
+            this.pauseForScheduleRule(
+              'idle',
+              'Execução pausada automaticamente: atividade do usuário detectada (aguardando ociosidade).',
+              cloneSchedule(this.schedule),
+            );
+            return;
+          }
+        }
+      }
+      this.arm();
+      return;
+    }
+
+    const occ = resolveScheduleOccurrence(this.schedule, now);
+    if (occ.phase === 'expired-window') {
+      const previous = {
+        schedule: this.schedule,
+        scheduleWaitReason: this.scheduleWaitReason,
+        running: this.running,
+        paused: this.paused,
+        controlState: this.controlState,
+        controlMessage: this.controlMessage,
+      };
+      this.schedule = null;
+      this.scheduleWaitReason = null;
+      this.running = false;
+      this.paused = true;
+      this.applyPauseControl();
+      if (this.controlState === 'paused') {
+        this.controlMessage = 'Janela agendada encerrada antes do início; fila mantida pausada.';
+      }
+      try { this.publish(); }
+      catch (error) { Object.assign(this, previous); throw error; }
+      this.arm();
+      return;
+    }
+
+    if (occ.phase === 'future') {
+      const nextIso = new Date(occ.nextStartMs).toISOString();
+      const updated = (this.schedule.startsAt !== nextIso || this.schedule.activeWindowEndAt)
+        ? { ...cloneSchedule(this.schedule)!, startsAt: nextIso, activeWindowEndAt: null }
+        : undefined;
+      this.setScheduleWaitState('time', null, updated);
+      this.arm();
+      return;
+    }
+
+    const inWindowSchedule: QueueSchedule = {
+      ...cloneSchedule(this.schedule)!,
+      startsAt: new Date(occ.startMs).toISOString(),
+      activeWindowEndAt: occ.windowEndMs !== null ? new Date(occ.windowEndMs).toISOString() : null,
+    };
+
+    if (!this.clock.canStart()) {
+      this.setScheduleWaitState('maintenance', null, inWindowSchedule);
+      this.arm();
+      return;
+    }
+    if (this.schedule.requireAcPower && this.clock.isOnBattery()) {
+      this.setScheduleWaitState('battery', 'Agendamento aguardando alimentação na tomada.', inWindowSchedule);
+      this.arm();
+      return;
+    }
+    if (this.schedule.requireIdle) {
+      const minIdleSec = (this.schedule.idleMinutes ?? DEFAULT_IDLE_MINUTES) * 60;
+      if (this.clock.getIdleSeconds() < minIdleSec) {
+        this.setScheduleWaitState(
+          'idle',
+          `Agendamento aguardando ociosidade (${this.schedule.idleMinutes ?? DEFAULT_IDLE_MINUTES} min).`,
+          inWindowSchedule,
+        );
+        this.arm();
+        return;
+      }
+    }
+    this.startScheduled(occ.startMs, occ.windowEndMs);
   }
-  planSchedule(startsAt: string, launchWhenClosed: boolean, wakeComputer = false): QueueSchedule {
-    const date = Date.parse(startsAt);
+  planSchedule(startsAt: string, launchWhenClosed: boolean, wakeComputer = false, options: QueueScheduleOptions = {}): QueueSchedule {
+    let date = Date.parse(startsAt);
     if (!Number.isFinite(date) || date <= this.clock.now()) throw new Error('Escolha uma data e hora no futuro.');
-    if ((!this.active || finished.has(this.active.item.status)) && !this.items.some(item => item.status === 'pending')) throw new Error('Adicione arquivos à fila antes de agendar.');
-    return { id: randomUUID(), startsAt: new Date(date).toISOString(), launchWhenClosed, wakeComputer: launchWhenClosed && wakeComputer };
+    if (!this.hasQueuedWork()) throw new Error('Adicione arquivos à fila antes de agendar.');
+    const recurrence = options.recurrence ?? 'once';
+    let daysOfWeek: QueueSchedule['daysOfWeek'];
+    if (recurrence === 'weekly') {
+      daysOfWeek = normalizeDaysOfWeek(options.daysOfWeek ?? []);
+      if (daysOfWeek.length === 0) throw new Error('Escolha ao menos um dia da semana para o agendamento semanal.');
+      date = alignStartToRecurrence(date, recurrence, daysOfWeek);
+    }
+    const localStartTime = options.localStartTime || formatLocalTimeOfDay(date);
+    if (options.windowEndTime) {
+      if (!parseTimeOfDay(options.windowEndTime)) throw new Error('Horário de encerramento da janela inválido.');
+      if (options.windowEndTime === localStartTime) throw new Error('O fim da janela não pode ser igual ao horário de início.');
+    }
+    const schedule: QueueSchedule = {
+      id: randomUUID(),
+      startsAt: new Date(date).toISOString(),
+      launchWhenClosed,
+      wakeComputer: launchWhenClosed && wakeComputer,
+    };
+    if (recurrence !== 'once') {
+      schedule.recurrence = recurrence;
+      schedule.localStartTime = localStartTime;
+    }
+    if (recurrence === 'weekly' && daysOfWeek) {
+      schedule.daysOfWeek = daysOfWeek;
+    }
+    if (options.windowEndTime) {
+      schedule.localStartTime = localStartTime;
+      schedule.windowEndTime = options.windowEndTime;
+      schedule.pauseAtWindowEnd = options.pauseAtWindowEnd ?? true;
+    }
+    if (options.requireAcPower) {
+      schedule.requireAcPower = true;
+    }
+    if (options.requireIdle) {
+      schedule.requireIdle = true;
+      schedule.idleMinutes = options.idleMinutes ?? DEFAULT_IDLE_MINUTES;
+    }
+    if ((options.requireAcPower || options.requireIdle) && options.pauseWhenConditionsLost !== undefined) {
+      schedule.pauseWhenConditionsLost = options.pauseWhenConditionsLost;
+    }
+    return schedule;
   }
   private applyPauseControl() {
     if (this.active && !this.active.cancelling && !finished.has(this.active.item.status)) {
@@ -117,9 +409,9 @@ export class JobQueue {
   }
   setSchedule(schedule: QueueSchedule) {
     if (!Number.isFinite(Date.parse(schedule.startsAt))) throw new Error('Horário de agendamento inválido.');
-    if ((!this.active || finished.has(this.active.item.status)) && !this.items.some(item => item.status === 'pending')) throw new Error('A fila terminou antes de salvar o agendamento. Adicione novos arquivos.');
-    const previous = { schedule: this.schedule, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
-    this.schedule = structuredClone(schedule); this.running = false; this.paused = true; this.stopped = false;
+    if (!this.hasQueuedWork()) throw new Error('A fila terminou antes de salvar o agendamento. Adicione novos arquivos.');
+    const previous = { schedule: this.schedule, scheduleWaitReason: this.scheduleWaitReason, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
+    this.schedule = structuredClone(schedule); this.scheduleWaitReason = 'time'; this.running = false; this.paused = true; this.stopped = false;
     this.applyPauseControl();
     try { this.publish(); }
     catch (error) { Object.assign(this, previous); throw error; }
@@ -127,7 +419,7 @@ export class JobQueue {
     this.arm();
     return this.snapshot();
   }
-  cancelSchedule() { const previous = this.schedule; this.schedule = null; try { this.publish(); } catch (error) { this.schedule = previous; throw error; } this.arm(); return this.snapshot(); }
+  cancelSchedule() { const previous = { schedule: this.schedule, scheduleWaitReason: this.scheduleWaitReason }; this.schedule = null; this.scheduleWaitReason = null; try { this.publish(); } catch (error) { Object.assign(this, previous); throw error; } this.arm(); return this.snapshot(); }
   updateScheduleMetadata(expectedId: string, updater: (current: QueueSchedule) => QueueSchedule): QueueState {
     if (!this.schedule || this.schedule.id !== expectedId) throw new Error('O agendamento mudou antes da atualização.');
     const previous = structuredClone(this.schedule);
@@ -167,8 +459,8 @@ export class JobQueue {
   }
   start() {
     if (!this.clock.canStart()) throw new Error('Aguarde a operação em andamento antes de iniciar a fila.');
-    const previous = { schedule: this.schedule, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
-    this.schedule = null; this.running = true; this.paused = false; this.stopped = false;
+    const previous = { schedule: this.schedule, scheduleWaitReason: this.scheduleWaitReason, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
+    this.schedule = null; this.scheduleWaitReason = null; this.running = true; this.paused = false; this.stopped = false;
     if (this.active && !this.active.cancelling && !finished.has(this.active.item.status) && this.active.item.status === 'paused') {
       this.controlState = 'resume-pending';
       this.controlMessage = 'Tentando retomar o processamento do ponto em memória.';
@@ -181,8 +473,8 @@ export class JobQueue {
     this.next(); return this.snapshot();
   }
   pauseQueue() {
-    const previous = { schedule: this.schedule, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage };
-    this.schedule = null; this.paused = true;
+    const previous = { schedule: this.schedule, scheduleWaitReason: this.scheduleWaitReason, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage };
+    this.schedule = null; this.scheduleWaitReason = null; this.paused = true;
     this.applyPauseControl();
     try { this.publish(); } catch (error) { Object.assign(this, previous); throw error; }
     this.arm();
@@ -190,8 +482,8 @@ export class JobQueue {
     return this.snapshot();
   }
   stop() {
-    const previous = { schedule: this.schedule, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
-    this.running = false; this.paused = false; this.schedule = null; this.controlState = 'idle'; this.controlMessage = null; this.stopped = true;
+    const previous = { schedule: this.schedule, scheduleWaitReason: this.scheduleWaitReason, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
+    this.running = false; this.paused = false; this.schedule = null; this.scheduleWaitReason = null; this.controlState = 'idle'; this.controlMessage = null; this.stopped = true;
     try { this.publish(); } catch (error) { Object.assign(this, previous); throw error; }
     this.arm(); if (this.active) { this.active.cancelling = true; this.active.worker.control('cancel'); } return this.snapshot();
   }
@@ -213,10 +505,10 @@ export class JobQueue {
     return true;
   }
   remove(id: string) {
-    const previous = { items: this.items, schedule: this.schedule, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
+    const previous = { items: this.items, schedule: this.schedule, scheduleWaitReason: this.scheduleWaitReason, running: this.running, paused: this.paused, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
     this.items = this.items.filter(item => item.id !== id || item === this.active?.item);
     if (!this.active && !this.items.some(item => item.status === 'pending')) {
-      this.schedule = null; this.running = false; this.paused = false; this.controlState = 'idle'; this.controlMessage = null;
+      this.schedule = null; this.scheduleWaitReason = null; this.running = false; this.paused = false; this.controlState = 'idle'; this.controlMessage = null;
     }
     if (this.items.length === 0) this.stopped = false;
     try { this.publish(); } catch (error) { Object.assign(this, previous); throw error; }
@@ -236,8 +528,8 @@ export class JobQueue {
     if (this.active) { this.publish(); return; }
     const item = this.items.find(entry => entry.status === 'pending');
     if (!item) {
-      this.running = false; this.paused = false; this.schedule = null; this.controlState = 'idle'; this.controlMessage = null;
-      this.publish(); return;
+      this.running = false; this.paused = false; this.schedule = null; this.scheduleWaitReason = null; this.controlState = 'idle'; this.controlMessage = null;
+      this.arm(); this.publish(); return;
     }
     if (!this.running || this.paused) {
       this.controlState = this.paused ? 'paused' : 'idle'; this.controlMessage = null;

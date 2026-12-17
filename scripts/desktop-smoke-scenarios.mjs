@@ -40,6 +40,7 @@ const run21 = process.argv.includes('--run21');
 const run22 = process.argv.includes('--run22');
 const run23 = process.argv.includes('--run23');
 const run24 = process.argv.includes('--run24');
+const run25 = process.argv.includes('--run25');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -2253,6 +2254,134 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
       historyArrowsDialogFocusAndEscapeReturn: true,
       allPagesNamedAndTargetSized: Object.keys(pageAudits).length,
       zoomAndScaleNoOverflow: true,
+    };
+  }
+  if (run25) {
+    console.error('[run25] starting recurrence, windows, and conditions smoke');
+    const profile25 = path.join(temporary, 'profile-run25');
+    const outDir25 = path.join(temporary, 'out-run25');
+    fs.mkdirSync(profile25, { recursive: true });
+    fs.mkdirSync(outDir25, { recursive: true });
+    fs.writeFileSync(path.join(profile25, 'ui.json'), JSON.stringify({ options: { output_dir: outDir25 } }, null, 2), 'utf8');
+
+    const child25 = launch(profile25);
+    const ui25 = await connect(profile25, child25);
+    await until(() => ui25('Boolean(window.laudaAPI && document.querySelector("details summary"))'), 'RUN-25 pronto');
+
+    const qOpts25 = media.map(input_path => ({
+      input_path, output_dir: outDir25, model: 'tiny', device: 'cpu', compute_type: 'int8',
+      language: 'auto', beam_size: 1, temperature: 0, diarize: false, summarize: false,
+      auto_title: false, visual: false, subtitle_density: 'equilibrada',
+    }));
+    await ui25(`window.laudaAPI.enqueueJobs(${JSON.stringify(qOpts25)})`);
+    await until(() => ui25(`document.querySelectorAll('li[data-queue-id]').length === 2`), 'fila RUN-25 com 2 itens');
+
+    // 1) Configura recorrência semanal + janela + condições pela UI e salva.
+    console.error('[run25] step 1: configure weekly + window + conditions');
+    await ui25(`(() => {
+      const details = document.querySelector('details');
+      if (details) details.open = true;
+      const setChecked = (labelText, next) => {
+        const label = [...document.querySelectorAll('label')].find(l => l.textContent.includes(labelText));
+        const input = label?.htmlFor ? document.getElementById(label.htmlFor) : label?.querySelector('input[type="checkbox"]');
+        if (!input) throw new Error('Checkbox não encontrado: ' + labelText);
+        if (input.checked !== next) input.click();
+      };
+      const setVal = (el, val) => {
+        const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const future = new Date(Date.now() + 3600000);
+      const localDt = new Date(future.getTime() - future.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      setVal(document.querySelector('input[aria-label="Data e hora de início da fila"]'), localDt);
+      setVal(document.querySelector('select[aria-label="Recorrência do agendamento"]'), 'weekly');
+      setChecked('Limitar janela de execução', true);
+      setChecked('Somente na tomada', true);
+      setChecked('Aguardar computador ocioso', true);
+      setChecked('Abrir o Lauda automaticamente no Windows', false);
+    })()`);
+    await until(() => ui25(`Boolean(document.querySelector('input[aria-label="Horário de encerramento da janela"]') && document.querySelector('input[aria-label="Minutos de ociosidade"]'))`), 'campos de janela e ociosidade visíveis');
+    console.error('[run25] step 1b: fill window + idle and submit schedule');
+    await ui25(`(() => {
+      const setVal = (el, val) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      setVal(document.querySelector('input[aria-label="Horário de encerramento da janela"]'), '06:00');
+      setVal(document.querySelector('input[aria-label="Minutos de ociosidade"]'), '7');
+    })()`);
+    await until(() => ui25(`document.querySelector('input[aria-label="Minutos de ociosidade"]')?.value === '7'`), 'React atualizou minutos de ociosidade');
+    await ui25(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Agendar fila').click()`);
+    await until(() => ui25(`document.body.innerText.includes('Semanal') && document.body.innerText.includes('somente na tomada') && document.body.innerText.includes('ocioso há 7 min')`), 'resumo semanal/janela/condições na UI');
+    console.error('[run25] step 1c: check disk persistence');
+
+    // Confirma persistência em disco.
+    const queueFile25 = path.join(profile25, 'electron-queue.json');
+    await until(() => fs.existsSync(queueFile25) && JSON.parse(fs.readFileSync(queueFile25, 'utf8')).schedule?.recurrence === 'weekly', 'electron-queue.json persistido');
+    const saved25 = JSON.parse(fs.readFileSync(queueFile25, 'utf8'));
+    if (saved25.schedule.windowEndTime !== '06:00' || !saved25.schedule.requireAcPower || !saved25.schedule.requireIdle || saved25.schedule.idleMinutes !== 7) {
+      throw new Error('Campos de recorrência/janela/condições não persistidos: ' + JSON.stringify(saved25.schedule));
+    }
+
+    // 2) Reordenação preserva agendamento recorrente.
+    console.error('[run25] step 2: reorder');
+    const beforeIds25 = await ui25(`[...document.querySelectorAll('li[data-queue-id]')].map(el => el.dataset.queueId)`);
+    await ui25(`document.querySelectorAll('button[aria-label^="Subir "]')[1].click()`);
+    await until(async () => {
+      const ids = await ui25(`[...document.querySelectorAll('li[data-queue-id]')].map(el => el.dataset.queueId)`);
+      return ids[0] === beforeIds25[1];
+    }, 'reordenação com agendamento recorrente');
+    const stateAfterReorder = await ui25('window.laudaAPI.getQueue()');
+    if (stateAfterReorder.schedule?.id !== saved25.schedule.id) {
+      throw new Error('Reordenação alterou ou apagou o agendamento recorrente.');
+    }
+
+    // 3) Cancelamento/pausa manual remove o agendamento e mantém pausada.
+    await ui25(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Cancelar agendamento').click()`);
+    await until(async () => (await ui25('window.laudaAPI.getQueue()')).schedule === null, 'cancelamento de agendamento recorrente');
+
+    await terminateTree(child25);
+    await until(() => child25.exitCode !== null);
+
+    // 4) Reabertura após janela única expirada não executa fora da janela e informa pausa.
+    console.error('[run25] step 4: reopen after expired window');
+    const expiredStart = new Date(Date.now() - 4 * 3600000);
+    const expiredEnd = new Date(Date.now() - 2 * 3600000);
+    const endClock = `${String(expiredEnd.getHours()).padStart(2, '0')}:${String(expiredEnd.getMinutes()).padStart(2, '0')}`;
+    const startClock = `${String(expiredStart.getHours()).padStart(2, '0')}:${String(expiredStart.getMinutes()).padStart(2, '0')}`;
+    const diskStore = JSON.parse(fs.readFileSync(queueFile25, 'utf8'));
+    diskStore.paused = false;
+    diskStore.schedule = {
+      id: 'expired-window-run25',
+      startsAt: expiredStart.toISOString(),
+      localStartTime: startClock,
+      launchWhenClosed: false,
+      wakeComputer: false,
+      recurrence: 'once',
+      windowEndTime: endClock === startClock ? `${String((expiredEnd.getHours() + 1) % 24).padStart(2, '0')}:${String(expiredEnd.getMinutes()).padStart(2, '0')}` : endClock,
+      pauseAtWindowEnd: true,
+    };
+    fs.writeFileSync(queueFile25, JSON.stringify(diskStore, null, 2), 'utf8');
+
+    fs.rmSync(path.join(userData(profile25), 'DevToolsActivePort'), { force: true });
+    const child25b = launch(profile25);
+    const ui25b = await connect(profile25, child25b);
+    await until(() => ui25b(`document.body.innerText.includes('Janela agendada encerrada')`), 'aviso de janela expirada na reabertura');
+    const reopenedQueue25 = await ui25b('window.laudaAPI.getQueue()');
+    if (!reopenedQueue25.paused || reopenedQueue25.running || reopenedQueue25.schedule !== null) {
+      throw new Error('Janela única expirada não manteve fila pausada com segurança: ' + JSON.stringify(reopenedQueue25));
+    }
+
+    await terminateTree(child25b);
+    await until(() => child25b.exitCode !== null);
+    report.run25 = {
+      status: 'aprovado',
+      weeklyWindowAndConditionsPersisted: true,
+      reorderPreservedSchedule: true,
+      expiredOneShotWindowPausedSafely: true,
     };
   }
   console.log(JSON.stringify(report));

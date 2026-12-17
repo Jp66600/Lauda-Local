@@ -1,13 +1,15 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, CalendarClock, GripVertical, Pause, Play, RotateCcw, X } from 'lucide-react';
-import type { Preferences, QueueItem } from '../types';
+import type { Preferences, QueueItem, QueueScheduleRequest, ScheduleRecurrence, ScheduleWeekday } from '../types';
 import { api, useDesktop, buttonClass, iconButtonClass, primaryClass, fieldClass, cardClass, Field, Toggle } from '../desktop';
 import { formatDisplayDateTime, formatSpokenDateTime, handleLinearKeyNavigation } from '../accessibility';
 import { ProgressBar } from './ProgressBar';
-import { capturedJobOptions, describeQueueState, formatCapturedOptions } from './queueState';
+import { capturedJobOptions, describeQueueState, formatCapturedOptions, formatScheduleSummary, WEEKDAY_FULL_NAMES, WEEKDAY_SHORT_NAMES } from './queueState';
 export const QUEUE_PAGE_SIZE = 100;
 const labels = { pending: 'Na fila', running: 'Processando', paused: 'Pausado', done: 'Concluído', error: 'Erro', cancelled: 'Cancelado' };
+const WEEKDAYS: ScheduleWeekday[] = [0, 1, 2, 3, 4, 5, 6];
 function localDateTime(date: Date) { return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+function localClock(date: Date) { return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`; }
 
 interface QueueRowProps {
   item: QueueItem;
@@ -98,16 +100,39 @@ export const QueuePanel: React.FC = () => {
   const pending = useMemo(() => queue.items.filter(item => item.status === 'pending' && item.id !== queue.activeId), [queue.items, queue.activeId]);
   const pendingIndexMap = useMemo(() => new Map(pending.map((item, idx) => [item.id, idx])), [pending]);
   const ids = useMemo(() => pending.map(item => item.id), [pending]);
-  const [date, setDate] = useState(() => localDateTime(new Date(Date.now() + 3600000)));
-  const [launchWhenClosed, setLaunch] = useState(navigator.userAgent.includes('Windows'));
-  const [wake, setWake] = useState(false);
+  const [date, setDate] = useState(() => localDateTime(queue.schedule ? new Date(queue.schedule.startsAt) : new Date(Date.now() + 3600000)));
+  const [launchWhenClosed, setLaunch] = useState(() => queue.schedule ? queue.schedule.launchWhenClosed : navigator.userAgent.includes('Windows'));
+  const [wake, setWake] = useState(() => queue.schedule?.wakeComputer ?? false);
+  const [recurrence, setRecurrence] = useState<ScheduleRecurrence>(() => queue.schedule?.recurrence ?? 'once');
+  const [daysOfWeek, setDaysOfWeek] = useState<ScheduleWeekday[]>(() => queue.schedule?.daysOfWeek?.length ? queue.schedule.daysOfWeek : [1, 2, 3, 4, 5]);
+  const [hasWindow, setHasWindow] = useState(() => Boolean(queue.schedule?.windowEndTime));
+  const [windowEndTime, setWindowEndTime] = useState(() => queue.schedule?.windowEndTime || '06:00');
+  const [pauseAtWindowEnd, setPauseAtWindowEnd] = useState(() => queue.schedule?.pauseAtWindowEnd ?? true);
+  const [requireAcPower, setRequireAcPower] = useState(() => Boolean(queue.schedule?.requireAcPower));
+  const [requireIdle, setRequireIdle] = useState(() => Boolean(queue.schedule?.requireIdle));
+  const [idleMinutes, setIdleMinutes] = useState(() => queue.schedule?.idleMinutes ?? 5);
+  const [pauseWhenConditionsLost, setPauseWhenConditionsLost] = useState(() => queue.schedule?.pauseWhenConditionsLost ?? true);
   const [saving, setSaving] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [page, setPage] = useState(0);
   const listRef = useRef<HTMLUListElement | null>(null);
   const itemNames = useMemo(() => new Map(queue.items.map(item => [item.id, item.name])), [queue.items]);
-  useEffect(() => { if (queue.schedule) { setDate(localDateTime(new Date(queue.schedule.startsAt))); setLaunch(queue.schedule.launchWhenClosed); setWake(queue.schedule.wakeComputer); } }, [queue.schedule?.id]);
+  useEffect(() => {
+    if (!queue.schedule) return;
+    setDate(localDateTime(new Date(queue.schedule.startsAt)));
+    setLaunch(queue.schedule.launchWhenClosed);
+    setWake(queue.schedule.wakeComputer);
+    setRecurrence(queue.schedule.recurrence ?? 'once');
+    if (queue.schedule.daysOfWeek?.length) setDaysOfWeek(queue.schedule.daysOfWeek);
+    setHasWindow(Boolean(queue.schedule.windowEndTime));
+    if (queue.schedule.windowEndTime) setWindowEndTime(queue.schedule.windowEndTime);
+    setPauseAtWindowEnd(queue.schedule.pauseAtWindowEnd ?? true);
+    setRequireAcPower(Boolean(queue.schedule.requireAcPower));
+    setRequireIdle(Boolean(queue.schedule.requireIdle));
+    setIdleMinutes(queue.schedule.idleMinutes ?? 5);
+    setPauseWhenConditionsLost(queue.schedule.pauseWhenConditionsLost ?? true);
+  }, [queue.schedule?.id]);
   const action = useCallback((fn: () => Promise<unknown>) => { setMessage(''); void fn().catch(desktop.error); }, [desktop.error]);
   const move = useCallback((id: string, direction: number, focusTarget = false) => {
     action(async () => {
@@ -133,12 +158,34 @@ export const QueuePanel: React.FC = () => {
     });
   }, [action, ids]);
   const handleDragEnd = useCallback(() => setDragging(null), []);
+  const toggleWeekday = useCallback((day: ScheduleWeekday) => {
+    setDaysOfWeek(prev => prev.includes(day) ? prev.filter(entry => entry !== day) : [...prev, day].sort((a, b) => a - b));
+  }, []);
   async function schedule(event: React.FormEvent) {
     event.preventDefault(); setSaving(true); setMessage('');
     try {
       const when = new Date(date);
       if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) throw new Error('Escolha uma data e hora no futuro.');
-      await api().scheduleQueue({ startsAt: when.toISOString(), launchWhenClosed, wakeComputer: wake });
+      if (recurrence === 'weekly' && daysOfWeek.length === 0) throw new Error('Escolha ao menos um dia da semana para o agendamento semanal.');
+      if (hasWindow) {
+        if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(windowEndTime)) throw new Error('Informe o horário de encerramento da janela.');
+        if (windowEndTime === localClock(when)) throw new Error('O fim da janela não pode ser igual ao horário de início.');
+      }
+      if (requireIdle && (!Number.isInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > 240)) {
+        throw new Error('Tempo de ociosidade inválido (1 a 240 minutos).');
+      }
+      const payload: QueueScheduleRequest = {
+        startsAt: when.toISOString(),
+        launchWhenClosed,
+        wakeComputer: wake,
+        ...(recurrence !== 'once' ? { recurrence } : {}),
+        ...(recurrence === 'weekly' ? { daysOfWeek } : {}),
+        ...(hasWindow ? { windowEndTime, pauseAtWindowEnd } : {}),
+        ...(requireAcPower ? { requireAcPower: true } : {}),
+        ...(requireIdle ? { requireIdle: true, idleMinutes } : {}),
+        ...(requireAcPower || requireIdle ? { pauseWhenConditionsLost } : {}),
+      };
+      await api().scheduleQueue(payload);
       setMessage('Agendamento salvo. A ordem e as opções capturadas dos arquivos permanecem na fila.');
     } catch (error) { desktop.error(error); }
     finally { setSaving(false); }
@@ -192,11 +239,46 @@ export const QueuePanel: React.FC = () => {
           <button type="button" className={buttonClass} disabled={saving} onClick={() => action(() => desktop.reconcileSchedule('check'))}>Verificar novamente</button>
         </div>
       </div>}
-      {queue.schedule && <div className="rounded-lg bg-lauda-accent/10 p-3 text-xs"><strong>Início: <time dateTime={queue.schedule.startsAt}><span aria-hidden="true">{formatDisplayDateTime(queue.schedule.startsAt)}</span><span className="sr-only">{formatSpokenDateTime(queue.schedule.startsAt)}</span></time></strong><p className="mt-1">{queue.schedule.launchWhenClosed ? 'O Windows abrirá o Lauda mesmo se o aplicativo estiver fechado, na sua sessão ativa.' : 'Mantenha o Lauda aberto para a fila iniciar no horário escolhido.'}</p><button type="button" className={`${buttonClass} mt-3`} disabled={saving} onClick={() => action(() => api().cancelQueueSchedule())}>Cancelar agendamento</button></div>}
+      {queue.schedule && <div className="rounded-lg bg-lauda-accent/10 p-3 text-xs">
+        <strong>{(queue.schedule.recurrence ?? 'once') === 'once' ? 'Início:' : 'Próximo início:'} <time dateTime={queue.schedule.startsAt}><span aria-hidden="true">{formatDisplayDateTime(queue.schedule.startsAt)}</span><span className="sr-only">{formatSpokenDateTime(queue.schedule.startsAt)}</span></time></strong>
+        <p className="mt-1 font-medium text-lauda-ink">{formatScheduleSummary(queue.schedule)}</p>
+        {queue.schedule.activeWindowEndAt && <p className="mt-1 text-lauda-inkSoft">Janela ativa até <time dateTime={queue.schedule.activeWindowEndAt}><span aria-hidden="true">{formatDisplayDateTime(queue.schedule.activeWindowEndAt)}</span><span className="sr-only">{formatSpokenDateTime(queue.schedule.activeWindowEndAt)}</span></time></p>}
+        <p className="mt-1">{queue.schedule.launchWhenClosed ? 'O Windows abrirá o Lauda mesmo se o aplicativo estiver fechado, na sua sessão ativa.' : 'Mantenha o Lauda aberto para a fila iniciar no horário escolhido.'}</p>
+        <button type="button" className={`${buttonClass} mt-3`} disabled={saving} onClick={() => action(() => api().cancelQueueSchedule())}>Cancelar agendamento</button>
+      </div>}
       <Field label="Data e hora de início" hint={`Horário local do computador (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`}><input aria-label="Data e hora de início da fila" type="datetime-local" className={fieldClass} required value={date} onChange={event => setDate(event.target.value)} /></Field>
+      <Field label="Recorrência" hint="Semanal e diário reutilizam a ordem atual e encerram automaticamente quando não restarem arquivos pendentes.">
+        <select aria-label="Recorrência do agendamento" className={fieldClass} value={recurrence} onChange={event => setRecurrence(event.target.value as ScheduleRecurrence)}>
+          <option value="once">Uma vez</option>
+          <option value="daily">Todos os dias</option>
+          <option value="weekly">Dias da semana</option>
+        </select>
+      </Field>
+      {recurrence === 'weekly' && <fieldset className="space-y-2">
+        <legend className="text-xs font-semibold">Dias da semana</legend>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Selecionar dias da semana">
+          {WEEKDAYS.map(day => {
+            const selected = daysOfWeek.includes(day);
+            return <button key={day} type="button" aria-pressed={selected} aria-label={WEEKDAY_FULL_NAMES[day]} className={`${selected ? primaryClass : buttonClass} min-h-7 min-w-10 px-2.5 py-1 text-xs`} onClick={() => toggleWeekday(day)}>{WEEKDAY_SHORT_NAMES[day]}</button>;
+          })}
+        </div>
+      </fieldset>}
+      <Toggle label="Limitar janela de execução" checked={hasWindow} onChange={setHasWindow} hint="Define um horário máximo de execução (por exemplo, 22:00 até 06:00 da manhã seguinte)." />
+      {hasWindow && <div className="space-y-3 rounded-lg border border-lauda-line/80 p-3">
+        <Field label="Horário de encerramento da janela" hint="Se for menor ou igual ao início, encerra no dia seguinte. Horários perdidos após o fim da janela não iniciam fora do período.">
+          <input aria-label="Horário de encerramento da janela" type="time" className={fieldClass} required value={windowEndTime} onChange={event => setWindowEndTime(event.target.value)} />
+        </Field>
+        <Toggle label="Pausar fila automaticamente ao fim da janela" checked={pauseAtWindowEnd} onChange={setPauseAtWindowEnd} hint="Preserva o trabalho atual e os checkpoints em disco; em recorrências, retoma na próxima janela." />
+      </div>}
+      <Toggle label="Somente na tomada (não executar na bateria)" checked={requireAcPower} onChange={setRequireAcPower} hint="Aguarda alimentação externa para iniciar; se configurado abaixo, pausa automaticamente ao desconectar da tomada." />
+      <Toggle label="Aguardar computador ocioso" checked={requireIdle} onChange={setRequireIdle} hint="Inicia apenas quando não houver interação recente do usuário." />
+      {requireIdle && <Field label="Minutos de ociosidade" hint="Tempo mínimo sem uso do teclado ou mouse antes de iniciar (1 a 240 min).">
+        <input aria-label="Minutos de ociosidade" type="number" min={1} max={240} className={fieldClass} value={idleMinutes} onChange={event => setIdleMinutes(Math.max(1, Math.min(240, Number(event.target.value) || 1)))} />
+      </Field>}
+      {(requireAcPower || requireIdle) && <Toggle label="Pausar automaticamente se a condição deixar de valer" checked={pauseWhenConditionsLost} onChange={setPauseWhenConditionsLost} hint="Se passar para bateria ou houver atividade do usuário, pausa a fila até a condição voltar dentro da janela." />}
       <Toggle label="Abrir o Lauda automaticamente no Windows" checked={launchWhenClosed} onChange={setLaunch} hint="Usa o Agendador de Tarefas na sua sessão, sem guardar senha. O PC precisa estar ligado e sua sessão ativa." />
       {launchWhenClosed && <Toggle label="Permitir acordar o PC para executar" checked={wake} onChange={setWake} hint="Depende dos temporizadores de ativação e das opções de energia do Windows; não liga um PC desligado." />}
-      <p className="text-[11px] text-lauda-inkSoft">Se houver trabalho em andamento, agendar solicita pausa em memória. O início agendado retoma esse trabalho e segue a nova ordem dos itens aguardando. Ao fechar o aplicativo, a retomada usa os checkpoints já gravados em disco.</p>
+      <p className="text-[11px] text-lauda-inkSoft">Se houver trabalho em andamento, agendar solicita pausa em memória. Pausar ou iniciar manualmente prevalece sobre qualquer recorrência ou janela; reordenar itens aguardando mantém o agendamento e suas condições. Ao fechar o aplicativo, a retomada usa os checkpoints já gravados em disco.</p>
       <button className={primaryClass} type="submit" disabled={!available || saving || !!desktop.task}>{saving ? 'Salvando...' : queue.schedule ? 'Atualizar agendamento' : 'Agendar fila'}</button>
     </form></details>
     {message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}

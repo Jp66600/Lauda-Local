@@ -33,7 +33,7 @@ await esbuild.build({
 });
 
 const { QueuePanel } = await import(pathToFileURL(path.join(compiledDir, 'components/QueuePanel.mjs')).href);
-const { describeQueueState, capturedJobOptions, formatCapturedOptions } = await import(pathToFileURL(path.join(compiledDir, 'components/queueState.mjs')).href);
+const { describeQueueState, capturedJobOptions, formatCapturedOptions, formatScheduleSummary } = await import(pathToFileURL(path.join(compiledDir, 'components/queueState.mjs')).href);
 const { SettingsPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/SettingsPage.mjs')).href);
 const { LimitsPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/LimitsPage.mjs')).href);
 const { JobPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/JobPage.mjs')).href);
@@ -347,4 +347,87 @@ test('Opções capturadas por job e avisos de SettingsPage/LimitsPage/JobPage es
 
   const jobHtml = renderWithDesktop(React.createElement(JobPage), { queue: activeQueue });
   assert.match(jobHtml, /capturará as opções deste formulário/);
+});
+
+test('GI-22: QueuePanel e describeQueueState exibem recorrência, janela ativa e espera por bateria/ociosidade', () => {
+  const runningItem = {
+    id: 'job-1',
+    name: 'reuniao.wav',
+    options: baseOptions('reuniao.wav'),
+    status: 'running',
+    stage: 'asr',
+    fraction: 0.4,
+    message: 'Transcrevendo',
+  };
+  const weeklySchedule = {
+    id: 'sched-rec',
+    startsAt: new Date(2030, 0, 1, 22, 0, 0, 0).toISOString(),
+    localStartTime: '22:00',
+    launchWhenClosed: true,
+    wakeComputer: false,
+    recurrence: 'weekly',
+    daysOfWeek: [1, 3, 5],
+    windowEndTime: '06:00',
+    pauseAtWindowEnd: true,
+    requireAcPower: true,
+    requireIdle: true,
+    idleMinutes: 10,
+    pauseWhenConditionsLost: true,
+    activeWindowEndAt: new Date(2030, 0, 2, 6, 0, 0, 0).toISOString(),
+  };
+
+  assert.match(formatScheduleSummary(weeklySchedule), /Semanal \(Seg, Qua, Sex\)/);
+  assert.match(formatScheduleSummary(weeklySchedule), /janela 22:00 às 06:00 \(pausa no fim\)/);
+  assert.match(formatScheduleSummary(weeklySchedule), /somente na tomada/);
+  assert.match(formatScheduleSummary(weeklySchedule), /ocioso há 10 min/);
+
+  // 1) Em execução dentro da janela agendada: header é Em execução (não Agendada) e Pausar fila fica habilitado.
+  const runningWindowHtml = renderWithDesktop(React.createElement(QueuePanel), {
+    queue: {
+      items: [runningItem],
+      running: true,
+      paused: false,
+      activeId: 'job-1',
+      schedule: weeklySchedule,
+      controlState: 'idle',
+      controlMessage: null,
+      stopped: false,
+      scheduleWaitReason: null,
+    },
+  });
+  assert.equal(statusText(runningWindowHtml), 'Em execução');
+  assert.equal(buttonDisabled(runningWindowHtml, 'Pausar fila'), false);
+  assert.match(runningWindowHtml, /Pausar fila manualmente encerra a recorrência\/janela/);
+  assert.match(runningWindowHtml, /Janela ativa até/);
+  assert.match(runningWindowHtml, /aria-pressed="true"/);
+
+  // 2) Aguardando tomada (bateria).
+  const batteryWait = describeQueueState({
+    items: [{ ...runningItem, status: 'pending' }],
+    running: false,
+    paused: true,
+    activeId: null,
+    schedule: weeklySchedule,
+    controlState: 'paused',
+    controlMessage: 'Agendamento aguardando alimentação na tomada.',
+    stopped: false,
+    scheduleWaitReason: 'battery',
+  });
+  assert.equal(batteryWait.headerLabel, 'Agendada');
+  assert.match(batteryWait.detail, /alimentação na tomada/);
+
+  // 3) Aguardando ociosidade.
+  const idleWait = describeQueueState({
+    items: [{ ...runningItem, status: 'pending' }],
+    running: false,
+    paused: true,
+    activeId: null,
+    schedule: weeklySchedule,
+    controlState: 'paused',
+    controlMessage: null,
+    stopped: false,
+    scheduleWaitReason: 'idle',
+  });
+  assert.equal(idleWait.headerLabel, 'Agendada');
+  assert.match(idleWait.detail, /10 min de ociosidade/);
 });

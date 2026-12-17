@@ -60,7 +60,37 @@ test('payloads inválidos e versões desconhecidas são recusados antes da muta�
   assert.throws(() => parseEvent({t:'progress',fraction:2}));
   const future = new Date(Date.now() + 60000).toISOString();
   assert.deepEqual(parseScheduleRequest({ startsAt: future, launchWhenClosed: false, wakeComputer: false }), { startsAt: future, launchWhenClosed: false, wakeComputer: false });
-  for (const invalid of [null, [], { startsAt: 'invalid', launchWhenClosed: false, wakeComputer: false }, { startsAt: future, launchWhenClosed: 'false', wakeComputer: false }, { startsAt: future, launchWhenClosed: false, wakeComputer: 1 }]) {
+  const futureLocal = new Date(2030, 0, 1, 22, 0, 0, 0).toISOString();
+  const parsedRecurring = parseScheduleRequest({
+    startsAt: futureLocal,
+    launchWhenClosed: true,
+    wakeComputer: false,
+    recurrence: 'weekly',
+    daysOfWeek: [5, 1, 5],
+    windowEndTime: '06:00',
+    pauseAtWindowEnd: true,
+    requireAcPower: true,
+    requireIdle: true,
+    idleMinutes: 10,
+    pauseWhenConditionsLost: true,
+  });
+  assert.equal(parsedRecurring.recurrence, 'weekly');
+  assert.deepEqual(parsedRecurring.daysOfWeek, [1, 5]);
+  assert.equal(parsedRecurring.windowEndTime, '06:00');
+  assert.equal(parsedRecurring.idleMinutes, 10);
+  for (const invalid of [
+    null, [],
+    { startsAt: 'invalid', launchWhenClosed: false, wakeComputer: false },
+    { startsAt: future, launchWhenClosed: 'false', wakeComputer: false },
+    { startsAt: future, launchWhenClosed: false, wakeComputer: 1 },
+    { startsAt: futureLocal, launchWhenClosed: false, wakeComputer: false, recurrence: 'monthly' },
+    { startsAt: futureLocal, launchWhenClosed: false, wakeComputer: false, recurrence: 'weekly', daysOfWeek: [] },
+    { startsAt: futureLocal, launchWhenClosed: false, wakeComputer: false, recurrence: 'weekly', daysOfWeek: [7] },
+    { startsAt: futureLocal, launchWhenClosed: false, wakeComputer: false, windowEndTime: '22:00' },
+    { startsAt: futureLocal, launchWhenClosed: false, wakeComputer: false, windowEndTime: '25:99' },
+    { startsAt: futureLocal, launchWhenClosed: false, wakeComputer: false, requireIdle: true, idleMinutes: 0 },
+    { startsAt: futureLocal, launchWhenClosed: false, wakeComputer: false, requireIdle: true, idleMinutes: 241 },
+  ]) {
     assert.throws(() => parseScheduleRequest(invalid));
   }
   assert.equal(parseScheduleReconcileAction(undefined), 'check');

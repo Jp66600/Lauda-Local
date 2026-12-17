@@ -10,6 +10,7 @@ import {
   formatNativeFailure,
   isProfileTaskName,
   parseCsvTaskNames,
+  parseTaskXml,
   quoteWindowsArgument,
   splitWindowsArguments,
   taskName,
@@ -193,5 +194,102 @@ test('registro, inspeção, reconciliação e remoção nativos no Agendador Win
     }
     fs.rmSync(profile, { recursive: true, force: true });
     fs.rmSync(otherProfile, { recursive: true, force: true });
+  }
+});
+
+test('GI-22: XML recorrente (diário/semanal) e condição de tomada são gerados, inspecionados e reconciliados corretamente', async () => {
+  const sid = 'S-1-5-21-1-2-3-1001';
+  const exe = 'C:\\Lauda\\electron.exe';
+  const workDir = 'C:\\Lauda';
+  const profile = 'C:\\Perfis\\Recorrente';
+  const start = new Date(2030, 0, 1, 22, 0, 0, 0);
+  const dailySchedule = {
+    id: '4e368be3-2971-4414-b48e-3a095f7de7c1',
+    startsAt: start.toISOString(),
+    localStartTime: '22:00',
+    launchWhenClosed: true,
+    wakeComputer: false,
+    recurrence: 'daily',
+    windowEndTime: '06:00',
+    pauseAtWindowEnd: true,
+    requireAcPower: true,
+  };
+  const dailyXml = taskXml(dailySchedule, exe, [workDir, `--lauda-profile-dir=${profile}`, `--run-scheduled-queue=${dailySchedule.id}`], workDir, sid);
+  assert.ok(dailyXml.includes('<CalendarTrigger>'));
+  assert.ok(dailyXml.includes('<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>'));
+  assert.ok(dailyXml.includes('<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>'));
+  assert.ok(dailyXml.includes('<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>'));
+
+  const parsedDaily = parseTaskXml('t1', dailyXml);
+  assert.equal(parsedDaily.recurrence, 'daily');
+  assert.equal(parsedDaily.disallowStartIfOnBatteries, true);
+
+  const weeklySchedule = {
+    ...dailySchedule,
+    id: '4e368be3-2971-4414-b48e-3a095f7de7c2',
+    recurrence: 'weekly',
+    daysOfWeek: [1, 3, 5],
+  };
+  const weeklyXml = taskXml(weeklySchedule, exe, [workDir, `--lauda-profile-dir=${profile}`, `--run-scheduled-queue=${weeklySchedule.id}`], workDir, sid);
+  assert.ok(weeklyXml.includes('<ScheduleByWeek><DaysOfWeek><Monday /><Wednesday /><Friday /></DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>'));
+  const parsedWeekly = parseTaskXml('t2', weeklyXml);
+  assert.equal(parsedWeekly.recurrence, 'weekly');
+  assert.deepEqual(parsedWeekly.daysOfWeek, [1, 3, 5]);
+
+  // Reconciliação aceita avanço de startsAt para o dia seguinte na mesma hora local sem falso time-mismatch.
+  const ownTask = taskName(profile, weeklySchedule.id);
+  const runner = async (_cmd, cmdArgs) => {
+    if (cmdArgs.includes('/Query') && cmdArgs.includes('CSV')) {
+      return { stdout: `"\\${ownTask}","N/A","Ready"\r\n`, stderr: '' };
+    }
+    if (cmdArgs.includes('/Query') && cmdArgs.includes('/XML')) {
+      return { stdout: weeklyXml, stderr: '' };
+    }
+    return { stdout: '', stderr: '' };
+  };
+  const scheduler = new WindowsQueueScheduler(profile, exe, [workDir, `--lauda-profile-dir=${profile}`], workDir, runner, 'win32');
+  const nextDaySchedule = {
+    ...weeklySchedule,
+    taskName: ownTask,
+    startsAt: new Date(2030, 0, 3, 22, 0, 0, 0).toISOString(),
+  };
+  const reconciledOk = await scheduler.reconcile(nextDaySchedule, { now: new Date(2030, 0, 2, 10, 0, 0, 0).getTime() });
+  assert.equal(reconciledOk.status, 'ok');
+
+  // Mudar dias da semana ou requireAcPower acusa divergência com canRepair.
+  const changedDays = await scheduler.reconcile({ ...nextDaySchedule, daysOfWeek: [1, 5] });
+  assert.equal(changedDays.status, 'time-mismatch');
+  assert.equal(changedDays.canRepair, true);
+  const changedBattery = await scheduler.reconcile({ ...nextDaySchedule, requireAcPower: false });
+  assert.equal(changedBattery.status, 'time-mismatch');
+});
+
+test('GI-22: schtasks.exe nativo aceita XML semanal com DisallowStartIfOnBatteries', { skip: process.platform !== 'win32', timeout: 30000 }, async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lauda-schtasks-rec-'));
+  const schtasks = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe');
+  const weekly = {
+    id: '4e368be3-2971-4414-b48e-3a095f7de7c9',
+    startsAt: new Date(2030, 0, 2, 22, 0, 0, 0).toISOString(),
+    localStartTime: '22:00',
+    launchWhenClosed: true,
+    wakeComputer: false,
+    recurrence: 'weekly',
+    daysOfWeek: [1, 3, 5],
+    requireAcPower: true,
+  };
+  const expectedName = taskName(profile, weekly.id);
+  try {
+    const scheduler = new WindowsQueueScheduler(profile, process.execPath, ['--lauda-profile-dir=' + profile], profile);
+    const registered = await scheduler.register(weekly);
+    assert.equal(registered.taskName, expectedName);
+    const inspected = await scheduler.inspectTask(expectedName);
+    assert.equal(inspected.recurrence, 'weekly');
+    assert.deepEqual(inspected.daysOfWeek, [1, 3, 5]);
+    assert.equal(inspected.disallowStartIfOnBatteries, true);
+    assert.equal((await scheduler.reconcile(registered)).status, 'ok');
+    await scheduler.remove(expectedName);
+  } finally {
+    try { execFileSync(schtasks, ['/Delete', '/TN', expectedName, '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* noop */ }
+    fs.rmSync(profile, { recursive: true, force: true });
   }
 });

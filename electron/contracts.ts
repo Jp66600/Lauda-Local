@@ -145,7 +145,30 @@ export interface CheckpointDeleteResult {
 export interface WorkerEvent { t: string; stage?: string; fraction?: number; message?: string; kind?: string; result?: Record<string, string> }
 export type JobStatus = 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
 export interface QueueItem { id: string; name: string; options: JobOptions; status: JobStatus; stage: string; fraction: number; message: string; outputs?: Record<string, string> }
-export interface QueueSchedule { id: string; startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean; taskName?: string }
+export type ScheduleRecurrence = 'once' | 'daily' | 'weekly';
+export type ScheduleWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+export type ScheduleWaitReason = 'time' | 'maintenance' | 'battery' | 'idle' | 'outside-window';
+export interface QueueScheduleOptions {
+  recurrence?: ScheduleRecurrence;
+  daysOfWeek?: ScheduleWeekday[];
+  localStartTime?: string;
+  windowEndTime?: string | null;
+  pauseAtWindowEnd?: boolean;
+  requireAcPower?: boolean;
+  requireIdle?: boolean;
+  idleMinutes?: number;
+  pauseWhenConditionsLost?: boolean;
+}
+export interface QueueScheduleRequest extends QueueScheduleOptions {
+  startsAt: string;
+  launchWhenClosed: boolean;
+  wakeComputer: boolean;
+}
+export interface QueueSchedule extends QueueScheduleRequest {
+  id: string;
+  taskName?: string;
+  activeWindowEndAt?: string | null;
+}
 export type ScheduleReconciliationStatus = 'ok' | 'missing-task' | 'stale-target' | 'time-mismatch' | 'orphan-tasks' | 'error';
 export type ScheduleReconcileAction = 'check' | 'repair' | 'keep-in-app' | 'remove-orphans';
 export interface ScheduleReconciliation {
@@ -172,6 +195,7 @@ export interface QueueState {
   controlState?: QueueControlState;
   controlMessage?: string | null;
   stopped?: boolean;
+  scheduleWaitReason?: ScheduleWaitReason | null;
 }
 export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
@@ -195,7 +219,7 @@ export interface LaudaAPI {
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
   getQueue(): Promise<QueueState>; enqueueJobs(options: JobOptions[]): Promise<QueueState>; startQueue(): Promise<QueueState>;
   pauseQueue(): Promise<QueueState>; reorderQueue(ids: string[]): Promise<QueueState>;
-  scheduleQueue(options: { startsAt: string; launchWhenClosed: boolean; wakeComputer: boolean }): Promise<QueueState>;
+  scheduleQueue(options: QueueScheduleRequest): Promise<QueueState>;
   cancelQueueSchedule(): Promise<QueueState>;
   getScheduleReconciliation(): Promise<ScheduleReconciliation | null>;
   reconcileSchedule(action?: ScheduleReconcileAction): Promise<ScheduleReconciliation>;

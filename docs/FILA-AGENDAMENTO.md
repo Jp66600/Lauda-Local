@@ -27,32 +27,63 @@
 os próximos continuam aguardando. **Cancelar atual e parar** também desativa a
 execução da fila. Os itens pendentes permanecem disponíveis para outro início.
 
-## Escolher um horário
+## Escolher um horário, recorrência e janela
 
 Abra **Agendar execução da fila**, escolha uma data e hora futura no fuso local
 do computador e salve. É necessário haver trabalho ativo ou arquivos aguardando.
 Agendar solicita a pausa do ativo e guarda ordem, opções e horário em disco.
 Ao chegar o horário, o ativo retoma e a fila segue a ordem escolhida.
 
-- **Abrir o Lauda automaticamente no Windows** cria uma tarefa do próprio usuário
-  no Agendador de Tarefas. Não solicita senha nem privilégios de administrador.
-  O computador precisa estar ligado e o usuário com sessão iniciada. Bloquear
-  a tela não encerra a sessão. Sair da conta impede essa abertura interativa.
-- **Permitir acordar o PC** é opcional. Depende dos temporizadores de ativação,
+- **Recorrência (`Uma vez`, `Todos os dias`, `Dias da semana`):** permite repetir
+  a execução diariamente ou em dias específicos da semana. Quando todos os
+  arquivos da fila terminam, o agendamento recorrente é encerrado e a tarefa do
+  Windows é removida automaticamente.
+- **Janela de execução:** ao habilitar **Limitar janela de execução**, defina o
+  horário de encerramento (se menor ou igual ao início, encerra no dia seguinte,
+  como `22:00` até `06:00`). Com **Pausar fila automaticamente ao fim da janela**
+  ativado, o aplicativo pausa o worker em memória (ou entre arquivos) ao atingir
+  o fim da janela; em recorrências, o próximo início avança para o dia seguinte
+  ou próximo dia selecionado.
+- **Condições (`Somente na tomada` e `Aguardar computador ocioso`):** o
+  agendamento aguarda energia externa (AC) e/ou o tempo mínimo de inatividade do
+  usuário (`1` a `240` min) antes de iniciar. Com **Pausar automaticamente se a
+  condição deixar de valer** marcado, desconectar da tomada ou usar o computador
+  pausa a fila mantendo o agendamento armado para retomar quando as condições
+  voltarem dentro da janela.
+- **Abrir o Lauda automaticamente no Windows:** cria uma tarefa do próprio
+  usuário no Agendador de Tarefas (`TimeTrigger` para execução única e
+  `CalendarTrigger` com `ScheduleByDay`/`ScheduleByWeek` para recorrências), sem
+  senha nem privilégios de administrador. Quando **Somente na tomada** está
+  marcado, o XML define `DisallowStartIfOnBatteries=true` (evita abrir o app na
+  bateria) e mantém `StopIfGoingOnBatteries=false` para que o próprio Lauda faça
+  pausa segura em vez de encerrar o processo abruptamente.
+- **Permitir acordar o PC:** é opcional. Depende dos temporizadores de ativação,
   hardware e plano de energia do Windows; não liga um computador desligado.
 - Com a abertura automática desmarcada, mantenha o aplicativo aberto.
-- Se o horário passar durante suspensão ou com o aplicativo indisponível,
-  o agendamento persistido é verificado ao reabrir/retomar. O Windows também
-  recebe a opção de iniciar uma tarefa perdida quando estiver disponível.
-- **Iniciar agora** cancela o horário e começa imediatamente. **Cancelar
-  agendamento** mantém a fila pausada. Uma pausa manual também substitui o horário.
+- **Suspensão e horário perdido:**
+  - Sem janela definida (`Uma vez`), se o horário passar durante suspensão ou
+    com o aplicativo fechado, o agendamento dispara ao reabrir/retomar.
+  - Com janela definida em execução única (`Uma vez`), se a reabertura ocorrer
+    ainda dentro da janela, a fila inicia e pausa no fim previsto; se a janela já
+    tiver encerrado, o agendamento expirado é limpo e a fila permanece pausada
+    para não rodar fora do horário autorizado.
+  - Em recorrência (`Todos os dias` / `Dias da semana`) com janela, ao reabrir
+    após dias perdidos, o aplicativo inicia imediatamente se estiver dentro da
+    janela do dia atual (ou avança para o próximo início válido, mantendo a fila
+    pausada fora da janela).
+- **Precedência manual:** **Iniciar agora** cancela o agendamento e inicia
+  imediatamente sem restrições de janela ou condições. **Pausar fila**,
+  **Cancelar atual e parar** e **Cancelar agendamento** encerram a recorrência
+  e prevalecem sobre qualquer retomada automática futura. Reordenar itens
+  aguardando (por setas, arraste ou `Alt + ↑/↓`) preserva o agendamento, a
+  janela, as condições e o worker ativo.
 - Atualizar o horário registra a nova tarefa antes de substituir a anterior.
   Se o Windows recusar a criação, o aplicativo informa o erro e mantém o estado
   anterior. Pode-se tentar novamente ou manter o aplicativo aberto.
 
-O agendamento é único por fila, sem recorrência. Operações de manutenção em
-andamento adiam o início até terminarem. As opções de cada arquivo são aquelas
-guardadas ao adicioná-lo, mesmo depois de reordenar ou alterar as preferências.
+Operações de manutenção em andamento adiam o início até terminarem. As opções de
+cada arquivo são aquelas guardadas ao adicioná-lo, mesmo depois de reordenar ou
+alterar as preferências.
 
 ## Fechar, reabrir e dados existentes
 
