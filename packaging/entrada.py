@@ -1,12 +1,7 @@
-"""Ponto de entrada do executável empacotado.
+"""Ponto de entrada do executável empacotado (Tkinter + suporte a --bridge/--worker).
 
-Existe separado do `lauda.desktop:main` por dois motivos:
-
-* `multiprocessing.freeze_support()` precisa ser a primeira coisa a rodar num
-  executável congelado, senão qualquer subprocesso reabre a janela em laço;
-* o supervisor do processamento chama `python -m lauda.worker`, que não
-  existe quando não há Python instalado — aqui o próprio executável assume esse
-  papel quando recebe o argumento `--worker`.
+`multiprocessing.freeze_support()` precisa rodar antes de qualquer importação
+pesada no Windows para evitar reabertura recursiva da janela em subprocessos.
 """
 
 from __future__ import annotations
@@ -18,21 +13,10 @@ import sys
 
 def main() -> int:
     multiprocessing.freeze_support()
-
-    # O torch despeja estatísticas internas no stderr quando a diarização roda.
-    # No pacote isso só sujaria o arquivo de log, que é o que vamos ler quando
-    # algo der errado na máquina de outra pessoa.
     os.environ.setdefault("TORCH_CPP_LOG_LEVEL", "ERROR")
+    from lauda.electron_bridge import dispatch_frozen
 
-    if "--worker" in sys.argv[1:]:
-        from lauda.worker import main as worker_main
-
-        sys.argv = [sys.argv[0], *[a for a in sys.argv[1:] if a != "--worker"]]
-        return int(worker_main() or 0)
-
-    from lauda.desktop import main as app_main
-
-    return app_main()
+    return dispatch_frozen(sys.argv[1:], allow_desktop=True)
 
 
 if __name__ == "__main__":

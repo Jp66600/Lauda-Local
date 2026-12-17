@@ -17,6 +17,7 @@ empacotamento e instalador:
 | `src/lauda/__init__.py` | `APP_VERSION` | `0.22.0-beta` |
 | `pyproject.toml` | `[project].version` (PEP 440: `-beta` → `b1`) | `0.22.0b1` |
 | `packaging/installer.iss` | `#define AppVersion` | `0.22.0-beta` |
+| `packaging/installer-electron.iss` | `#define AppVersion` | `0.22.0-beta` |
 | `packaging/LEIA-ME.txt` | Cabeçalho `LAUDA LOCAL — versão de teste ...` | `0.22.0-beta` |
 
 Para validar localmente e no CI:
@@ -42,7 +43,8 @@ separadas as camadas validadas das opcionais/pendentes:
 | **Núcleo Python ASR CPU (Windows/Linux/macOS, Python 3.12)** | `requirements.txt`, `pyproject.toml` | `pip install -r requirements.txt` e `pip install --no-deps -e .` | Validada (RUN-10 a RUN-19, sem 8/16 GB RAM) |
 | **Desenvolvimento, testes, lint, tipos e Tkinter** | `requirements-dev.txt` (`-c requirements.txt`) | `pip install -r requirements.txt -r requirements-dev.txt` e `pip install -c requirements.txt -c requirements-dev.txt --no-deps -e .` | Validada (suíte não-Tkinter; Tkinter tem aborto nativo Windows `0x80000003` registrado) |
 | **Docs PDF (adicional em CI/local)** | `pyproject.toml` (`[project.optional-dependencies].docs`) | `pip install -c requirements.txt -c requirements-dev.txt -e ".[docs]"` | Validada para `make_*.py` em Python 3.13/ReportLab 5.1.0 |
-| **Build portátil / instalador Windows Tkinter (`.venv-build`)** | `packaging/requirements-build.txt` (`-c ../requirements.txt`), `requirements-diarize.txt` | `pip install -r requirements.txt -r packaging\requirements-build.txt`, depois `pip install --index-url https://download.pytorch.org/whl/cpu -c requirements.txt -r requirements-diarize.txt`, depois `pip install --no-deps -e .` e `scripts/build_release.py` | Receita reproduzível protegida contra CUDA/Gradio; build final Electron pertence à RUN-21 |
+| **Build portátil / instalador Windows Tkinter (`.venv-build`)** | `packaging/requirements-build.txt` (`-c ../requirements.txt`), `requirements-diarize.txt` | `pip install -r requirements.txt -r packaging\requirements-build.txt`, depois `pip install --index-url https://download.pytorch.org/whl/cpu -c requirements.txt -r requirements-diarize.txt`, depois `pip install --no-deps -e .` e `python scripts/build_release.py --target tkinter` | Gera `release/tkinter/Lauda Local` e `release/installers/` sem apagar `dist/` |
+| **Build portátil / instalador Windows Electron (`.venv-build` + Node 22)** | `packaging/lauda-worker.spec`, `packaging/installer-electron.iss`, `scripts/package-electron.mjs` | `python scripts/build_release.py --target backend --skip-installer` e `npm run package:electron` | Separa frontend (`resources/app`), backend (`resources/backend/lauda-worker.exe`) e ffmpeg (`resources/ffmpeg`) em `release/electron/Lauda Local`; instalação em Windows limpo pendente de `.venv-build`/Inno Setup |
 | **AMD / Intel DirectML ASR (Windows, stack separada)** | `requirements-amd.txt` | Em venv separado: `pip install -r requirements-amd.txt`, `pip install --force-reinstall --no-deps "onnxruntime-directml>=1.20,<2"`, `pip install --no-deps -e .` | **Não validada em hardware** nesta base (`onnxruntime-directml`/`optimum`/pesos ONNX ausentes em RUN-17) |
 | **NVIDIA CUDA 12 (cuBLAS + cuDNN 9)** | `requirements-gpu.txt` (`-c requirements.txt`) | `pip install -c requirements.txt -r requirements-gpu.txt` | Opcional / não homologada neste hardware AMD |
 | **Diarização opcional (SpeechBrain / Pyannote)** | `requirements-diarize.txt` (`-c requirements.txt`) | `pip install -c requirements.txt -r requirements-diarize.txt` | Opcional |

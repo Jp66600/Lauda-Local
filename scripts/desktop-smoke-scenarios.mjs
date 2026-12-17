@@ -9,6 +9,7 @@ import { createServer } from 'node:http';
 import { terminateTree } from '../dist/electron/process-tree.js';
 import { profileHash, resolveProfileUserDataDir } from '../dist/electron/profile-instance.js';
 import { WindowsQueueScheduler, taskName } from '../dist/electron/windows-scheduler.js';
+import { packageElectronApp } from './package-electron.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = process.env.LAUDA_SMOKE_ROOT;
 if (!temporary || path.dirname(path.resolve(temporary)) !== path.resolve(os.tmpdir()) || !path.basename(temporary).startsWith('lauda-smoke-')) {
@@ -35,6 +36,7 @@ const run16 = process.argv.includes('--run16');
 const run17 = process.argv.includes('--run17');
 const run18 = process.argv.includes('--run18');
 const run19 = process.argv.includes('--run19');
+const run21 = process.argv.includes('--run21');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18;
 const deadline = Date.now() + 120000;
@@ -1638,6 +1640,70 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
       stoppedStateVisible: true,
       scheduledStateVisible: true,
       concludedStateVisible: true,
+    };
+  }
+  if (run21) {
+    const pkgOutDir = path.join(temporary, 'pkg-electron', 'Lauda Local');
+    const pkgSummary = packageElectronApp({
+      root,
+      outDir: pkgOutDir,
+      allowMissingBackend: true,
+      allowSystemFfmpeg: true,
+    });
+    const profile21 = path.join(temporary, 'profile-run21');
+    const pkgEnv = {
+      ...process.env,
+      LAUDA_PROFILE_DIR: profile21,
+      LAUDA_TEST_APP_DATA: appData,
+      LAUDA_TEST_HIDE: '1',
+      LAUDA_OFFLINE: '1',
+      HF_HUB_OFFLINE: '1',
+      PYTHONUTF8: '1',
+    };
+    delete pkgEnv.LAUDA_TEST_USER_DATA;
+    delete pkgEnv.ELECTRON_RUN_AS_NODE;
+    const pkgChild = spawn(pkgSummary.executable, ['--remote-debugging-port=0'], {
+      cwd: pkgOutDir,
+      env: pkgEnv,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    pkgChild.stdout.resume();
+    if (pkgChild.pid) process.send?.({ type: 'group-start', pid: pkgChild.pid });
+    pkgChild.once('exit', () => { if (process.connected) process.send?.({ type: 'group-exit', pid: pkgChild.pid }); });
+    pkgChild.on('error', error => { pkgChild.failure = error; });
+    pkgChild.stderr.on('data', chunk => { pkgChild.logs = ((pkgChild.logs || '') + chunk).slice(-8000); });
+    children.push(pkgChild);
+
+    const ui21 = await connect(profile21, pkgChild);
+    const title21 = await ui21(`document.querySelector('header h2')?.textContent || ''`);
+    if (title21 !== 'Novo Trabalho') {
+      throw new Error(`Aplicativo empacotado não carregou a tela inicial: ${title21}`);
+    }
+    await ui21(`window.laudaAPI.savePrefs({ theme: 'escuro' })`);
+    const savedTheme = JSON.parse(fs.readFileSync(path.join(profile21, 'ui.json'), 'utf8')).theme;
+    if (savedTheme !== 'escuro') throw new Error('Aplicativo empacotado não persistiu ui.json no perfil.');
+    const missingBackendError = await ui21(`window.laudaAPI.getHardwareInfo().then(() => '', err => String(err))`);
+    if (!missingBackendError.includes('O motor Python não está no pacote')) {
+      throw new Error(`Modo empacotado não acionou backendCommand esperado: ${missingBackendError}`);
+    }
+    const exeSuffix = process.platform === 'win32' ? '.exe' : '';
+    const hasFfmpeg = fs.existsSync(path.join(pkgSummary.ffmpegDir, `ffmpeg${exeSuffix}`))
+      && fs.existsSync(path.join(pkgSummary.ffmpegDir, `ffprobe${exeSuffix}`));
+    if (!hasFfmpeg) throw new Error('ffmpeg/ffprobe ausentes em resources/ffmpeg/.');
+    if (!fs.existsSync(path.join(root, 'dist', 'renderer', 'index.html'))) {
+      throw new Error('Empacotamento removeu dist/ do frontend.');
+    }
+    await terminateTree(pkgChild);
+    await until(() => pkgChild.exitCode !== null);
+    report.run21 = {
+      status: 'aprovado',
+      packagedExecutableLaunched: true,
+      prefsPersistedInProfile: true,
+      missingBackendHandled: true,
+      ffmpegStaged: true,
+      distPreserved: true,
     };
   }
   console.log(JSON.stringify(report));

@@ -212,5 +212,24 @@ def main(argv: list[str] | None = None) -> int:
             close_job(bridge_job)
 
 
+def dispatch_frozen(argv: list[str] | None = None, *, allow_desktop: bool = False) -> int:
+    """Despacha o executável empacotado entre --bridge (Electron), --worker e desktop."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--bridge" in args:
+        idx = args.index("--bridge")
+        return int(main(args[:idx] + args[idx + 1 :]) or 0)
+    if "--worker" in args:
+        idx = args.index("--worker")
+        from .worker import main as worker_main
+
+        return int(worker_main(args[:idx] + args[idx + 1 :]) or 0)
+    if allow_desktop:
+        from .desktop import main as app_main
+
+        return int(app_main() or 0)
+    emit({"t": "error", "message": "Uso: lauda-worker --bridge <acao> [arquivo] | --worker <job.json>"})
+    return 2
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())

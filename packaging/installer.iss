@@ -26,8 +26,8 @@ AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
-OutputDir={#RaizProjeto}\dist
-OutputBaseFilename=LaudaLocal-{#AppVersion}-setup
+OutputDir={#RaizProjeto}\release\installers
+OutputBaseFilename=LaudaLocal-Tkinter-{#AppVersion}-setup
 SetupIconFile={#RaizProjeto}\assets\lauda.ico
 UninstallDisplayIcon={app}\{#AppExe}
 LicenseFile={#RaizProjeto}\packaging\LICENCAS.txt
@@ -50,7 +50,7 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 Name: "desktopicon"; Description: "Criar um atalho na Área de Trabalho"; GroupDescription: "Atalhos:"
 
 [Files]
-Source: "{#RaizProjeto}\dist\{#AppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#RaizProjeto}\release\tkinter\{#AppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RaizProjeto}\packaging\LEIA-ME.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
 
 [Icons]

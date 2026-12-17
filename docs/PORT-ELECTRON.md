@@ -12,9 +12,14 @@ com `npm ci`, `npm run build` e `pip install -e .`; depois abra
 O clone usa o Python em `.venv`. `LAUDA_PYTHON` permite indicar outro
 interpretador. Modelos ficam no diretório configurado por `LAUDA_MODELS_DIR`.
 
-Esta entrega é o aplicativo desktop executado a partir do clone preparado.
-Não inclui um instalador Electron autossuficiente com Python e pesos embutidos.
-O empacotamento PyInstaller/Inno existente ainda pertence à edição Tkinter.
+Esta entrega prepara o aplicativo desktop tanto no clone de desenvolvimento quanto
+no empacotamento Windows separado (`release/`):
+
+- `dist/` permanece exclusivo do compilado React/Vite/Electron (`dist/renderer/` e `dist/electron/`), nunca apagado pelos scripts Python de empacotamento.
+- `python scripts/build_release.py --target backend --skip-installer` (em `.venv-build`) gera `release/backend/lauda-worker/lauda-worker.exe` com despacho `--bridge` e `--worker`.
+- `npm run package:electron` monta `release/electron/Lauda Local/` com destinos internos separados (`resources/app/`, `resources/backend/`, `resources/ffmpeg/`) e gera `release/installers/LaudaLocal-Electron-<versão>-setup.exe` via `packaging/installer-electron.iss` quando o Inno Setup 6 está presente (`--export-dir <pasta> --stack <cpu|amd|gpu>` exporta por stack).
+- `python scripts/build_release.py --target tkinter` gera a edição legada em `release/tkinter/Lauda Local/`.
+- A homologação em Windows limpo (sem Python, Node ou clone: instalação, fila, modelos, agendamento, atualização preservando `~/.lauda` e desinstalação) depende da geração do binário completo em `.venv-build` + Inno Setup 6 + `build-tools` ffmpeg LGPL.
 
 ## Recursos portados
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -67,6 +68,15 @@ def _asr_weights(options: JobOptions, selected: RuntimeChoice) -> dict:
     }
 
 
+def _app_root() -> Path:
+    env_root = os.environ.get("LAUDA_APP_ROOT", "").strip()
+    if env_root:
+        return Path(env_root)
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parents[1] / "app"
+    return PROJECT_ROOT
+
+
 def check_environment(options: JobOptions, *, hardware: HardwareInfo | None = None) -> dict:
     checks: list[dict] = [{"item": "Python", "required": True, "ok": True, "path": sys.executable, "version": sys.version.split()[0]}]
     try:
@@ -75,8 +85,11 @@ def check_environment(options: JobOptions, *, hardware: HardwareInfo | None = No
     except Exception as exc:
         checks.append({"item": "ffmpeg/ffprobe", "required": True, "ok": False, "reason": str(exc), "fix": "Instale ffmpeg e ffprobe no PATH ou configure LAUDA_FFMPEG e LAUDA_FFPROBE no .env."})
 
-    files = [PROJECT_ROOT / "dist" / name for name in ("renderer/index.html", "electron/main.js", "electron/preload.cjs")]
-    checks.append({"item": "Interface compilada", "required": True, "ok": all(file.is_file() for file in files), "path": str(PROJECT_ROOT / "dist"), "fix": "Execute npm ci e npm run build no checkout de desenvolvimento."})
+    app_root = _app_root()
+    files = [app_root / "dist" / name for name in ("renderer/index.html", "electron/main.js", "electron/preload.cjs")]
+    ui_ok = (app_root.is_file() and app_root.suffix == ".asar") or all(file.is_file() for file in files)
+    ui_fix = "Reinstale o Lauda Local completo." if getattr(sys, "frozen", False) else "Execute npm ci e npm run build no checkout de desenvolvimento."
+    checks.append({"item": "Interface compilada", "required": True, "ok": ui_ok, "path": str(app_root if app_root.suffix == ".asar" else app_root / "dist"), "fix": ui_fix})
     checks.extend([_disk("Espaço para resultados", options.output_dir), _disk("Espaço para pesos ASR", options.models_dir)])
 
     try:

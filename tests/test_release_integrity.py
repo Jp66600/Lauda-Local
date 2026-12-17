@@ -30,6 +30,7 @@ def _copy_repo_metadata(tmp_path: Path) -> Path:
         "requirements-diarize.txt",
         "src/lauda/__init__.py",
         "packaging/installer.iss",
+        "packaging/installer-electron.iss",
         "packaging/LEIA-ME.txt",
         "packaging/requirements-build.txt",
     ):
@@ -84,7 +85,14 @@ def test_detecta_divergencia_em_cada_arquivo_de_versao(tmp_path: Path) -> None:
     assert any("packaging/installer.iss" in err for err in errors)
     shutil.copy2(ROOT / "packaging/installer.iss", iss_file)
 
-    # 5) packaging/LEIA-ME.txt divergente
+    # 5) installer-electron.iss divergente
+    iss_electron = repo / "packaging" / "installer-electron.iss"
+    iss_electron.write_text(iss_electron.read_text(encoding="utf-8").replace("0.22.0-beta", "0.20.0-beta"), encoding="utf-8")
+    errors = cri.check_versions(repo)
+    assert any("packaging/installer-electron.iss" in err for err in errors)
+    shutil.copy2(ROOT / "packaging/installer-electron.iss", iss_electron)
+
+    # 6) packaging/LEIA-ME.txt divergente
     leia_file = repo / "packaging" / "LEIA-ME.txt"
     leia_file.write_text(leia_file.read_text(encoding="utf-8").replace("0.22.0-beta", "0.20.0-beta"), encoding="utf-8")
     errors = cri.check_versions(repo)

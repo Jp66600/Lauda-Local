@@ -79,6 +79,7 @@ def read_versions(root: Path) -> dict[str, str]:
         "src/lauda/__init__.py": _read_init_version(root / "src" / "lauda" / "__init__.py"),
         "pyproject.toml": str(pyproject["project"]["version"]),
         "packaging/installer.iss": _read_iss_version(root / "packaging" / "installer.iss"),
+        "packaging/installer-electron.iss": _read_iss_version(root / "packaging" / "installer-electron.iss"),
         "packaging/LEIA-ME.txt": _read_readme_pkg_version(root / "packaging" / "LEIA-ME.txt"),
     }
 
@@ -101,6 +102,7 @@ def check_versions(root: Path, *, check_installed: bool = False) -> list[str]:
         'package-lock.json (packages[""])',
         "src/lauda/__init__.py",
         "packaging/installer.iss",
+        "packaging/installer-electron.iss",
         "packaging/LEIA-ME.txt",
     ):
         found = versions[source]

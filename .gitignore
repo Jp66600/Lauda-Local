@@ -6,6 +6,7 @@
 # Empacotamento (o instalador é gerado, não versionado)
 build/
 dist/
+release/
 build-tools/
 *.spec.bak
 

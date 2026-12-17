@@ -72,7 +72,9 @@ def _bundled_dirs() -> list[Path]:
     interno = getattr(sys, "_MEIPASS", None)
     if interno:
         pastas.append(Path(interno))
-    pastas.append(Path(sys.executable).parent)
+    exe_dir = Path(sys.executable).resolve().parent
+    pastas.append(exe_dir)
+    pastas.append(exe_dir.parent / "ffmpeg")
     return pastas
 
 

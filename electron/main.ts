@@ -13,6 +13,7 @@ import { backendConsumer } from './backend-events.js';
 import { logMainError } from './error-log.js';
 import { terminateTree, terminateTreeSync } from './process-tree.js';
 import { resolveProfileDir, resolveProfileUserDataDir, shouldTriggerScheduleOnSecondInstance } from './profile-instance.js';
+import { resolveBackendCommand, resolveBackendEnv } from './backend-command.js';
 import {
   migrateStore,
   parseAbsolutePath,
@@ -123,13 +124,13 @@ function savePrefs(patch: Partial<Preferences>) {
 function send(channel: string, value: unknown) { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value); }
 const backendProcesses = new Set<ReturnType<typeof spawn>>();
 function backendCommand(action: string, file?: string): [string, string[]] {
-  const packaged = path.join(process.resourcesPath, 'backend', 'lauda-worker.exe');
-  if (app.isPackaged) {
-    if (!fs.existsSync(packaged)) throw new Error('O motor Python não está no pacote. Reinstale o Lauda completo.');
-    return [packaged, ['--bridge', action, ...(file ? [file] : [])]];
-  }
-  const python = process.env.LAUDA_PYTHON || [path.join(ROOT_DIR, '.venv/Scripts/python.exe'), path.join(ROOT_DIR, '.venv/bin/python')].find(fs.existsSync) || (process.platform === 'win32' ? 'python' : 'python3');
-  return [python, ['-m', 'lauda.electron_bridge', action, ...(file ? [file] : [])]];
+  return resolveBackendCommand({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    rootDir: ROOT_DIR,
+    action,
+    file,
+  });
 }
 function startBackend(action: string, payload: unknown, event: (value: any) => void) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'lauda-electron-'));
@@ -140,8 +141,14 @@ function startBackend(action: string, payload: unknown, event: (value: any) => v
   catch (error) { fs.rmSync(temporary, { recursive: true, force: true }); throw error; }
   const proc = spawn(command, args, {
     cwd: ROOT_DIR, windowsHide: true, detached: process.platform !== 'win32',
-    env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', LAUDA_PARENT_PID: String(process.pid), LAUDA_PROFILE_DIR: USER_DIR, LAUDA_LOG_DIR: path.join(USER_DIR, 'logs'),
-      LAUDA_MODELS_DIR: process.env.LAUDA_MODELS_DIR || (app.isPackaged ? path.join(USER_DIR, 'models') : path.join(ROOT_DIR, 'models')) },
+    env: resolveBackendEnv({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appRoot: APP_ROOT,
+      userDir: USER_DIR,
+      rootDir: ROOT_DIR,
+      parentPid: process.pid,
+    }),
   });
   let errors = '';
   let closed = false;

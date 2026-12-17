@@ -1,15 +1,13 @@
-"""Monta o pacote de distribuição: executável + instalador.
+"""Monta os pacotes Python de distribuição em destinos separados de `dist/`.
 
-    .venv-build\\Scripts\\python.exe scripts\\build_release.py
+    .venv-build\\Scripts\\python.exe scripts\\build_release.py --target backend
+    .venv-build\\Scripts\\python.exe scripts\\build_release.py --target tkinter
 
-Faz, na ordem:
+Destinos (nunca apaga `dist/`, que guarda o build do frontend/Electron):
 
-1. confere que o ambiente de build está limpo (sem CUDA, sem Gradio — eles
-   triplicariam o tamanho e não são usados pelo aplicativo de janela);
-2. roda o PyInstaller com `packaging/lauda.spec`;
-3. confere que os binários do ffmpeg entraram;
-4. chama o Inno Setup, se ele estiver instalado, e devolve o caminho do
-   instalador pronto.
+- `release/backend/lauda-worker/` — motor Python para o desktop Electron
+- `release/tkinter/Lauda Local/`  — pacote legado Python/Tkinter
+- `release/installers/`           — instaladores Inno Setup gerados
 
 Rode-o com o Python do `.venv-build`, não com o de desenvolvimento: é o que
 define quais bibliotecas entram no pacote.
@@ -17,6 +15,7 @@ define quais bibliotecas entram no pacote.
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import subprocess
@@ -25,9 +24,14 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
 SPEC = RAIZ / "packaging" / "lauda.spec"
+WORKER_SPEC = RAIZ / "packaging" / "lauda-worker.spec"
 ISS = RAIZ / "packaging" / "installer.iss"
-DIST = RAIZ / "dist"
-PASTA_APP = DIST / "Lauda Local"
+RELEASE_ROOT = RAIZ / "release"
+TKINTER_DIST = RELEASE_ROOT / "tkinter"
+BACKEND_DIST = RELEASE_ROOT / "backend"
+INSTALLERS_DIR = RELEASE_ROOT / "installers"
+PASTA_APP = TKINTER_DIST / "Lauda Local"
+PASTA_BACKEND = BACKEND_DIST / "lauda-worker"
 
 #: Pacotes que não podem entrar: peso morto para o aplicativo de janela.
 PROIBIDOS = ("nvidia", "gradio", "gradio_client")
@@ -52,14 +56,20 @@ def tamanho_da_pasta(pasta: Path) -> int:
     return sum(f.stat().st_size for f in pasta.rglob("*") if f.is_file())
 
 
-def conferir_ambiente() -> None:
+def conferir_ambiente(target: str = "tkinter") -> None:
     """O venv de build define o pacote: um engano aqui vira 2 GB a mais."""
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     from check_release_integrity import run_checks
 
-    integrity_errors = run_checks(RAIZ, check_env=True, check_build_env=True, check_installed=True)
+    require_tkinter_build = target in ("tkinter", "all")
+    integrity_errors = run_checks(
+        RAIZ,
+        check_env=True,
+        check_build_env=require_tkinter_build,
+        check_installed=True,
+    )
     if integrity_errors:
         raise SystemExit(
             "O ambiente de build falhou na verificação de versão/dependências:\n"
@@ -75,13 +85,14 @@ def conferir_ambiente() -> None:
             f"O ambiente de build tem {', '.join(achados)} instalado.\n"
             "Use o .venv-build (CPU, sem Gradio) — veja o cabeçalho deste arquivo."
         )
-    try:
-        import torch
+    if require_tkinter_build:
+        try:
+            import torch
 
-        if "+cpu" not in torch.__version__ and torch.cuda.is_available():
-            print("  aviso: o torch instalado parece ser o de GPU (pacote muito maior).")
-    except ImportError:
-        raise SystemExit("torch ausente: instale o extra `diarize` no ambiente de build.") from None
+            if "+cpu" not in torch.__version__ and torch.cuda.is_available():
+                print("  aviso: o torch instalado parece ser o de GPU (pacote muito maior).")
+        except ImportError:
+            raise SystemExit("torch ausente: instale o extra `diarize` no ambiente de build.") from None
 
 
 def limpar(pasta: Path) -> None:
@@ -103,15 +114,30 @@ def limpar(pasta: Path) -> None:
         ) from exc
 
 
-def rodar_pyinstaller() -> None:
-    print("-- PyInstaller...")
-    limpar(DIST)
+def _pyinstaller_exe() -> str:
+    candidate = Path(sys.prefix) / "Scripts" / "pyinstaller.exe"
+    if candidate.exists():
+        return str(candidate)
+    posix_candidate = Path(sys.prefix) / "bin" / "pyinstaller"
+    if posix_candidate.exists():
+        return str(posix_candidate)
+    raise SystemExit("PyInstaller ausente no ambiente atual. Instale `packaging/requirements-build.txt`.")
+
+
+def rodar_pyinstaller(spec: Path = SPEC, distpath: Path = TKINTER_DIST, workpath: Path | None = None) -> None:
+    print(f"-- PyInstaller ({spec.name})...")
+    limpar(distpath)
+    distpath.mkdir(parents=True, exist_ok=True)
+    effective_workpath = workpath or (RAIZ / "build" / f"pyinstaller-{spec.stem}")
     subprocess.run(
         [
-            str(Path(sys.prefix) / "Scripts" / "pyinstaller.exe"),
-            str(SPEC), "--noconfirm",
-            "--distpath", str(DIST),
-            "--workpath", str(RAIZ / "build"),
+            _pyinstaller_exe(),
+            str(spec),
+            "--noconfirm",
+            "--distpath",
+            str(distpath),
+            "--workpath",
+            str(effective_workpath),
         ],
         check=True,
         cwd=RAIZ,
@@ -119,7 +145,7 @@ def rodar_pyinstaller() -> None:
 
 
 def conferir_pacote() -> None:
-    """O que costuma faltar num pacote do PyInstaller, verificado uma a uma."""
+    """O que costuma faltar num pacote Tkinter do PyInstaller, verificado um a um."""
     exigidos = [
         PASTA_APP / "Lauda Local.exe",
         PASTA_APP / "_internal" / "ffmpeg.exe",
@@ -132,10 +158,25 @@ def conferir_pacote() -> None:
             "O pacote saiu incompleto:\n"
             + "\n".join(f"  - falta {c.relative_to(PASTA_APP)}" for c in faltando)
         )
-    print(f"  pasta do aplicativo: {formatar(tamanho_da_pasta(PASTA_APP))}")
+    print(f"  pasta Tkinter: {formatar(tamanho_da_pasta(PASTA_APP))}")
 
 
-def rodar_inno() -> Path | None:
+def conferir_backend() -> None:
+    """Confere a saída do backend Python empacotado para o Electron."""
+    exigidos = [
+        PASTA_BACKEND / "lauda-worker.exe",
+        PASTA_BACKEND / "_internal" / "LICENCAS.txt",
+    ]
+    faltando = [caminho for caminho in exigidos if not caminho.exists()]
+    if faltando:
+        raise SystemExit(
+            "O pacote do backend saiu incompleto:\n"
+            + "\n".join(f"  - falta {c.relative_to(PASTA_BACKEND)}" for c in faltando)
+        )
+    print(f"  pasta backend: {formatar(tamanho_da_pasta(PASTA_BACKEND))}")
+
+
+def rodar_inno(iss: Path = ISS, pattern: str = "LaudaLocal-Tkinter-*-setup.exe") -> Path | None:
     iscc = next((c for c in ISCC_CANDIDATOS if c.exists()), None)
     if iscc is None:
         print(
@@ -143,22 +184,37 @@ def rodar_inno() -> Path | None:
             "  winget install --id JRSoftware.InnoSetup"
         )
         return None
-    print("-- Inno Setup...")
-    subprocess.run([str(iscc), str(ISS)], check=True, cwd=RAIZ)
-    setups = sorted(DIST.glob("LaudaLocal-*-setup.exe"))
+    print(f"-- Inno Setup ({iss.name})...")
+    INSTALLERS_DIR.mkdir(parents=True, exist_ok=True)
+    subprocess.run([str(iscc), str(iss)], check=True, cwd=RAIZ)
+    setups = sorted(INSTALLERS_DIR.glob(pattern))
     return setups[-1] if setups else None
 
 
-def main() -> int:
-    conferir_ambiente()
-    rodar_pyinstaller()
-    conferir_pacote()
-    instalador = rodar_inno()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Empacota o backend Electron e/ou edição Tkinter em release/.")
+    parser.add_argument(
+        "--target",
+        choices=("tkinter", "backend", "all"),
+        default="tkinter",
+        help="Qual pacote PyInstaller construir (padrão: tkinter).",
+    )
+    parser.add_argument("--skip-installer", action="store_true", help="Não chama o Inno Setup ao final.")
+    args = parser.parse_args(argv)
 
-    print("\nPronto.")
-    print(f"  pasta portátil : {PASTA_APP}")
-    if instalador:
-        print(f"  instalador     : {instalador} ({formatar(instalador.stat().st_size)})")
+    conferir_ambiente(target=args.target)
+    if args.target in ("backend", "all"):
+        rodar_pyinstaller(WORKER_SPEC, BACKEND_DIST, RAIZ / "build" / "pyinstaller-backend")
+        conferir_backend()
+        print(f"  backend portátil : {PASTA_BACKEND}")
+    if args.target in ("tkinter", "all"):
+        rodar_pyinstaller(SPEC, TKINTER_DIST, RAIZ / "build" / "pyinstaller-tkinter")
+        conferir_pacote()
+        instalador = None if args.skip_installer else rodar_inno(ISS)
+        print(f"  pasta Tkinter    : {PASTA_APP}")
+        if instalador:
+            print(f"  instalador       : {instalador} ({formatar(instalador.stat().st_size)})")
+    print("\nPronto (dist/ preservado intacto).")
     return 0
 
 
