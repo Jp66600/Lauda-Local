@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { OpenFolderButton } from '../components/ActionButtons';
-import { Play, Plus, FolderOpen, FileAudio, X, Users } from 'lucide-react';
+import { Play, Plus, FolderOpen, FileAudio, X, Users, Download } from 'lucide-react';
 import type { MediaInputInfo } from '../../electron/contracts';
 import { applyJobGoal, JOB_GOALS, MODEL_LABELS, formatMediaSize, type JobGoal } from '../jobGoals';
 import type { HardwareInfo, JobOptions, SummaryStyle, VideoCapabilities, VideoPreset } from '../types';
@@ -10,6 +10,7 @@ import { handleLinearKeyNavigation } from '../accessibility';
 import { QueuePanel } from '../components/QueuePanel';
 import { EnvironmentPanel } from '../components/EnvironmentPanel';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
+import { captureProject, useProjectLibrary } from '../projects';
 import { formPlan, OutputPlanPicker, withPlan } from '../components/OutputPlanPicker';
 import { VideoSubtitleStylePanel } from '../components/VideoSubtitleStylePanel';
 import { parseSpeakerHintsInput } from '../components/queueState';
@@ -27,9 +28,11 @@ const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','dist
 export const JobPage: React.FC = () => {
   const desktop = useDesktop();
   const voices = useVoiceLibrary();
+  const projects = useProjectLibrary();
   const [presetId, setPresetId] = useState('');
+  const [projectId, setProjectId] = useState('');
   const [files, setFiles] = useState<string[]>([]);
-  const [fileSpeakers, setFileSpeakers] = useState<Record<string, { hintsText: string; presetId: string }>>({});
+  const [fileSpeakers, setFileSpeakers] = useState<Record<string, { hintsText: string; presetId: string; projectId?: string }>>({});
   const [openSpeakerFile, setOpenSpeakerFile] = useState<string | null>(null);
   const [form, setForm] = useState<JobOptions>(() => { const initial: JobOptions = { ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' }; return withPlan(initial, formPlan(initial)); });
   const [goal, setGoal] = useState<JobGoal>('custom');
@@ -42,6 +45,7 @@ export const JobPage: React.FC = () => {
   const [videoLayoutValid, setVideoLayoutValid] = useState(true);
   const [videoLayoutError, setVideoLayoutError] = useState('');
   const [hwInfo, setHwInfo] = useState<HardwareInfo | null>(null);
+  const [envRefreshToken, setEnvRefreshToken] = useState(0);
   const hydrated = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const selectedListRef = useRef<HTMLUListElement | null>(null);
@@ -55,6 +59,7 @@ export const JobPage: React.FC = () => {
     // Migração: preferências antigas só têm write_*; o plano nasce deles.
     setForm(old => { const merged = { ...old, ...saved, output_plan: saved.output_plan }; return withPlan(merged, formPlan(merged)); });
     setPresetId(desktop.prefs.meeting_preset_id || legacyPreset?.id || '');
+    setProjectId(desktop.prefs.project_id || '');
     hydrated.current = true;
   }, [desktop.prefs, desktop.outputDir]);
 
@@ -115,6 +120,29 @@ export const JobPage: React.FC = () => {
   const ollamaFit = evaluateOllamaModelFit(activeOllamaModel, ollamaRecs, {
     cpuOnly: form.processing_profile === 'cpu_only' || form.ollama_device === 'cpu',
   });
+  const selectedProject = projects.library.projects.find(p => p.id === projectId) || null;
+  async function installSelectedAsr() {
+    if (!selectedAsr) return;
+    const kind = selectedAsr.engine === 'onnx' ? 'asr-onnx' : 'asr-ctranslate2';
+    const result = await desktop.runTask('install-model', {
+      kind,
+      model: selectedAsr.model,
+      options: desktop.prefs.options,
+    });
+    if (result.ok) {
+      desktop.notify(String(result.message || `Modelo ${selectedAsr.model} instalado.`));
+    } else if (result.cancelled) {
+      desktop.notify(String(result.message || 'Download cancelado.'));
+    }
+    setEnvRefreshToken(value => value + 1);
+  }
+  function handleProjectSelect(nextProjectId: string) {
+    setProjectId(nextProjectId);
+    const chosen = projects.library.projects.find(p => p.id === nextProjectId);
+    if (chosen?.meeting_preset_id && voices.library.presets.some(p => p.id === chosen.meeting_preset_id)) {
+      setPresetId(chosen.meeting_preset_id);
+    }
+  }
   async function enqueue(start: boolean) {
     if (!files.length || !formRef.current?.reportValidity()) return;
     if (!plan.length) { desktop.error('Escolha ao menos uma saída para processar.'); return; }
@@ -131,7 +159,15 @@ export const JobPage: React.FC = () => {
           return Boolean(ov?.presetId && ov.presetId !== '__none__');
         }),
       );
+      const needsProjectLib = Boolean(
+        projectId ||
+        files.some(input_path => {
+          const ov = fileSpeakers[input_path];
+          return Boolean(ov?.projectId && ov.projectId !== '__none__');
+        }),
+      );
       const voiceLib = needsVoiceLib ? await voices.refresh() : null;
+      const projectLib = needsProjectLib ? await projects.refresh() : null;
       const payloads = files.map(input_path => {
         const override = fileSpeakers[input_path];
         const hints = override?.hintsText ? parseSpeakerHintsInput(override.hintsText) : [];
@@ -139,15 +175,23 @@ export const JobPage: React.FC = () => {
           ? ''
           : (override?.presetId || (form.diarize ? presetId : ''));
         const itemPreset = chosenPresetId && voiceLib ? captureMeeting(voiceLib, chosenPresetId) : null;
+        const chosenProjectId = override?.projectId === '__none__'
+          ? ''
+          : (override?.projectId || projectId);
+        const itemProject = chosenProjectId && projectLib ? captureProject(projectLib, chosenProjectId) : null;
         return {
           ...form,
           ...(hints.length ? { speaker_hints: hints } : {}),
           meeting_preset: itemPreset,
+          project_snapshot: itemProject,
           input_path,
           limits: desktop.prefs.limits,
         };
       });
       await desktop.save({ options: { ...form, meeting_preset: null, input_path: undefined }, meeting_preset_id: presetId });
+      if (projectId !== (desktop.prefs.project_id || '')) {
+        await desktop.save({ project_id: projectId });
+      }
       await api().enqueueJobs(payloads);
       setFiles([]);
       setFileSpeakers({});
@@ -165,9 +209,9 @@ export const JobPage: React.FC = () => {
     </section>
     {files.length > 0 && <section aria-label="Arquivos selecionados para enfileirar" className={cardClass}><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong role="status">{files.length} arquivo(s) selecionado(s)</strong><button type="button" className={buttonClass} onClick={() => { setFiles([]); setFileSpeakers({}); setOpenSpeakerFile(null); }}>Limpar seleção</button></div><ul ref={selectedListRef} className={`${openSpeakerFile ? 'max-h-72' : 'max-h-24'} overflow-auto divide-y divide-lauda-line`}>{files.map(file => {
       const baseName = file.split(/[\\/]/).pop() || file;
-      const ov = fileSpeakers[file] ?? { hintsText: '', presetId: '' };
+      const ov = fileSpeakers[file] ?? { hintsText: '', presetId: '', projectId: '' };
       const parsedHints = parseSpeakerHintsInput(ov.hintsText);
-      const hasCustomSpeakers = parsedHints.length > 0 || Boolean(ov.presetId);
+      const hasCustomSpeakers = parsedHints.length > 0 || Boolean(ov.presetId) || Boolean(ov.projectId);
       const isOpen = openSpeakerFile === file;
       return <li className="py-2 text-xs space-y-2" key={file}>
         <div className="flex items-center justify-between gap-3">
@@ -175,7 +219,7 @@ export const JobPage: React.FC = () => {
             <span className="block truncate select-text font-semibold" title={file}>{baseName}</span>
             <span className="text-lauda-inkSoft">
               {fileInfo[file]?.kind || (/\.(mp3|wav|m4a|flac|aac|ogg|opus|wma|aiff|aif)$/i.test(file) ? 'Áudio' : 'Vídeo')} · {formatMediaSize(fileInfo[file]?.sizeBytes)}
-              {hasCustomSpeakers ? ` · ${parsedHints.length ? `${parsedHints.length} falante(s)` : 'Preset próprio'}` : ''}
+              {hasCustomSpeakers ? ` · ${parsedHints.length ? `${parsedHints.length} falante(s)` : ov.projectId ? 'Personalizado' : 'Preset próprio'}` : ''}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -236,6 +280,27 @@ export const JobPage: React.FC = () => {
                 ))}
               </select>
             </Field>
+            <Field label={`Projeto (${baseName})`} hint="Opcional; sobrescreve o projeto global somente neste arquivo.">
+              <select
+                aria-label={`Projeto de ${baseName}`}
+                className={`${fieldClass} !py-1.5 !text-xs`}
+                value={ov.projectId || ''}
+                onChange={event => {
+                  const val = event.target.value;
+                  const proj = projects.library.projects.find(p => p.id === val);
+                  const nextPreset = !ov.presetId && proj?.meeting_preset_id && voices.library.presets.some(p => p.id === proj.meeting_preset_id)
+                    ? proj.meeting_preset_id
+                    : ov.presetId;
+                  setFileSpeakers(old => ({ ...old, [file]: { ...ov, projectId: val, presetId: nextPreset } }));
+                }}
+              >
+                <option value="">Usar projeto selecionado abaixo</option>
+                <option value="__none__">Sem projeto neste arquivo</option>
+                {projects.library.projects.map(proj => (
+                  <option key={proj.id} value={proj.id}>{proj.name}</option>
+                ))}
+              </select>
+            </Field>
           </div>
         )}
       </li>;
@@ -250,19 +315,68 @@ export const JobPage: React.FC = () => {
         <div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={!files.length || !plan.length || disabled} onClick={() => void enqueue(false)}><Plus aria-hidden="true" size={14} />Adicionar à fila</button><button type="submit" className={primaryClass} disabled={!files.length || !plan.length || disabled}><Play aria-hidden="true" size={14} />Processar seleção</button></div>
       </div>
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <EnvironmentPanel compact options={{ ...form, input_path: undefined, output_dir: form.output_dir || desktop.outputDir || undefined, limits: desktop.prefs.limits, ollama_model: desktop.prefs.ollama_model, ollama_think: desktop.prefs.ollama_think }} onHardwareInfo={setHwInfo} />
+        <EnvironmentPanel compact refreshToken={envRefreshToken} options={{ ...form, input_path: undefined, output_dir: form.output_dir || desktop.outputDir || undefined, limits: desktop.prefs.limits, ollama_model: desktop.prefs.ollama_model, ollama_think: desktop.prefs.ollama_think }} onHardwareInfo={setHwInfo} />
         {!!desktop.queue.items.length && <button type="button" className={buttonClass} onClick={() => { queueRef.current?.scrollIntoView({ block: 'start' }); queueRef.current?.focus({ preventScroll: true }); }}>Ver fila ({desktop.queue.items.length}){desktop.queue.running ? ' · Em andamento' : desktop.queue.paused ? ' · Pausada' : ''}</button>}
       </div>
       <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Uma pasta para cada trabalho."><div className="flex flex-wrap gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={`${fieldClass} min-w-0 flex-1 !w-auto`} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button><OpenFolderButton path={form.output_dir || desktop.outputDir} /></div></Field>
+      <div className="rounded-lg border border-lauda-line bg-lauda-surface/40 p-3 space-y-2" aria-label="Projeto e glossário">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-52 flex-1">
+            <Field
+              label="Projeto"
+              hint={selectedProject
+                ? `${selectedProject.keywords.length} keyword(s) · ${selectedProject.replacements.length} correção(ões)${selectedProject.meeting_preset_id ? ' · preset vinculado' : ''}`
+                : 'Opcional. Injeta keywords no contexto do Whisper, mapeia menções e habilita correções no editor.'}
+            >
+              <select aria-label="Projeto" className={fieldClass} value={projectId} onChange={e => handleProjectSelect(e.target.value)}>
+                <option value="">Sem projeto</option>
+                {projectId && !projects.library.projects.some(p => p.id === projectId) && (
+                  <option value={projectId}>Projeto indisponível — atualize a lista</option>
+                )}
+                {projects.library.projects.map(p => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <button type="button" className={buttonClass} disabled={projects.loading} onClick={() => void projects.refresh().catch(desktop.error)}>Atualizar projetos</button>
+          {desktop.navigate && <button type="button" className={buttonClass} onClick={() => desktop.navigate?.('settings')}>Gerenciar projetos</button>}
+        </div>
+        {selectedProject && selectedProject.keywords.length > 0 && (
+          <p className="text-[11px] text-lauda-inkSoft">
+            Keywords: {selectedProject.keywords.slice(0, 8).join(', ')}{selectedProject.keywords.length > 8 ? ` (+${selectedProject.keywords.length - 8})` : ''}
+          </p>
+        )}
+        {projects.error && <p role="alert" className="text-xs text-lauda-danger">{projects.error}</p>}
+      </div>
       <div className="rounded-lg border border-lauda-line bg-lauda-surface/40 p-3 space-y-3" aria-label="Transcrição (Whisper)">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-bold text-lauda-ink">Transcrição (Whisper · DirectML / CUDA / CPU)</span>
-          {selectedAsr && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span data-testid="asr-device-badge" className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(selectedAsr.expected_device)}`}>{selectedAsr.device_badge}</span>
-              <span className="rounded-full border border-lauda-line bg-lauda-paper px-2 py-0.5 text-[11px] text-lauda-inkSoft">{selectedAsr.installed ? 'Instalado' : 'Download necessário'}</span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {selectedAsr && (
+              <>
+                <span data-testid="asr-device-badge" className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(selectedAsr.expected_device)}`}>{selectedAsr.device_badge}</span>
+                <span className="rounded-full border border-lauda-line bg-lauda-paper px-2 py-0.5 text-[11px] text-lauda-inkSoft">{selectedAsr.installed ? 'Instalado' : 'Download necessário'}</span>
+                {!selectedAsr.installed && (
+                  <button
+                    type="button"
+                    aria-label={`Baixar modelo ${selectedAsr.model}`}
+                    className={buttonClass}
+                    disabled={!!desktop.task || !!desktop.queue.activeId || desktop.queue.running}
+                    onClick={() => void installSelectedAsr()}
+                  >
+                    <Download aria-hidden="true" size={13} />
+                    Baixar modelo
+                  </button>
+                )}
+              </>
+            )}
+            {desktop.navigate && (
+              <button type="button" className={buttonClass} onClick={() => desktop.navigate?.('settings')}>
+                Gerenciar modelos
+              </button>
+            )}
+          </div>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Field label="Qualidade da transcrição" hint={selectedAsr ? `Modelo: ${form.model} · ${selectedAsr.device_badge} (~${selectedAsr.est_ram_gb} GB RAM)` : `Modelo: ${form.model}`}><select aria-label="Qualidade da transcrição" className={fieldClass} value={form.model} onChange={event => update('model', event.target.value)}>{models.map(model => { const entry = asrCompat?.models.find(item => item.model === model); return <option key={model} value={model}>{MODEL_LABELS[model]} ({model}){entry ? ` — ${entry.device_badge}` : ''}</option>; })}</select></Field>

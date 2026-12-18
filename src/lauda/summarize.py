@@ -16,6 +16,7 @@ import logging
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -157,6 +158,10 @@ def pull_model(
     options: JobOptions,
     model: str,
     on_progress: Callable[[float | None, str], None] | None = None,
+    *,
+    cancel: threading.Event | None = None,
+    on_metrics: Callable[[dict[str, Any]], None] | None = None,
+    max_retries: int = 0,
 ) -> tuple[bool, str]:
     """Baixa um modelo no Ollama local, relatando o andamento.
 
@@ -172,40 +177,111 @@ def pull_model(
         return False, str(exc)
 
     corpo = json.dumps({"model": model, "stream": True}).encode("utf-8")
-    request = urllib.request.Request(
-        url, data=corpo, headers={"Content-Type": "application/json"}, method="POST"
-    )
 
-    ultimo = ""
-    try:
-        with urllib.request.urlopen(request, timeout=_PULL_TIMEOUT) as response:
-            for linha in response:
-                texto = linha.decode("utf-8", errors="replace").strip()
-                if not texto:
-                    continue
-                try:
-                    evento = json.loads(texto)
-                except json.JSONDecodeError:
-                    continue
+    for attempt in range(max(0, int(max_retries)) + 1):
+        if cancel is not None and cancel.is_set():
+            return False, f"download de '{model}' cancelado."
+        request = urllib.request.Request(
+            url, data=corpo, headers={"Content-Type": "application/json"}, method="POST"
+        )
+        ultimo = ""
+        last_bytes = 0
+        last_t = time.monotonic()
+        speed_ema = 0.0
+        try:
+            with urllib.request.urlopen(request, timeout=_PULL_TIMEOUT) as response:
+                for linha in response:
+                    if cancel is not None and cancel.is_set():
+                        return False, f"download de '{model}' cancelado."
+                    texto = linha.decode("utf-8", errors="replace").strip()
+                    if not texto:
+                        continue
+                    try:
+                        evento = json.loads(texto)
+                    except json.JSONDecodeError:
+                        continue
 
-                if erro := evento.get("error"):
-                    return False, str(erro)
+                    if erro := evento.get("error"):
+                        return False, str(erro)
 
-                ultimo = str(evento.get("status", "")) or ultimo
-                total = evento.get("total")
-                feito = evento.get("completed")
-                fracao = None
-                if isinstance(total, int | float) and total > 0 and isinstance(
-                    feito, int | float
-                ):
-                    fracao = min(1.0, float(feito) / float(total))
+                    ultimo = str(evento.get("status", "")) or ultimo
+                    total = evento.get("total")
+                    feito = evento.get("completed")
+                    fracao = None
+                    eta = None
+                    if isinstance(total, int | float) and total > 0 and isinstance(
+                        feito, int | float
+                    ):
+                        fracao = min(1.0, float(feito) / float(total))
+                        now = time.monotonic()
+                        dt = now - last_t
+                        if feito >= last_bytes and dt >= 0.25:
+                            inst_bps = (float(feito) - last_bytes) / dt
+                            speed_ema = inst_bps if speed_ema <= 0 else (0.35 * inst_bps + 0.65 * speed_ema)
+                            last_bytes = int(feito)
+                            last_t = now
+                        elif feito < last_bytes:
+                            last_bytes = int(feito)
+                            last_t = now
+                            speed_ema = 0.0
+                        if speed_ema > 1024 and total > feito:
+                            eta = (float(total) - float(feito)) / speed_ema
+                    label = _pull_label(ultimo, feito, total)
+                    if on_progress is not None:
+                        on_progress(fracao, label)
+                    if on_metrics is not None:
+                        on_metrics({
+                            "fraction": fracao,
+                            "message": label,
+                            "downloaded_bytes": int(feito) if isinstance(feito, int | float) else None,
+                            "total_bytes": int(total) if isinstance(total, int | float) else None,
+                            "speed_bps": speed_ema if speed_ema > 0 else None,
+                            "eta_seconds": eta,
+                        })
+            log.info("Modelo '%s' baixado.", model)
+            return True, f"modelo '{model}' baixado."
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            if cancel is not None and cancel.is_set():
+                return False, f"download de '{model}' cancelado."
+            if attempt < max(0, int(max_retries)):
                 if on_progress is not None:
-                    on_progress(fracao, _pull_label(ultimo, feito, total))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return False, f"falha ao baixar '{model}': {exc.__class__.__name__}: {exc}"
+                    on_progress(None, f"Reconectando Ollama para baixar '{model}' (tentativa {attempt + 1}/{max_retries})...")
+                time.sleep(min(5.0, 1.5 * (2**attempt)))
+                continue
+            return False, f"falha ao baixar '{model}': {exc.__class__.__name__}: {exc}"
 
-    log.info("Modelo '%s' baixado.", model)
-    return True, f"modelo '{model}' baixado."
+    return False, f"falha ao baixar '{model}'."
+
+
+def delete_model(options: JobOptions, model: str) -> tuple[bool, str]:
+    """Desinstala um modelo no servidor Ollama via DELETE /api/delete."""
+    try:
+        url = _safe_url(options.ollama_host, "/api/delete")
+    except ValueError as exc:
+        return False, str(exc)
+
+    clean = model.strip()
+    if not clean or any(c.isspace() for c in clean):
+        return False, f"Nome de modelo Ollama inválido: {model!r}"
+
+    corpo = json.dumps({"model": clean}).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=corpo, headers={"Content-Type": "application/json"}, method="DELETE"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15.0) as response:
+            status = getattr(response, "status", 200)
+            if 200 <= status < 300:
+                log.info("Modelo Ollama '%s' desinstalado.", clean)
+                return True, f"modelo '{clean}' desinstalado."
+            return False, f"Ollama retornou status {status} ao desinstalar '{clean}'."
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False, f"modelo '{clean}' não está instalado no Ollama."
+        body = exc.read().decode("utf-8", errors="replace").strip()
+        return False, f"falha ao desinstalar '{clean}': HTTP {exc.code}{f' ({body})' if body else ''}"
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        return False, f"falha ao desinstalar '{clean}': {exc.__class__.__name__}: {exc}"
 
 
 def _pull_label(status: str, feito: object, total: object) -> str:
@@ -253,6 +329,12 @@ def _chat(
     hints_prefix: list[str] = []
     if options.speaker_hints:
         hints_prefix.append("Falantes esperados neste vídeo: " + ", ".join(options.speaker_hints))
+    if options.project_snapshot is not None:
+        from .projects import project_context
+
+        ctx = project_context(options.project_snapshot)
+        if ctx:
+            hints_prefix.append(ctx)
     if options.meeting_preset is not None:
         from .voice_profiles import context
 

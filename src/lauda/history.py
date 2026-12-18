@@ -42,6 +42,7 @@ _KNOWN_ENTRY_FIELDS = frozenset({
     "report_path", "transcript_path", "data_path", "status", "detail", "duration",
     "model", "device", "realtime_factor", "coverage", "gaps",
     "gap_seconds", "failures", "summarized", "confidence",
+    "project_id", "project_name",
     # Aliases que podem vir de exportações/objetos do Electron
     "name", "path", "processed_at", "duration_seconds",
 })
@@ -77,6 +78,8 @@ class HistoryEntry:
     failures: int = 0
     summarized: bool = False
     confidence: float | None = None   # média de avg_logprob; None = desconhecida
+    project_id: str = ""
+    project_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -157,6 +160,8 @@ def entry_from_result(result: JobResult, output_dir: Path | str = "") -> History
         failures=len(result.partial_failures),
         summarized=result.summary.available,
         confidence=mean_confidence(result.segments),
+        project_id=str((result.project or {}).get("id") or ""),
+        project_name=str((result.project or {}).get("name") or ""),
     )
 
 

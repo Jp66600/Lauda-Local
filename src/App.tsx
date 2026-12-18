@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import type { CloseConfirmationRequest, OpenJobResultTarget, PageKey, Preferences, QueueItem, QueueState, ScheduleReconcileAction, ScheduleReconciliation, TaskProgress, TaskAction, TaskResult } from './types';
 import { Desktop, defaults, api, buttonClass, cardClass, iconButtonClass, primaryClass } from './desktop';
 import { syncModalDialog } from './accessibility';
@@ -18,6 +19,29 @@ import { SettingsPage } from './pages/SettingsPage';
 import { HelpPage } from './pages/HelpPage';
 
 const titles: Record<PageKey, string> = { results: 'Resultados', video: 'Editor de vídeo', job: 'Novo trabalho', report: 'Relatório', log: 'Logs', transcript: 'Transcrição', subtitles: 'Legendas', files: 'Arquivos', limits: 'Desempenho', settings: 'Configurações', help: 'Ajuda' };
+
+function formatTaskBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = bytes / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(1).replace('.', ',')} ${units[idx]}`;
+}
+
+function formatTaskEta(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `~${total}s restantes`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins < 60) return `~${mins}m ${String(secs).padStart(2, '0')}s restantes`;
+  const hrs = Math.floor(mins / 60);
+  return `~${hrs}h ${String(mins % 60).padStart(2, '0')}m restantes`;
+}
 
 export const App: React.FC = () => {
   const [page, setPage] = useState<PageKey>('job');
@@ -174,7 +198,62 @@ export const App: React.FC = () => {
         />
         {error && <div role="alert" className="mx-6 mt-2 flex max-h-32 shrink-0 items-start justify-between gap-4 overflow-auto rounded-xl border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-sm"><span className="min-w-0 break-words select-text">{error}</span><button type="button" className={iconButtonClass} aria-label="Fechar aviso" onClick={() => setError('')}><span aria-hidden="true">✕</span></button></div>}
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-auto p-6">
-          {task && <div className="mb-4 rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 p-4 text-sm"><div className="flex items-center justify-between gap-4"><p role="status">{task.message}</p>{['pull-model','benchmark','plan-migration','export-video-clip'].includes(task.action) && <button type="button" className="text-xs font-semibold" onClick={() => { void api().cancelTask().catch(reportError); }}>Cancelar operação</button>}</div>{task.fraction !== null && <progress aria-label="Progresso da operação" aria-valuetext={`${Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%`} className="mt-2 h-2 w-full" max={1} value={task.fraction} />}</div>}
+          {task && (
+            <div className="mb-4 rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 p-4 text-sm space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <Loader2 aria-hidden="true" size={16} className="shrink-0 animate-spin text-lauda-accent" />
+                  <p role="status" className="min-w-0 break-words font-medium text-lauda-ink">{task.message}</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  {task.fraction !== null && (
+                    <span className="font-mono text-xs font-semibold text-lauda-accent">
+                      {Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%
+                    </span>
+                  )}
+                  {['pull-model', 'install-model', 'benchmark', 'plan-migration', 'export-video-clip'].includes(task.action) && (
+                    <button type="button" className={buttonClass} onClick={() => { void api().cancelTask().catch(reportError); }}>
+                      Cancelar operação
+                    </button>
+                  )}
+                </div>
+              </div>
+              {(task.downloaded_bytes !== undefined || task.speed_bps !== undefined || task.eta_seconds !== undefined) && (
+                <div className="flex flex-wrap items-center gap-3 text-xs text-lauda-inkSoft">
+                  {task.downloaded_bytes !== undefined && (
+                    <span>
+                      {formatTaskBytes(task.downloaded_bytes)}
+                      {task.total_bytes ? ` / ${formatTaskBytes(task.total_bytes)}` : ''}
+                    </span>
+                  )}
+                  {task.speed_bps !== undefined && task.speed_bps > 0 && (
+                    <span>{formatTaskBytes(task.speed_bps)}/s</span>
+                  )}
+                  {task.eta_seconds !== undefined && task.eta_seconds !== null && task.eta_seconds >= 0 && (
+                    <span>{formatTaskEta(task.eta_seconds)}</span>
+                  )}
+                </div>
+              )}
+              {task.fraction !== null ? (
+                <progress
+                  aria-label="Progresso da operação"
+                  aria-valuetext={`${Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%`}
+                  className="h-2 w-full accent-teal-600"
+                  max={1}
+                  value={Math.min(1, Math.max(0, task.fraction))}
+                />
+              ) : (
+                <div
+                  role="progressbar"
+                  aria-label="Progresso da operação"
+                  aria-valuetext="Em andamento"
+                  className="h-2 w-full overflow-hidden rounded-full bg-lauda-line/50"
+                >
+                  <div className="lauda-shimmer h-full w-1/3 rounded-full bg-lauda-accent" />
+                </div>
+              )}
+            </div>
+          )}
           {content()}
         </main>
       </div>

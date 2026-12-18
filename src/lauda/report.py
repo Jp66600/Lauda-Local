@@ -125,6 +125,11 @@ def _section_identity(result: JobResult) -> list[str]:
     ]
     if processing.effective_options.get("processing_profile") == "cpu_only":
         lines.append(_kv("Perfil", "Somente CPU (transcrição, diarização e solicitação ao Ollama)"))
+    if result.project:
+        lines.append(_kv("Projeto", result.project.get("name") or result.project.get("id")))
+        if result.project_mentions:
+            kw_summary = ", ".join(f"{item['keyword']} ({item['count']}x)" for item in result.project_mentions)
+            lines.append(_kv("Keywords", kw_summary))
     if processing.title_runtime.get("calls"):
         evidence = processing.title_runtime["calls"][-1]
         lines.append(_kv("Ollama título", f"{evidence.get('model')} | dispositivo: {evidence.get('device', 'desconhecido')}"))

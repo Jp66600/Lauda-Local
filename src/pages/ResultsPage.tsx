@@ -6,6 +6,7 @@ import { FileTabsViewer } from '../components/FileTabsViewer';
 import { OpenFolderButton } from '../components/ActionButtons';
 import { buildMeetingMinutesMarkdown, resolveSpeakerDisplay, SUMMARY_STYLE_LABELS } from '../components/meetingMinutes';
 import { formatSpokenDuration, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
+import { useProjectLibrary } from '../projects';
 
 const TABS = ['Visão geral e Resumo', 'Transcrição', 'Legendas', 'Arquivos e Vídeo'] as const;
 const TRANSCRIPT = ['.transcript.txt', '.falas.txt'];
@@ -16,13 +17,16 @@ const fileUrl = (file: string) => `file:///${file.replace(/\\/g, '/').split('/')
 
 export const ResultsPage: React.FC = () => {
   const desktop = useDesktop();
+  const projects = useProjectLibrary();
   const scanKey = useId();
+  const workProjectSelectId = useId();
   const [works, setWorks] = useState<OutputWork[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [tab, setTab] = useState(0);
   const [search, setSearch] = useState('');
   const term = useDeferredValue(search);
   const [status, setStatus] = useState('all');
+  const [projectFilter, setProjectFilter] = useState('all');
   const [page, setPage] = useState(0);
   const [summary, setSummary] = useState<OutputDataSummary | null>(null);
   const [loading, setLoading] = useState(false);
@@ -34,6 +38,9 @@ export const ResultsPage: React.FC = () => {
   const [seekRequest, setSeekRequest] = useState<{ seconds: number; token: number } | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
   const [renaming, setRenaming] = useState(false);
+  const [projectChoice, setProjectChoice] = useState('');
+  const [assigningProject, setAssigningProject] = useState(false);
+  const [viewerRefreshToken, setViewerRefreshToken] = useState(0);
   const [copiedMinutes, setCopiedMinutes] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -44,7 +51,23 @@ export const ResultsPage: React.FC = () => {
   const root = request?.outputDir || desktop.outputDir;
   const selected = works.find(w => w.id === selectedId);
   const selectedRoot = selected?.history?.output_dir || root;
-  const filtered = useMemo(() => works.filter(w => `${w.title} ${w.id}`.toLocaleLowerCase().includes(term.toLocaleLowerCase()) && (status === 'all' || (status === 'error' ? ['erro', 'error'].includes(w.status) : !['erro', 'error'].includes(w.status)))), [works, term, status]);
+  const projectFilterOptions = useMemo(() => {
+    const byId = new Map<string, string>();
+    for (const p of projects.library.projects) byId.set(p.id, p.name);
+    for (const w of works) {
+      if (w.projectId && !byId.has(w.projectId)) byId.set(w.projectId, w.projectName || w.projectId);
+    }
+    return [...byId.entries()].map(([id, name]) => ({ id, name }));
+  }, [projects.library.projects, works]);
+  const filtered = useMemo(() => works.filter(w => {
+    if (!`${w.title} ${w.id}`.toLocaleLowerCase().includes(term.toLocaleLowerCase())) return false;
+    if (status !== 'all') {
+      if (status === 'error' ? !['erro', 'error'].includes(w.status) : ['erro', 'error'].includes(w.status)) return false;
+    }
+    if (projectFilter === '__none__') return !w.projectId;
+    if (projectFilter !== 'all') return w.projectId === projectFilter;
+    return true;
+  }), [works, term, status, projectFilter]);
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, pages - 1);
   const busy = Boolean(desktop.task || desktop.queue.activeId || desktop.queue.running);
@@ -70,7 +93,7 @@ export const ResultsPage: React.FC = () => {
     finally { if (generation.current === current) setLoading(false); }
   }
   useEffect(() => { void refresh(); return () => { generation.current++; void api().cancelOutputFiles?.(scanKey).catch(() => {}); }; }, [root, request?.token]);
-  useEffect(() => { setPage(0); }, [term, status]);
+  useEffect(() => { setPage(0); }, [term, status, projectFilter]);
   useEffect(() => { syncModalDialog(dialog.current, pendingWork !== null); }, [pendingWork]);
   useEffect(() => {
     let cancelled = false; setSummary(null); setSpeaker(''); setTranscriptQuery(''); setSubtitleQuery('');
@@ -80,6 +103,9 @@ export const ResultsPage: React.FC = () => {
   useEffect(() => {
     setRenameTitle(summary?.title || selected?.title || '');
   }, [summary?.title, selected?.id, selected?.title]);
+  useEffect(() => {
+    setProjectChoice(summary?.project?.id || selected?.projectId || '');
+  }, [summary?.project?.id, selected?.id, selected?.projectId]);
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   const speakerStats = useMemo(() => {
     const stats = new Map<string, number>();
@@ -126,7 +152,10 @@ export const ResultsPage: React.FC = () => {
     }
   }
   async function reloadSummary() {
-    if (selected?.dataPath) setSummary(await api().readOutputSummary!(selected.dataPath));
+    if (selected?.dataPath) {
+      setSummary(await api().readOutputSummary!(selected.dataPath));
+      setViewerRefreshToken(t => t + 1);
+    }
   }
   const act = (fn: () => Promise<unknown>) => { void fn().catch(desktop.error); };
   const selectedWorkFolder = useMemo(() => {
@@ -155,6 +184,25 @@ export const ResultsPage: React.FC = () => {
       setRenaming(false);
     }
   }
+  async function applyJobProject() {
+    if (!selected?.dataPath) return;
+    setAssigningProject(true);
+    try {
+      const result = await desktop.runTask('projects', {
+        operation: 'assign-job-project',
+        data_path: selected.dataPath,
+        project_id: projectChoice || null,
+      });
+      if (!result.ok) return;
+      desktop.notify(String(result.message || 'Projeto atualizado.'));
+      await refresh();
+      await reloadSummary();
+    } catch (error) {
+      desktop.error(error);
+    } finally {
+      setAssigningProject(false);
+    }
+  }
   async function retry(video = false) {
     if (!selected?.dataPath) return;
     await api().enqueueJobs([{ ...defaults.options, ...desktop.prefs.options, input_path: selected.dataPath, output_dir: selectedRoot, postprocess_from: selected.dataPath, retry_outputs: !video, retry_video: video, auto_title: false, move_original: false, ...(video && summary?.videoPlanEntries?.length ? { output_plan: summary.videoPlanEntries } : {}) } as JobOptions]);
@@ -162,18 +210,18 @@ export const ResultsPage: React.FC = () => {
     desktop.notify(video ? 'Regeração do vídeo iniciada na fila.' : 'Repetição das saídas iniciada na fila.');
   }
   return <div className="space-y-4">
-    <div className="flex flex-wrap gap-2"><input aria-label="Buscar trabalhos" placeholder="Buscar trabalhos..." className={`${fieldClass} min-w-40 flex-1`} value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Filtrar trabalhos por status" className={`${fieldClass} !w-auto`} value={status} onChange={e => setStatus(e.target.value)}><option value="all">Todos os trabalhos</option><option value="available">Disponíveis</option><option value="error">Com erro</option></select><button className={buttonClass} disabled={loading || dirty} onClick={() => void refresh()}>Atualizar trabalhos</button></div>
+    <div className="flex flex-wrap gap-2"><input aria-label="Buscar trabalhos" placeholder="Buscar trabalhos..." className={`${fieldClass} min-w-40 flex-1`} value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Filtrar trabalhos por projeto" className={`${fieldClass} !w-auto`} value={projectFilter} onChange={e => setProjectFilter(e.target.value)}><option value="all">Todos os projetos</option><option value="__none__">Sem projeto</option>{projectFilterOptions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select><select aria-label="Filtrar trabalhos por status" className={`${fieldClass} !w-auto`} value={status} onChange={e => setStatus(e.target.value)}><option value="all">Todos os trabalhos</option><option value="available">Disponíveis</option><option value="error">Com erro</option></select><button className={buttonClass} disabled={loading || dirty} onClick={() => void refresh()}>Atualizar trabalhos</button></div>
     {loading && <p role="status">Lendo trabalhos...</p>}
     <div className="grid items-start gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
       <section aria-label="Trabalhos disponíveis" className={`${cardClass} max-h-[70vh] overflow-auto`}>
         <p className="text-xs">{filtered.length} trabalhos</p>
         {pages > 1 && <nav aria-label="Paginação de trabalhos" className="flex gap-2"><button className={buttonClass} disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>Anterior</button><span>{safePage + 1}/{pages}</span><button className={buttonClass} disabled={safePage === pages - 1} onClick={() => setPage(safePage + 1)}>Próxima</button></nav>}
-        {filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE).map(work => <button key={work.id} type="button" aria-pressed={selectedId === work.id} className={`${buttonClass} !block w-full text-left ${selectedId === work.id ? '!border-lauda-accent' : ''}`} onClick={() => { if (work.id === selectedId) return; if (dirty) setPendingWork(work.id); else void chooseWork(work.id); }}><strong className="block break-words">{work.title}</strong><span className="block text-[11px] font-normal">{work.date ? new Date(work.date).toLocaleString('pt-BR') : 'Data não registrada'} · {work.status} · {work.artifacts.length} arquivos</span>{work.duration != null && <span className="text-[11px]">{formatSpokenDuration(work.duration)}</span>}</button>)}
+        {filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE).map(work => <button key={work.id} type="button" aria-pressed={selectedId === work.id} className={`${buttonClass} !block w-full text-left ${selectedId === work.id ? '!border-lauda-accent' : ''}`} onClick={() => { if (work.id === selectedId) return; if (dirty) setPendingWork(work.id); else void chooseWork(work.id); }}><strong className="block break-words">{work.title}</strong><span className="block text-[11px] font-normal">{work.date ? new Date(work.date).toLocaleString('pt-BR') : 'Data não registrada'} · {work.status} · {work.artifacts.length} arquivos</span>{work.projectName && <span className="block text-[11px] font-medium text-lauda-accent">Projeto: {work.projectName}</span>}{work.duration != null && <span className="text-[11px]">{formatSpokenDuration(work.duration)}</span>}</button>)}
         {!loading && !filtered.length && <div className="space-y-2 rounded-lg bg-lauda-surface p-4 text-center text-xs text-lauda-inkSoft">
           <FileText aria-hidden="true" className="mx-auto text-lauda-accent" />
           <p>{works.length ? 'Nenhum trabalho corresponde aos filtros.' : 'Nenhum trabalho nesta pasta de saída.'}</p>
           {works.length > 0
-            ? <button type="button" className={buttonClass} onClick={() => { setSearch(''); setStatus('all'); }}>Limpar filtros</button>
+            ? <button type="button" className={buttonClass} onClick={() => { setSearch(''); setStatus('all'); setProjectFilter('all'); }}>Limpar filtros</button>
             : <button type="button" className={buttonClass} onClick={() => desktop.navigate?.('job')}>Abrir Novo trabalho</button>}
         </div>}
       </section>
@@ -181,7 +229,7 @@ export const ResultsPage: React.FC = () => {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-lg font-bold">{summary?.title || selected.title}</h2>
-            <p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · {selected.status}</p>
+            <p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · {selected.status}{(summary?.project?.name || selected.projectName) ? ` · Projeto: ${summary?.project?.name || selected.projectName}` : ''}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -196,6 +244,29 @@ export const ResultsPage: React.FC = () => {
             {selectedWorkFolder && <OpenFolderButton path={selectedWorkFolder} label="Abrir pasta do trabalho" />}
           </div>
         </div>
+        {selected.dataPath && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-lauda-line bg-lauda-surface/50 px-3 py-2 text-xs">
+            <label htmlFor={workProjectSelectId} className="font-semibold text-lauda-inkSoft">Projeto do trabalho:</label>
+            <select
+              id={workProjectSelectId}
+              aria-label="Projeto do trabalho"
+              className={`${fieldClass} !w-auto min-w-44 !py-1 !text-xs`}
+              value={projectChoice}
+              onChange={e => setProjectChoice(e.target.value)}
+            >
+              <option value="">Sem projeto</option>
+              {projectChoice && !projects.library.projects.some(p => p.id === projectChoice) && (
+                <option value={projectChoice}>{summary?.project?.name || selected.projectName || projectChoice} (snapshot)</option>
+              )}
+              {projects.library.projects.map(p => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <button type="button" className={buttonClass} disabled={busy || assigningProject} onClick={() => void applyJobProject()}>
+              {assigningProject ? 'Aplicando...' : 'Aplicar projeto'}
+            </button>
+          </div>
+        )}
         {selected.dataPath && (
           <details className="rounded-lg border border-lauda-line bg-lauda-surface/50 p-3 text-xs">
             <summary className="cursor-pointer font-semibold">Renomear arquivos / título por IA (&lt; 15 palavras)</summary>
@@ -238,9 +309,55 @@ export const ResultsPage: React.FC = () => {
               </div>
               <p className="whitespace-pre-wrap text-sm select-text">{summary?.summary?.summary || 'Este trabalho não possui resumo disponível.'}</p>{(['topics','action_items','quotes'] as const).map((key,i) => <div key={key}><h4 className="font-semibold text-sm">{['Tópicos','Itens de ação','Citações'][i]}</h4><ul className="list-disc pl-5 text-sm">{summary?.summary?.[key]?.map((text,j) => <li key={j}>{text}</li>)}</ul></div>)}</section>
             <section className={cardClass}><h3 className="font-bold">Falantes</h3>{speakerStats.map(([name,seconds]) => <p key={name} className="text-sm">{name}: {formatSpokenDuration(seconds)}</p>)}<button className={buttonClass} onClick={() => setTab(1)}>Nomear falantes deste vídeo</button></section>
+            {summary?.project && (
+              <section aria-label="Projeto e menções de keywords" className={cardClass}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-bold">Projeto: {summary.project.name}</h3>
+                  <span className="text-xs text-lauda-inkSoft">{summary.project.keywords.length} keyword(s)</span>
+                </div>
+                {summary.project.description && <p className="text-xs text-lauda-inkSoft">{summary.project.description}</p>}
+                {summary.projectMentions && summary.projectMentions.length > 0 ? (
+                  <ul className="space-y-2 text-xs">
+                    {summary.projectMentions.map(mention => (
+                      <li key={mention.keyword} className="rounded-lg border border-lauda-line bg-lauda-surface/40 p-2.5 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <strong className="text-lauda-ink">{mention.keyword}</strong>
+                          <span className="rounded-full border border-lauda-line bg-lauda-paper px-2 py-0.5 text-[11px] font-semibold">{mention.count}×</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {mention.occurrences.slice(0, 12).map((occ, occIdx) => {
+                            const clockLabel = new Date(Math.max(0, occ.start) * 1000).toISOString().slice(11, 19);
+                            return (
+                              <button
+                                key={`${mention.keyword}-${occIdx}`}
+                                type="button"
+                                className={buttonClass}
+                                title={occ.excerpt}
+                                onClick={() => {
+                                  setTab(1);
+                                  setSeekRequest({ seconds: occ.start, token: Date.now() + occIdx * 0.001 });
+                                }}
+                              >
+                                [{clockLabel}]{occ.speaker ? ` ${occ.speaker}` : ''}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-lauda-inkSoft">
+                    {summary.project.keywords.length
+                      ? 'Nenhuma keyword deste projeto foi detectada na transcrição.'
+                      : 'Este projeto ainda não possui keywords cadastradas.'}
+                  </p>
+                )}
+              </section>
+            )}
             <details className={cardClass}><summary className="cursor-pointer text-sm font-bold">Laudo técnico</summary><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={REPORT} emptyMessage="Laudo técnico não disponível." /></details>
           </div>}
-          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
+          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} refreshToken={viewerRefreshToken} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
           {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} /><details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); if (result.ok) desktop.notify(String(result.message || 'Legendas geradas.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
           {index === 3 && <section className={cardClass}>
             <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(() => retry())}>Repetir saídas que faltaram</button><button className={buttonClass} disabled={busy || !selected.dataPath || !summary?.mediaAvailable} onClick={() => act(() => retry(true))}>Regerar vídeo</button><button className={buttonClass} disabled={!selected.dataPath || !summary?.mediaAvailable} onClick={() => desktop.openResult?.({ page: 'video', dataPath: selected.dataPath, outputDir: selectedRoot })}>Abrir no editor de vídeo</button></div>

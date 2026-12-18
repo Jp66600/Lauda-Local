@@ -320,6 +320,9 @@ class JobResult:
     #: Assunto/título legível do trabalho e nome-base dos arquivos visíveis.
     subject: str = ""
     file_stem: str = ""
+    #: Snapshot do projeto associado e menções detectadas das keywords (GI-47).
+    project: dict[str, Any] | None = None
+    project_mentions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

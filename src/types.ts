@@ -1,7 +1,9 @@
 import type { LaudaAPI } from '../electron/contracts';
 export type { VoicePerson, VoiceLibrary, MeetingPreset, VoiceMatch } from '../electron/contracts';
+export type { ProjectReplacement, ProjectEntry, ProjectSnapshot, ProjectLibrary, ProjectMentionOccurrence, ProjectKeywordMention } from '../electron/contracts';
 export type { EnvironmentCheck, EnvironmentReport } from '../electron/contracts';
 export type { AsrModelCompatibility, AsrCompatibilityReport, OllamaCatalogEntry, OllamaRecommendations } from '../electron/contracts';
+export type { DownloadLimitsConfig, ModelKind, AsrModelVariant, AsrCatalogEntry, DiarizationCatalogEntry, OllamaInstalledModel, ModelCatalogResponse } from '../electron/contracts';
 export type { OutputPlanEntry, OutputDelivery, OutputContent, DeliveryState } from '../electron/contracts';
 export type { VideoSubtitleStyle, VideoProfileInfo, VideoPreset, VideoCapabilities, VideoPreviewResult } from '../electron/contracts';
 export type { OutputWork, JobOptions, ResourceLimits, Preferences, HardwareInfo, OutputFileEntry, OutputFilesQueryOptions, OutputSpeechWord, OutputSpeechSegment, OutputDiarizationSummary, OutputDataSummary, AudioClipResult, MediaStreamResult, TranscriptSegmentEdit, EditTranscriptPayload, LogCursor, LogCursorEntry, LogsResponse, HistoryItem, HistoryImportMode, HistoryImportPreview, HistoryImportResult, HistoryRetentionResult, CheckpointEntry, CheckpointListResponse, CheckpointDeletePreview, CheckpointDeleteResult, ProgressMeta, CloseConfirmationRequest, OpenJobResultTarget, QueueState, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ScheduleRecurrence, ScheduleWeekday, ScheduleWaitReason, QueueControlState, ScheduleReconciliation, ScheduleReconciliationStatus, ScheduleReconcileAction, TaskAction, TaskProgress, TaskResult, Density, ThinkLevel, SummaryStyle, SpeechGrouping } from '../electron/contracts';

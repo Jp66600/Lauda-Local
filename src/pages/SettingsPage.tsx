@@ -1,16 +1,21 @@
 import { FilesPage } from './FilesPage';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { VoiceProfilesPanel } from '../components/VoiceProfilesPanel';
-import { RefreshCw, Download, Save } from 'lucide-react';
-import type { ThinkLevel, Preferences, JobOptions } from '../types';
+import { ProjectsPanel } from '../components/ProjectsPanel';
+import { ModelsManagerPanel } from '../components/ModelsManagerPanel';
+import { RefreshCw, Download, Save, Trash2 } from 'lucide-react';
+import type { ThinkLevel, Preferences, JobOptions, DownloadLimitsConfig } from '../types';
 import { api, useDesktop, Field, Toggle, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
+import { syncModalDialog } from '../accessibility';
 import { evaluateOllamaModelFit, ollamaFitBadgeClass } from '../hardwareCompatibility';
 import { OllamaDiagnosis, type OllamaDiagnosisData } from '../components/OllamaDiagnosis';
 
 const tabs = [
   ['general', 'Geral'],
   ['ollama', 'Resumo e IA (Ollama)'],
+  ['models', 'Modelos e Downloads'],
   ['voices', 'Pessoas e Vozes'],
+  ['projects', 'Projetos e Glossário'],
   ['data', 'Manutenção e Dados'],
 ] as const;
 
@@ -20,6 +25,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const tabId = useId();
   const [optionDraft, setOptionDraft] = useState<Partial<JobOptions>>({});
+  const [downloadLimitsDraft, setDownloadLimitsDraft] = useState<DownloadLimitsConfig | null>(null);
   const [draft, setDraft] = useState<Partial<Pick<Preferences, 'theme' | 'ollama_model' | 'ollama_think' | 'open_folder' | 'notify_on_complete'>>>({});
   const options = { ...desktop.prefs.options, ...optionDraft };
   const [diagnosis, setDiagnosis] = useState<OllamaDiagnosisData | null>(null);
@@ -36,9 +42,23 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
   const notifyOnComplete = draft.notify_on_complete ?? desktop.prefs.notify_on_complete !== false;
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [uninstallOllamaTarget, setUninstallOllamaTarget] = useState<string | null>(null);
+  const ollamaDialogRef = useRef<HTMLDialogElement | null>(null);
+  const ollamaDialogTitleId = useId();
   const firstCheck = useRef(false);
   const downloadId = useId();
   const downloadHintId = useId();
+
+  const savedDownloadLimits: DownloadLimitsConfig = {
+    max_mb_per_sec: desktop.prefs.download_limits?.max_mb_per_sec ?? 0,
+    min_free_gb: desktop.prefs.download_limits?.min_free_gb ?? 1,
+    max_retries: desktop.prefs.download_limits?.max_retries ?? 2,
+  };
+  const effectiveDownloadLimits = downloadLimitsDraft ?? savedDownloadLimits;
+  const downloadLimitsDirty =
+    effectiveDownloadLimits.max_mb_per_sec !== savedDownloadLimits.max_mb_per_sec ||
+    effectiveDownloadLimits.min_free_gb !== savedDownloadLimits.min_free_gb ||
+    effectiveDownloadLimits.max_retries !== savedDownloadLimits.max_retries;
 
   const saved = {
     theme: desktop.prefs.theme,
@@ -63,15 +83,19 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
   };
   const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== saved[key as keyof typeof saved]));
   const optionChanges = Object.fromEntries(Object.entries(optionDraft).filter(([key, value]) => value !== savedOptions[key as keyof JobOptions]));
-  const dirty = Object.keys(changes).length > 0 || Object.keys(optionChanges).length > 0;
+  const dirty = Object.keys(changes).length > 0 || Object.keys(optionChanges).length > 0 || downloadLimitsDirty;
   useEffect(() => {
     onDirtyChange(dirty);
     return () => onDirtyChange(false);
   }, [dirty, onDirtyChange]);
+  useEffect(() => {
+    syncModalDialog(ollamaDialogRef.current, Boolean(uninstallOllamaTarget));
+  }, [uninstallOllamaTarget]);
 
   function discard() {
     setDraft({});
     setOptionDraft({});
+    setDownloadLimitsDraft(null);
     tabRefs.current[activeTab]?.focus();
   }
   const queuedCount = desktop.queue.items.filter(item => item.status === 'pending' || item.id === desktop.queue.activeId).length;
@@ -94,7 +118,11 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
   async function save() {
     setSaving(true);
     try {
-      await desktop.save({ ...changes, ...(Object.keys(optionChanges).length ? { options: optionChanges } : {}) });
+      await desktop.save({
+        ...changes,
+        ...(Object.keys(optionChanges).length ? { options: optionChanges } : {}),
+        ...(downloadLimitsDirty ? { download_limits: effectiveDownloadLimits } : {}),
+      });
       discard();
       desktop.notify('Configurações salvas.');
     } catch (error) { desktop.error(error); }
@@ -106,6 +134,12 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
     setDownload(chosen);
     const result = await desktop.runTask('pull-model', { model: chosen, options: desktop.prefs.options });
     if (result.ok) desktop.notify(String(result.message || 'Modelo baixado.'));
+    await refresh();
+  }
+  async function uninstallOllamaModel(targetModel: string) {
+    setUninstallOllamaTarget(null);
+    const result = await desktop.runTask('uninstall-model', { kind: 'ollama', model: targetModel, options: desktop.prefs.options });
+    if (result.ok) desktop.notify(String(result.message || `Modelo ${targetModel} desinstalado.`));
     await refresh();
   }
   const recs = diagnosis?.recommendations;
@@ -141,7 +175,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
           >{label}</button>
         ))}
       </div>
-      {dirty && activeTab < 2 && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-600/40 bg-lauda-paper p-2.5">
+      {dirty && ['general', 'ollama', 'models'].includes(tabs[activeTab][0]) && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-600/40 bg-lauda-paper p-2.5">
         <p role="status" className="text-xs font-semibold">{saving ? 'Salvando configurações…' : 'Alterações não salvas'}</p>
         <div className="flex gap-2">
           <button type="button" className={buttonClass} disabled={saving} onClick={discard}>Descartar</button>
@@ -208,7 +242,9 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button type="button" aria-label={`Selecionar ${entry.model}`} aria-pressed={selected} className={`${buttonClass} ${selected ? '!border-lauda-accent !bg-lauda-accent/10' : ''}`} onClick={() => setModel(entry.model)}>{selected ? 'Selecionado' : 'Selecionar'}</button>
-                      {!entry.installed && (
+                      {entry.installed ? (
+                        <button type="button" aria-label={`Desinstalar ${entry.model}`} className={buttonClass} disabled={!available || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => setUninstallOllamaTarget(models.find(m => m === entry.model || m === `${entry.model}:latest`) || entry.model)}><Trash2 aria-hidden="true" size={13} />Desinstalar</button>
+                      ) : (
                         <button type="button" aria-label={`Baixar ${entry.model}`} className={buttonClass} disabled={!available || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void pullModel(entry.model)}><Download aria-hidden="true" size={13} />Baixar</button>
                       )}
                     </div>
@@ -239,10 +275,23 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
       </fieldset>
     </div>
     <div {...panelProps(2)}>
-      {activeTab === 2 && <VoiceProfilesPanel />}
+      {activeTab === 2 && (
+        <ModelsManagerPanel
+          downloadLimits={effectiveDownloadLimits}
+          onChangeDownloadLimits={setDownloadLimitsDraft}
+          disabled={saving}
+          onModelsChanged={() => { if (firstCheck.current) void refresh(); }}
+        />
+      )}
     </div>
     <div {...panelProps(3)}>
-      {activeTab === 3 && <div className="space-y-4">
+      {activeTab === 3 && <VoiceProfilesPanel />}
+    </div>
+    <div {...panelProps(4)}>
+      {activeTab === 4 && <ProjectsPanel />}
+    </div>
+    <div {...panelProps(5)}>
+      {activeTab === 5 && <div className="space-y-4">
         <section className={cardClass}>
           <h2 className="text-sm font-bold">Dados e privacidade</h2>
           <p className="text-xs text-lauda-inkSoft">O perfil local guarda preferências, fila, histórico e pontos de retomada. O histórico é compartilhado com a interface clássica.</p>
@@ -251,5 +300,33 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
         <FilesPage />
       </div>}
     </div>
+    <dialog
+      ref={ollamaDialogRef}
+      aria-labelledby={ollamaDialogTitleId}
+      className="max-w-md rounded-xl border border-lauda-line bg-lauda-paper p-5 text-lauda-ink shadow-xl backdrop:bg-black/50"
+      onCancel={event => {
+        event.preventDefault();
+        setUninstallOllamaTarget(null);
+      }}
+    >
+      {uninstallOllamaTarget && (
+        <div className="space-y-3 text-xs">
+          <h3 id={ollamaDialogTitleId} className="text-sm font-bold">
+            Desinstalar modelo Ollama {uninstallOllamaTarget}?
+          </h3>
+          <p className="text-lauda-inkSoft">
+            O modelo será removido do servidor Ollama configurado. Você poderá baixá-lo novamente quando precisar.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" data-dialog-initial-focus className={buttonClass} onClick={() => setUninstallOllamaTarget(null)}>
+              Cancelar
+            </button>
+            <button type="button" className={primaryClass} onClick={() => void uninstallOllamaModel(uninstallOllamaTarget)}>
+              Confirmar desinstalação
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
   </div>;
 };

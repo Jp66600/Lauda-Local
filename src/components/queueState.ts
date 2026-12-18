@@ -241,6 +241,7 @@ export function formatCapturedOptions(options: JobOptions): string {
   if (options.limits) parts.push(`CPU ${options.limits.cpu_percent}% / GPU ${options.limits.gpu_percent}%`);
   if (options.speaker_hints?.length) parts.push(`${options.speaker_hints.length} falante(s) esperados`);
   if (options.meeting_preset?.name) parts.push(`preset ${options.meeting_preset.name}`);
+  if (options.project_snapshot?.name) parts.push(`projeto ${options.project_snapshot.name}`);
   if (options.postprocess_from) parts.push('pós-processamento de JSON salvo');
   return parts.join(' · ');
 }

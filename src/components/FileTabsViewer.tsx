@@ -1,6 +1,6 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { RefreshCw, FolderOpen, FileText, AlertTriangle, Pencil } from 'lucide-react';
-import type { JobOptions, OutputFileEntry, Density, OutputSpeechSegment, OutputDiarizationSummary, OutputDataSummary, OutputPlanEntry, TaskResult } from '../types';
+import type { JobOptions, OutputFileEntry, Density, OutputSpeechSegment, OutputDiarizationSummary, OutputDataSummary, OutputPlanEntry, ProjectSnapshot, TaskResult } from '../types';
 import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
 import { formatSpokenClockRange, formatSpokenSubtitleRange, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { TranscriptEditor } from './TranscriptEditor';
@@ -10,7 +10,7 @@ import { MediaSyncPlayer, type FallbackClipState, type MediaSyncHandle } from '.
 import { computeAutoScrollTop, findActiveSegmentIndex, findActiveWordIndex } from './mediaSyncModel';
 import { computeSegmentEdits, createDraftSegments, type DraftSegment } from './transcriptEditorModel';
 
-interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; suppliedDataPath?: string; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean; seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null; mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null> }
+interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; suppliedDataPath?: string; refreshToken?: number; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean; seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null; mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null> }
 
 export const FILE_PAGE_SIZE = 60;
 export const BLOCK_PAGE_SIZE = 100;
@@ -62,7 +62,7 @@ function PageControls({
   );
 }
 
-export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, suppliedDataPath, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated, seekRequest, mediaControllerRef }) => {
+export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, suppliedDataPath, refreshToken = 0, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated, seekRequest, mediaControllerRef }) => {
   const desktop = useDesktop();
   const scanKey = useId();
   const discardTitleId = useId();
@@ -85,6 +85,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [videoPlanEntries, setVideoPlanEntries] = useState<OutputPlanEntry[]>([]);
   const [reviews, setReviews] = useState<NonNullable<OutputDataSummary['asrReviews']>>([]);
   const [voiceMatches, setVoiceMatches] = useState<NonNullable<OutputDataSummary['voiceMatches']>>([]);
+  const [project, setProject] = useState<ProjectSnapshot | null>(null);
   const [zip, setZip] = useState('');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -165,6 +166,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       setVideoPlanEntries([]);
       setReviews([]);
       setVoiceMatches([]);
+      setProject(null);
       setZip('');
       setContentPage(0);
       setMediaTime(0);
@@ -210,6 +212,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           setVideoPlanEntries(summary.videoPlanEntries || []);
           setReviews(summary.asrReviews || []);
           setVoiceMatches(summary.voiceMatches || []);
+          setProject(summary.project ?? null);
           setZip(summary.zip || '');
         }
       })
@@ -221,7 +224,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     const signal = { cancelled: false };
     void loadSelectedFile(current, signal);
     return () => { signal.cancelled = true; };
-  }, [current]);
+  }, [current, refreshToken]);
 
   async function backfill() {
     const result = await desktop.runTask('backfill', { output_dir: outputDir, density, formats: vtt ? ['srt', 'vtt'] : ['srt'] });
@@ -461,12 +464,14 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       {!loading && mode === 'edit' && canEdit ? (
           <TranscriptEditor
           voiceMatches={voiceMatches}
+          project={project}
           fileName={selected.name}
           dataPath={currentDataPath}
           segments={segments}
           drafts={drafts}
           page={contentPage}
           pageSize={BLOCK_PAGE_SIZE}
+          onPageChange={setContentPage}
           mediaAvailable={mediaAvailable}
           initialIncludeVtt={hasVtt || vtt}
           density={density}

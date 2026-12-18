@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+import threading
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -336,7 +337,7 @@ def rename_job(payload: dict) -> dict:
         }
 
 
-def run_task(action: str, payload: dict) -> dict:
+def run_task(action: str, payload: dict, *, cancel: threading.Event | None = None) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Payload de operação inválido.")
     if action == "rename-job":
@@ -346,6 +347,11 @@ def run_task(action: str, payload: dict) -> dict:
 
         _progress("Atualizando perfis de voz...")
         return run_voice_task(payload)
+    if action == "projects":
+        from .projects import run_project_task
+
+        _progress("Atualizando projetos e glossário...")
+        return run_project_task(payload)
     if action == "backfill":
         return backfill(payload)
     if action == "plan-migration":
@@ -358,7 +364,7 @@ def run_task(action: str, payload: dict) -> dict:
         _progress("Salvando edições e regenerando saídas...")
         return edit_transcript(payload)
     if action == "pull-model":
-        from .summarize import ensure_ollama, pull_model, stop_ollama
+        from .model_manager import DownloadLimits, install_model
 
         raw_options = payload.get("options", {})
         if not isinstance(raw_options, dict):
@@ -368,15 +374,42 @@ def run_task(action: str, payload: dict) -> dict:
         model = raw_model.strip() if type(raw_model) is str else ""
         if not model or any(c.isspace() for c in model):
             raise ValueError("Informe o nome do modelo Ollama, por exemplo qwen3:8b.")
-        _progress(f"Conectando ao Ollama em {options.ollama_host}...")
-        ok, process = ensure_ollama(options)
-        if not ok:
-            raise ValueError("Ollama indisponível. Instale e abra o Ollama para baixar modelos.")
-        try:
-            ok, message = pull_model(options, model, lambda fraction, message: _progress(message, fraction))
-            return {"ok": ok, "message": message}
-        finally:
-            stop_ollama(process)
+        limits = DownloadLimits.from_dict(payload.get("download_limits"))
+        return install_model("ollama", model, options, limits=limits, cancel=cancel, emit_progress=emit)
+    if action == "install-model":
+        from .model_manager import VALID_MODEL_KINDS, DownloadLimits, install_model
+
+        raw_kind = payload.get("kind")
+        kind = raw_kind.strip() if type(raw_kind) is str else ""
+        if kind not in VALID_MODEL_KINDS:
+            raise ValueError("Tipo de modelo inválido.")
+        raw_model = payload.get("model")
+        model = raw_model.strip() if type(raw_model) is str else ""
+        if not model or any(c.isspace() for c in model):
+            raise ValueError("Informe um identificador de modelo válido.")
+        raw_options = payload.get("options", {})
+        if not isinstance(raw_options, dict):
+            raise ValueError("Opções inválidas para instalar modelo.")
+        options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **raw_options})
+        limits = DownloadLimits.from_dict(payload.get("download_limits"))
+        return install_model(kind, model, options, limits=limits, cancel=cancel, emit_progress=emit)
+    if action == "uninstall-model":
+        from .model_manager import VALID_MODEL_KINDS, uninstall_model
+
+        raw_kind = payload.get("kind")
+        kind = raw_kind.strip() if type(raw_kind) is str else ""
+        if kind not in VALID_MODEL_KINDS:
+            raise ValueError("Tipo de modelo inválido.")
+        raw_model = payload.get("model")
+        model = raw_model.strip() if type(raw_model) is str else ""
+        if not model or any(c.isspace() for c in model):
+            raise ValueError("Informe um identificador de modelo válido.")
+        raw_options = payload.get("options", {})
+        if not isinstance(raw_options, dict):
+            raise ValueError("Opções inválidas para desinstalar modelo.")
+        options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **raw_options})
+        _progress(f"Desinstalando modelo {model}...")
+        return uninstall_model(kind, model, options)
     if action == "benchmark":
         from .extract import extract_audio
         from .gpu_bench import run

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { Cpu, RefreshCw, FolderOpen } from 'lucide-react';
-import type { HardwareInfo, JobOptions } from '../types';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Cpu, Download, RefreshCw, FolderOpen, Trash2 } from 'lucide-react';
+import type { HardwareInfo, JobOptions, ModelKind } from '../types';
 import { api, useDesktop, Field, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
+import { syncModalDialog } from '../accessibility';
 import { asrBadgeClass, ollamaFitBadgeClass } from '../hardwareCompatibility';
 
 const resources = [
@@ -32,6 +33,13 @@ export const LimitsPage: React.FC = () => {
   const windowSeconds = engineDraft.asr_chunk_seconds ?? desktop.prefs.options.asr_chunk_seconds ?? 0;
   const [file, setFile] = useState('');
   const [model, setModel] = useState('small');
+  const [uninstallTarget, setUninstallTarget] = useState<{ kind: ModelKind; model: string } | null>(null);
+  const uninstallDialogRef = useRef<HTMLDialogElement | null>(null);
+  const uninstallTitleId = useId();
+
+  useEffect(() => {
+    syncModalDialog(uninstallDialogRef.current, Boolean(uninstallTarget));
+  }, [uninstallTarget]);
 
   async function refresh() {
     setLoading(true);
@@ -75,6 +83,30 @@ export const LimitsPage: React.FC = () => {
       desktop.notify(String(result.message || 'Teste de velocidade concluído.'));
       await refresh();
     }
+  }
+
+  async function installAsr(kind: ModelKind, targetModel: string) {
+    const result = await desktop.runTask('install-model', {
+      kind,
+      model: targetModel,
+      options: desktop.prefs.options,
+    });
+    if (result.ok) desktop.notify(String(result.message || `Modelo ${targetModel} instalado.`));
+    else if (result.cancelled) desktop.notify(String(result.message || 'Download cancelado.'));
+    await refresh();
+  }
+
+  async function confirmUninstallAsr() {
+    if (!uninstallTarget) return;
+    const target = uninstallTarget;
+    setUninstallTarget(null);
+    const result = await desktop.runTask('uninstall-model', {
+      kind: target.kind,
+      model: target.model,
+      options: desktop.prefs.options,
+    });
+    if (result.ok) desktop.notify(String(result.message || `Modelo ${target.model} desinstalado.`));
+    await refresh();
   }
 
   const compat = hw?.asr_compatibility;
@@ -163,20 +195,36 @@ export const LimitsPage: React.FC = () => {
                 <th className="py-1.5 pr-3">Build DirectML</th>
                 <th className="py-1.5 pr-3">RAM / VRAM est.</th>
                 <th className="py-1.5 pr-3">Estado local</th>
-                <th className="py-1.5">Motivo</th>
+                <th className="py-1.5 pr-3">Motivo</th>
+                <th className="py-1.5">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-lauda-line">
-              {hw.asr_compatibility.models.map(item => (
-                <tr key={item.model}>
-                  <td className="py-2 pr-3 font-semibold text-lauda-ink">{item.model}{item.model === hw.asr_compatibility?.recommended_model ? ' ★' : ''}</td>
-                  <td className="py-2 pr-3"><span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(item.expected_device)}`}>{item.device_badge}</span></td>
-                  <td className="py-2 pr-3">{item.has_onnx_build ? 'Sim' : 'Não'}</td>
-                  <td className="py-2 pr-3">{item.est_ram_gb.toFixed(1)} / {item.est_vram_gb.toFixed(1)} GB</td>
-                  <td className="py-2 pr-3">{item.local_state}</td>
-                  <td className="py-2 text-lauda-inkSoft">{item.reason}</td>
-                </tr>
-              ))}
+              {hw.asr_compatibility.models.map(item => {
+                const kind: ModelKind = item.engine === 'onnx' ? 'asr-onnx' : 'asr-ctranslate2';
+                const taskBusy = !!desktop.task || desktop.queue.running || !!desktop.queue.activeId;
+                return (
+                  <tr key={item.model}>
+                    <td className="py-2 pr-3 font-semibold text-lauda-ink">{item.model}{item.model === hw.asr_compatibility?.recommended_model ? ' ★' : ''}</td>
+                    <td className="py-2 pr-3"><span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(item.expected_device)}`}>{item.device_badge}</span></td>
+                    <td className="py-2 pr-3">{item.has_onnx_build ? 'Sim' : 'Não'}</td>
+                    <td className="py-2 pr-3">{item.est_ram_gb.toFixed(1)} / {item.est_vram_gb.toFixed(1)} GB</td>
+                    <td className="py-2 pr-3">{item.local_state}</td>
+                    <td className="py-2 pr-3 text-lauda-inkSoft">{item.reason}</td>
+                    <td className="py-2">
+                      {item.installed ? (
+                        <button type="button" aria-label={`Desinstalar ${item.model}`} className={buttonClass} disabled={taskBusy} onClick={() => setUninstallTarget({ kind, model: item.model })}>
+                          <Trash2 aria-hidden="true" size={12} />Desinstalar
+                        </button>
+                      ) : (
+                        <button type="button" aria-label={`Baixar ${item.model}`} className={buttonClass} disabled={taskBusy} onClick={() => void installAsr(kind, item.model)}>
+                          <Download aria-hidden="true" size={12} />Baixar
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -208,5 +256,33 @@ export const LimitsPage: React.FC = () => {
       <button type="button" className={primaryClass} disabled={!file || !directml || !!desktop.task || desktop.queue.running || !!desktop.queue.activeId} onClick={() => void benchmark()}>Medir minha placa</button>
       {measurements.map(result => <p key={`${result.gpu}-${result.model}`} className="text-xs">{result.gpu} · {result.model} · CPU {result.ctranslate2_speed}× / DirectML {result.onnx_speed}× tempo real</p>)}
     </details>}
+    <dialog
+      ref={uninstallDialogRef}
+      aria-labelledby={uninstallTitleId}
+      className="max-w-md rounded-xl border border-lauda-line bg-lauda-paper p-5 text-lauda-ink shadow-xl backdrop:bg-black/50"
+      onCancel={event => {
+        event.preventDefault();
+        setUninstallTarget(null);
+      }}
+    >
+      {uninstallTarget && (
+        <div className="space-y-3 text-xs">
+          <h3 id={uninstallTitleId} className="text-sm font-bold">
+            Desinstalar modelo {uninstallTarget.model}?
+          </h3>
+          <p className="text-lauda-inkSoft">
+            Os arquivos locais deste modelo serão removidos para liberar espaço em disco. Você poderá baixar novamente depois.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" data-dialog-initial-focus className={buttonClass} onClick={() => setUninstallTarget(null)}>
+              Cancelar
+            </button>
+            <button type="button" className={primaryClass} onClick={() => void confirmUninstallAsr()}>
+              Confirmar desinstalação
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
   </div>;
 };

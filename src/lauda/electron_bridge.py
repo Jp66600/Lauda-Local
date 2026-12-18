@@ -260,6 +260,11 @@ def main(argv: list[str] | None = None) -> int:
 
             emit({"library": load()})
             return 0
+        if args and args[0] == "projects":
+            from .projects import load as load_projects
+
+            emit({"library": load_projects()})
+            return 0
         if args and args[0] == "video":
             saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
             if not isinstance(saved, dict):
@@ -283,6 +288,15 @@ def main(argv: list[str] | None = None) -> int:
             reason = "; ".join(f"{route}: {error}" for route, error in diagnosis["errors"].items())
             emit({"models": diagnosis["models"], "available": diagnosis["available"], "reason": reason, "diagnosis": diagnosis})
             return 0
+        if args and args[0] == "model-catalog":
+            from .model_manager import list_models_inventory
+
+            saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para model-catalog: esperado objeto.")
+            options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **saved})
+            emit(list_models_inventory(options))
+            return 0
         if len(args) == 2 and args[0] == "task":
             task = json.loads(Path(args[1]).read_text(encoding="utf-8"))
             if not isinstance(task, dict) or type(task.get("action")) is not str:
@@ -294,6 +308,12 @@ def main(argv: list[str] | None = None) -> int:
                 _start_parent_watchdog(cancel)
                 threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
                 result = _export_clip(task_payload, cancel)
+            elif task["action"] in ("install-model", "pull-model"):
+                from .desktop_services import run_task
+
+                _start_parent_watchdog(cancel)
+                threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
+                result = run_task(task["action"], task_payload, cancel=cancel)
             else:
                 from .desktop_services import run_task
 

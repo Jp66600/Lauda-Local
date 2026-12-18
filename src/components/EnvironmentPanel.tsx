@@ -16,7 +16,7 @@ export function EnvironmentSummary({ report }: { report: EnvironmentReport }) {
   </div>;
 }
 
-export function EnvironmentPanel({ options, compact = false, onHardwareInfo }: { options: Partial<JobOptions>; compact?: boolean; onHardwareInfo?: (info: HardwareInfo) => void }) {
+export function EnvironmentPanel({ options, compact = false, refreshToken = 0, onHardwareInfo }: { options: Partial<JobOptions>; compact?: boolean; refreshToken?: number; onHardwareInfo?: (info: HardwareInfo) => void }) {
   const [report, setReport] = useState<EnvironmentReport | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -39,7 +39,7 @@ export function EnvironmentPanel({ options, compact = false, onHardwareInfo }: {
       }).catch(value => { if (current) setError(String(value)); }).finally(() => { if (current) setLoading(false); });
     }, 400);
     return () => { current = false; clearTimeout(timer); };
-  }, [key, revision]);
+  }, [key, revision, refreshToken]);
   const pending = report?.checks.filter(check => check.required && !check.ok).length ?? 0;
   const status = loading ? 'Verificando ambiente…' : error ? 'Ambiente não verificado' : pending ? `${pending} pendência(s)` : 'Ambiente pronto';
   return <section className={compact ? 'text-xs' : cardClass} aria-label="Verificação inicial do ambiente">

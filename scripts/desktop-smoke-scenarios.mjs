@@ -5,6 +5,7 @@ import { checkRun38 } from './desktop-smoke-run38.mjs';
 import { checkRun39 } from './desktop-smoke-run39.mjs';
 import { checkRun41 } from './desktop-smoke-run41.mjs';
 import { checkRun42 } from './desktop-smoke-run42.mjs';
+import { checkRun43 } from './desktop-smoke-run43.mjs';
 
 async function openSection(ui, label) {
   const section = { 'Relatório': 'Visão geral e Resumo', 'Transcrição': 'Transcrição', 'Legendas': 'Legendas' }[label];
@@ -221,6 +222,7 @@ try {
   if (run39) report.run39 = await checkRun39({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run41) report.run41 = await checkRun41({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run42) report.run42 = await checkRun42({ temporary, launch, connect, terminateTree, until });
+if (process.argv.includes('--run43')) report.run43 = await checkRun43({ temporary, launch, connect, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
     const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);

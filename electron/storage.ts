@@ -3,6 +3,7 @@ import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseVoiceMatches } from './voices.js';
+import { parseProjectMentions, parseProjectSnapshot } from './projects.js';
 import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment, OutputSpeechWord, OutputWork, HistoryItem } from './contracts.js';
 
 const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i;
@@ -22,10 +23,12 @@ function throwIfAborted(signal?: AbortSignal): void {
 }
 
 export function mergePrefs(current: any, patch: any) {
+  const hasDownloadLimits = current?.download_limits || patch?.download_limits;
   return {
     ...current, ...patch,
     options: { ...current.options, ...patch.options },
     limits: { ...current.limits, ...patch.limits },
+    ...(hasDownloadLimits ? { download_limits: { ...current?.download_limits, ...patch?.download_limits } } : {}),
   };
 }
 
@@ -199,6 +202,15 @@ export async function readOutputSummaryAsync(
     }
     const voiceMatches = parseVoiceMatches(data.diarization?.voice_matches);
     if (voiceMatches.length) summary.voiceMatches = voiceMatches;
+    if (data.project != null) {
+      try {
+        summary.project = parseProjectSnapshot(data.project);
+      } catch {
+        /* Ignora projeto malformado em resumo legado. */
+      }
+    }
+    const projectMentions = parseProjectMentions(data.project_mentions);
+    if (projectMentions.length) summary.projectMentions = projectMentions;
     if (Array.isArray(data.asr_reviews)) summary.asrReviews = data.asr_reviews.filter((item: any) =>
       item && Number.isInteger(item.segment_index) && Number.isFinite(item.start) && Number.isFinite(item.end)
       && Array.isArray(item.reasons) && item.reasons.every((reason: unknown) => typeof reason === 'string')
@@ -310,8 +322,42 @@ export function groupOutputWorks(files: OutputFileEntry[], history: HistoryItem[
     if (!work.history || item.processed_at > work.history.processed_at) {
       work.history = item; work.title = item.name || work.title;
       work.date = item.processed_at; work.duration = item.duration_seconds; work.status = item.status;
+      if (item.project_id || item.project_name) {
+        work.projectId = item.project_id || null;
+        work.projectName = item.project_name || null;
+      }
     }
     works.set(id, work);
   }
   return [...works.values()].sort((a,b) => (b.date || '').localeCompare(a.date || '') || a.title.localeCompare(b.title));
+}
+
+export async function hydrateWorkProjectsAsync(
+  works: OutputWork[],
+  options: { signal?: AbortSignal } = {},
+): Promise<OutputWork[]> {
+  let processed = 0;
+  for (const work of works) {
+    throwIfAborted(options.signal);
+    if (!work.dataPath) continue;
+    try {
+      const raw = await fs.promises.readFile(work.dataPath, 'utf8');
+      const data = JSON.parse(raw);
+      if (data && typeof data === 'object') {
+        if (data.project && typeof data.project === 'object' && typeof data.project.id === 'string' && typeof data.project.name === 'string') {
+          work.projectId = data.project.id;
+          work.projectName = data.project.name;
+        } else if ('project' in data && data.project === null) {
+          work.projectId = null;
+          work.projectName = null;
+        }
+      }
+    } catch {
+      /* Mantém metadado do histórico se o JSON não puder ser lido. */
+    }
+    if (++processed % 25 === 0) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+  return works;
 }

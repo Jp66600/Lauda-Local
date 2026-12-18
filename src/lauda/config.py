@@ -175,20 +175,18 @@ class JobOptions:
     asr_review_compression: float = 2.4
     meeting_preset: dict | None = None
     speaker_hints: list[str] | None = None
+    project_snapshot: dict | None = None
 
     @property
     def effective_initial_prompt(self) -> str | None:
-        from .voice_profiles import context
+        from .projects import build_initial_prompt
 
-        parts: list[str] = []
-        if self.initial_prompt:
-            parts.append(self.initial_prompt)
-        if self.speaker_hints:
-            parts.append("Falantes esperados neste vídeo: " + ", ".join(self.speaker_hints))
-        hint = context(self.meeting_preset)
-        if hint:
-            parts.append(hint)
-        return "\n".join(parts) or None
+        return build_initial_prompt(
+            self.initial_prompt,
+            self.speaker_hints,
+            self.meeting_preset,
+            self.project_snapshot,
+        )
 
     def __post_init__(self) -> None:
         if self.speaker_hints is not None:
@@ -210,6 +208,10 @@ class JobOptions:
             from .voice_profiles import validate_snapshot
 
             self.meeting_preset = validate_snapshot(self.meeting_preset)
+        if self.project_snapshot is not None:
+            from .projects import validate_snapshot as validate_project_snapshot
+
+            self.project_snapshot = validate_project_snapshot(self.project_snapshot)
         if self.video_style is not None:
             from .video_subtitle import normalize_video_style
 

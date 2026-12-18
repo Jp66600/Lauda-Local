@@ -1,28 +1,36 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Volume2, Save, RotateCcw } from 'lucide-react';
-import type { Density, OutputSpeechSegment, TaskResult, VoiceMatch } from '../types';
+import { Volume2, Save, RotateCcw, Search, Sparkles, X } from 'lucide-react';
+import type { Density, OutputSpeechSegment, ProjectSnapshot, TaskResult, VoiceMatch } from '../types';
 import { VoiceLearningPanel } from './VoiceLearningPanel';
 import { MediaSyncPlayer, type FallbackClipState, type MediaSyncHandle } from './MediaSyncPlayer';
 import { computeAutoScrollTop, findActiveSegmentIndex, findActiveWordIndex } from './mediaSyncModel';
 import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } from '../desktop';
 import { formatSpokenClockRange } from '../accessibility';
 import {
+  applyGlossaryCorrections,
   assignSpeakerToSelection,
   collectSpeakerCounts,
   computeSegmentEdits,
+  findTranscriptMatches,
   isSegmentModified,
+  previewGlossaryCorrections,
   renameSpeakerInDrafts,
+  replaceAllMatches,
+  replaceSingleMatch,
+  splitTextWithHighlights,
   type DraftSegment,
 } from './transcriptEditorModel';
 
 interface Props {
   voiceMatches?: VoiceMatch[];
+  project?: ProjectSnapshot | null;
   fileName: string;
   dataPath: string;
   segments: OutputSpeechSegment[];
   drafts: DraftSegment[];
   page: number;
   pageSize: number;
+  onPageChange?(nextPage: number): void;
   mediaAvailable?: boolean;
   initialIncludeVtt: boolean;
   density: Density;
@@ -57,6 +65,8 @@ export const TranscriptEditor: React.FC<Props> = ({
   onDiscardAll,
   onSaveSuccess,
   voiceMatches = [],
+  project = null,
+  onPageChange,
   seekRequest,
   mediaControllerRef,
 }) => {
@@ -67,8 +77,12 @@ export const TranscriptEditor: React.FC<Props> = ({
   const renameToId = `${baseId}-rename-to`;
   const batchSpeakerId = `${baseId}-batch-speaker`;
   const includeVttId = `${baseId}-include-vtt`;
+  const findInputId = `${baseId}-find`;
+  const replaceInputId = `${baseId}-replace`;
   const editorScrollRef = useRef<HTMLElement | null>(null);
   const editorControllerRef = useRef<MediaSyncHandle | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const ignoreScrollUntilRef = useRef(0);
 
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
@@ -78,6 +92,13 @@ export const TranscriptEditor: React.FC<Props> = ({
   const [includeVtt, setIncludeVtt] = useState(initialIncludeVtt);
   const [saving, setSaving] = useState(false);
   const [editorMessage, setEditorMessage] = useState('');
+
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [matchCase, setMatchCase] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
   const [mediaTime, setMediaTime] = useState(0);
   const [mediaPlaying, setMediaPlaying] = useState(false);
@@ -159,6 +180,104 @@ export const TranscriptEditor: React.FC<Props> = ({
 
   const speakerCounts = useMemo(() => collectSpeakerCounts(drafts), [drafts]);
   const pendingEdits = useMemo(() => computeSegmentEdits(segments, drafts), [segments, drafts]);
+
+  const searchResult = useMemo(
+    () => (findOpen && findQuery ? findTranscriptMatches(drafts, findQuery, { matchCase, wholeWord }) : { matches: [], segmentCount: 0 }),
+    [drafts, findOpen, findQuery, matchCase, wholeWord],
+  );
+  const safeMatchIdx = searchResult.matches.length > 0 ? Math.min(activeMatchIdx, searchResult.matches.length - 1) : 0;
+  const activeSearchMatch = searchResult.matches[safeMatchIdx] ?? null;
+
+  const glossaryPreview = useMemo(
+    () => (project?.replacements?.length ? previewGlossaryCorrections(drafts, project.replacements) : null),
+    [drafts, project],
+  );
+
+  useEffect(() => {
+    setActiveMatchIdx(0);
+  }, [findQuery, matchCase, wholeWord, dataPath]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 'f' || key === 'h') {
+        event.preventDefault();
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          if (key === 'h' && findQuery) {
+            replaceInputRef.current?.focus();
+          } else {
+            findInputRef.current?.focus();
+            findInputRef.current?.select();
+          }
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [findQuery]);
+
+  function focusSegmentMatch(segmentIndex: number) {
+    const targetPage = Math.floor(segmentIndex / pageSize);
+    if (targetPage !== page && onPageChange) {
+      onPageChange(targetPage);
+    }
+    requestAnimationFrame(() => {
+      const container = editorScrollRef.current;
+      const target = container?.querySelector<HTMLElement>(`[data-segment-index="${segmentIndex}"]`);
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
+  function stepSearchMatch(delta: number) {
+    const count = searchResult.matches.length;
+    if (!count) return;
+    const nextIdx = (safeMatchIdx + delta + count) % count;
+    setActiveMatchIdx(nextIdx);
+    focusSegmentMatch(searchResult.matches[nextIdx].segmentIndex);
+  }
+
+  function handleReplaceCurrent() {
+    if (!activeSearchMatch) {
+      setEditorMessage('Nenhuma ocorrência encontrada para substituir.');
+      return;
+    }
+    const { next, changed } = replaceSingleMatch(drafts, activeSearchMatch, replaceText);
+    if (!changed) {
+      setEditorMessage('O trecho já contém o texto de substituição.');
+      return;
+    }
+    onDraftsChange(next);
+    setEditorMessage(`1 ocorrência substituída no trecho #${activeSearchMatch.segmentIndex + 1}.`);
+  }
+
+  function handleReplaceAll() {
+    if (!findQuery) return;
+    const { next, replacements, segmentsChanged } = replaceAllMatches(drafts, findQuery, replaceText, { matchCase, wholeWord });
+    if (replacements === 0) {
+      setEditorMessage('Nenhuma ocorrência alterada.');
+      return;
+    }
+    onDraftsChange(next);
+    setEditorMessage(`${replacements} ocorrência(s) substituída(s) em ${segmentsChanged} trecho(s). Salve para gravar.`);
+  }
+
+  function handleApplyProjectGlossary() {
+    if (!project?.replacements?.length) return;
+    const applied = applyGlossaryCorrections(drafts, project.replacements);
+    if (applied.totalReplacements === 0) {
+      setEditorMessage('Nenhuma correção pendente do glossário do projeto.');
+      return;
+    }
+    onDraftsChange(applied.next);
+    setEditorMessage(
+      `Glossário do projeto (${project.name}) aplicado: ${applied.totalReplacements} alteração(ões) em ${applied.segmentsChanged} trecho(s). Salve para gravar.`,
+    );
+  }
 
   useEffect(() => {
     if (!speakerCounts.length) {
@@ -468,6 +587,19 @@ export const TranscriptEditor: React.FC<Props> = ({
                 ? `${pendingEdits.length} trecho(s) com alteração pendente`
                 : 'Nenhuma alteração pendente'}
             </span>
+            <button
+              type="button"
+              className={`${buttonClass} ${findOpen ? '!border-lauda-accent !bg-lauda-accent/10' : ''}`}
+              aria-pressed={findOpen}
+              onClick={() => {
+                const nextOpen = !findOpen;
+                setFindOpen(nextOpen);
+                if (nextOpen) requestAnimationFrame(() => findInputRef.current?.focus());
+              }}
+            >
+              <Search aria-hidden="true" size={13} />
+              Localizar / Substituir (Ctrl+H)
+            </button>
             <div className="flex items-center gap-2">
               <input
                 id={includeVttId}
@@ -505,6 +637,144 @@ export const TranscriptEditor: React.FC<Props> = ({
             </button>
           </div>
         </div>
+
+        {findOpen && (
+          <section
+            aria-label="Localizar e substituir na transcrição"
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setFindOpen(false);
+              }
+            }}
+            className="space-y-2 rounded-lg border border-lauda-accent/40 bg-lauda-surface/70 p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-xs text-lauda-ink">Localizar e substituir (Ctrl+F / Ctrl+H)</strong>
+              <button type="button" className={buttonClass} aria-label="Fechar localizar e substituir" onClick={() => setFindOpen(false)}>
+                <X aria-hidden="true" size={13} />
+                Fechar
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor={findInputId} className="block text-[11px] font-semibold text-lauda-inkSoft">
+                  Localizar
+                </label>
+                <input
+                  id={findInputId}
+                  ref={findInputRef}
+                  aria-label="Localizar na transcrição"
+                  type="text"
+                  className={`${fieldClass} !py-1.5 !text-xs`}
+                  placeholder="Palavra ou trecho..."
+                  value={findQuery}
+                  onChange={event => setFindQuery(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      stepSearchMatch(event.shiftKey ? -1 : 1);
+                    }
+                  }}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={replaceInputId} className="block text-[11px] font-semibold text-lauda-inkSoft">
+                  Substituir por
+                </label>
+                <input
+                  id={replaceInputId}
+                  ref={replaceInputRef}
+                  aria-label="Substituir por"
+                  type="text"
+                  className={`${fieldClass} !py-1.5 !text-xs`}
+                  placeholder="Novo texto..."
+                  value={replaceText}
+                  onChange={event => setReplaceText(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      handleReplaceCurrent();
+                    }
+                  }}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-teal-600"
+                    checked={matchCase}
+                    onChange={event => setMatchCase(event.target.checked)}
+                  />
+                  Diferenciar maiúsculas
+                </label>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-teal-600"
+                    checked={wholeWord}
+                    onChange={event => setWholeWord(event.target.checked)}
+                  />
+                  Palavra inteira
+                </label>
+                {findQuery && (
+                  <span role="status" className="text-[11px] font-semibold text-lauda-inkSoft">
+                    {searchResult.matches.length > 0
+                      ? `${safeMatchIdx + 1} de ${searchResult.matches.length} ocorrência(s) em ${searchResult.segmentCount} trecho(s)`
+                      : 'Nenhuma ocorrência encontrada'}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className={buttonClass} disabled={searchResult.matches.length === 0} onClick={() => stepSearchMatch(-1)}>
+                  Anterior
+                </button>
+                <button type="button" className={buttonClass} disabled={searchResult.matches.length === 0} onClick={() => stepSearchMatch(1)}>
+                  Próxima
+                </button>
+                <button type="button" className={buttonClass} disabled={!activeSearchMatch} onClick={handleReplaceCurrent}>
+                  Substituir
+                </button>
+                <button type="button" className={primaryClass} disabled={searchResult.matches.length === 0} onClick={handleReplaceAll}>
+                  Substituir todas
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {project && project.replacements.length > 0 && glossaryPreview && (
+          <section aria-label="Correções do Glossário do Projeto" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-lauda-line bg-lauda-surface/60 p-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="font-semibold text-lauda-ink">
+                Projeto {project.name} ·{' '}
+                {glossaryPreview.totalReplacements > 0
+                  ? `Prévia: ${glossaryPreview.totalReplacements} alteração(ões) em ${glossaryPreview.segmentsChanged} trecho(s)`
+                  : 'Nenhuma correção pendente do glossário neste rascunho'}
+              </p>
+              {glossaryPreview.totalReplacements > 0 && (
+                <p className="text-[11px] text-lauda-inkSoft">
+                  {glossaryPreview.perRule
+                    .filter(rule => rule.count > 0)
+                    .map(rule => `"${rule.wrong}" → "${rule.right}" (${rule.count}×)`)
+                    .join(' · ')}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={busy || saving || glossaryPreview.totalReplacements === 0}
+              onClick={handleApplyProjectGlossary}
+            >
+              <Sparkles aria-hidden="true" size={13} />
+              Aplicar correções do Glossário do Projeto
+            </button>
+          </section>
+        )}
 
         {mediaAvailable === false && (
           <p role="status" className="text-[11px] text-lauda-inkSoft">
@@ -561,6 +831,10 @@ export const TranscriptEditor: React.FC<Props> = ({
             const orig = segments[draft.index];
             const modified = isSegmentModified(orig, draft);
             const isActive = activeSegmentIndex === draft.index;
+            const segMatchCount = findOpen && findQuery
+              ? searchResult.matches.filter(m => m.segmentIndex === draft.index).length
+              : 0;
+            const isSearchFocused = activeSearchMatch?.segmentIndex === draft.index;
             const activeWordIdx = isActive ? findActiveWordIndex(orig?.words, mediaTime) : -1;
             const checkId = `${baseId}-seg-check-${draft.index}`;
             const speakerInputId = `${baseId}-seg-speaker-${draft.index}`;
@@ -573,9 +847,11 @@ export const TranscriptEditor: React.FC<Props> = ({
                 className={`space-y-2 rounded-lg border p-3 ${
                   isActive
                     ? 'border-l-4 border-l-lauda-accent border-lauda-accent bg-lauda-accent/10'
-                    : modified
-                      ? 'border-lauda-accent bg-lauda-surface/50'
-                      : 'border-lauda-line'
+                    : isSearchFocused
+                      ? 'border-amber-500 bg-amber-500/10'
+                      : modified
+                        ? 'border-lauda-accent bg-lauda-surface/50'
+                        : 'border-lauda-line'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -601,6 +877,11 @@ export const TranscriptEditor: React.FC<Props> = ({
                     {modified && (
                       <span className="rounded bg-lauda-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-lauda-accent">
                         Editado
+                      </span>
+                    )}
+                    {segMatchCount > 0 && (
+                      <span className="rounded bg-amber-300/60 px-1.5 py-0.5 text-[10px] font-semibold text-lauda-ink">
+                        {segMatchCount} ocorrência(s)
                       </span>
                     )}
                   </div>
@@ -671,6 +952,19 @@ export const TranscriptEditor: React.FC<Props> = ({
                     <label htmlFor={textInputId} className="block text-[11px] font-semibold text-lauda-inkSoft">
                       Fala do trecho {draft.index + 1}
                     </label>
+                    {segMatchCount > 0 && (
+                      <p aria-label={`Destaques da busca no trecho ${draft.index + 1}`} className="rounded bg-lauda-surface px-2 py-1 text-xs leading-relaxed">
+                        {splitTextWithHighlights(draft.text, findQuery, { matchCase, wholeWord }).map((part, pIdx) =>
+                          part.match ? (
+                            <mark key={pIdx} className="rounded bg-amber-300 px-0.5 text-slate-950">
+                              {part.text}
+                            </mark>
+                          ) : (
+                            <React.Fragment key={pIdx}>{part.text}</React.Fragment>
+                          ),
+                        )}
+                      </p>
+                    )}
                     <textarea
                       id={textInputId}
                       rows={2}

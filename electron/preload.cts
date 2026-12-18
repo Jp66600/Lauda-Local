@@ -7,6 +7,7 @@ function subscribe(channel: string, callback: (data: any) => void) {
 }
 const api: LaudaAPI = {
   getVoiceProfiles: () => ipcRenderer.invoke('get-voice-profiles'),
+  getProjects: () => ipcRenderer.invoke('get-projects'),
   videoAction: payload => ipcRenderer.invoke('video-action', payload),
   getPathForFile: file => webUtils.getPathForFile(file),
   selectFile: filters => ipcRenderer.invoke('select-file', filters),
@@ -34,6 +35,7 @@ const api: LaudaAPI = {
   openLogsFolder: () => ipcRenderer.invoke('open-logs-folder'),
   copyText: text => ipcRenderer.invoke('copy-text', text),
   listOllamaModels: () => ipcRenderer.invoke('list-ollama-models'),
+  listModelCatalog: options => ipcRenderer.invoke('list-model-catalog', options),
   getQueue: () => ipcRenderer.invoke('get-queue'), enqueueJobs: options => ipcRenderer.invoke('enqueue-jobs', options),
   startQueue: () => ipcRenderer.invoke('start-queue'), pauseJob: paused => ipcRenderer.invoke('pause-job', paused),
   pauseQueue: () => ipcRenderer.invoke('pause-queue'), reorderQueue: ids => ipcRenderer.invoke('reorder-queue', ids),

@@ -21,6 +21,8 @@ export interface JobOptions {
   asr_second_pass?: boolean; asr_review_model?: string; asr_review_logprob?: number;
   asr_review_no_speech?: number; asr_review_compression?: number;
   meeting_preset?: MeetingPreset | null;
+  /** RUN-43: snapshot imutável do projeto selecionado no momento do enfileiramento. */
+  project_snapshot?: ProjectSnapshot | null;
   /** RUN-36: nomes esperados por arquivo individual (entra no contexto ASR/resumo). */
   speaker_hints?: string[] | null;
   /** RUN-31: 1 a N entregas; sem ele, o plano nasce dos write_* (migração). */
@@ -126,12 +128,104 @@ export interface VoicePerson { id: string; name: string; embedding: number[] | n
 export interface MeetingPreset { id: string; name: string; participants: VoicePerson[] }
 export interface VoiceLibrary { version: 1; people: VoicePerson[]; presets: { id: string; name: string; person_ids: string[] }[] }
 export interface VoiceMatch { speaker: string; person_id: string | null; name: string | null; similarity: number; status: 'confirmed' | 'suggestion' | 'guest'; label: string; reviewed_name?: string | null; review_status?: 'accepted' | 'corrected' | 'mixed' }
+export interface ProjectReplacement { wrong: string; right: string }
+export interface ProjectEntry {
+  id: string;
+  name: string;
+  description: string;
+  keywords: string[];
+  replacements: ProjectReplacement[];
+  meeting_preset_id: string | null;
+}
+export type ProjectSnapshot = ProjectEntry;
+export interface ProjectLibrary { version: 1; projects: ProjectEntry[] }
+export interface ProjectMentionOccurrence {
+  segment_index: number;
+  segment_id?: number;
+  start: number;
+  end: number;
+  speaker: string | null;
+  count: number;
+  excerpt: string;
+}
+export interface ProjectKeywordMention {
+  keyword: string;
+  count: number;
+  timestamps: number[];
+  occurrences: ProjectMentionOccurrence[];
+}
+export interface DownloadLimitsConfig {
+  max_mb_per_sec: number;
+  min_free_gb: number;
+  max_retries: number;
+}
+export type ModelKind = 'asr-ctranslate2' | 'asr-onnx' | 'diarize-ecapa' | 'diarize-pyannote' | 'ollama';
+export interface AsrModelVariant {
+  kind: 'asr-ctranslate2' | 'asr-onnx';
+  repo: string;
+  installed: boolean;
+  size_bytes: number;
+  est_size_gb: number;
+  path: string;
+  supported?: boolean;
+}
+export interface AsrCatalogEntry {
+  id: string;
+  description: string;
+  recommended: boolean;
+  expected_device: 'cuda' | 'directml' | 'cpu';
+  device_badge: string;
+  est_ram_gb: number;
+  est_vram_gb: number;
+  reason: string;
+  ctranslate2: AsrModelVariant;
+  onnx: AsrModelVariant & { supported: boolean };
+}
+export interface DiarizationCatalogEntry {
+  id: 'ecapa' | 'pyannote';
+  kind: 'diarize-ecapa' | 'diarize-pyannote';
+  name: string;
+  repo: string;
+  installed: boolean;
+  size_bytes: number;
+  est_size_gb: number;
+  requires_token: boolean;
+  has_token: boolean;
+  runtime_available: boolean;
+  path: string;
+  description: string;
+}
+export interface OllamaInstalledModel {
+  name: string;
+  size_bytes: number | null;
+  modified_at: string;
+  parameter_size: string;
+  quantization_level: string;
+}
+export interface ModelCatalogResponse {
+  models_dir: string;
+  offline: boolean;
+  disk: { free_bytes: number | null; total_bytes: number | null; used_bytes: number };
+  asr: AsrCatalogEntry[];
+  diarization: DiarizationCatalogEntry[];
+  ollama: {
+    available: boolean;
+    host: string;
+    local: boolean;
+    reason: string;
+    installed_models: OllamaInstalledModel[];
+    recommendations?: OllamaRecommendations | null;
+  };
+}
 export interface Preferences {
   theme: 'auto' | 'claro' | 'escuro'; options: Partial<JobOptions>; limits: ResourceLimits;
+  download_limits?: DownloadLimitsConfig;
   ollama_model?: string; ollama_think?: ThinkLevel; open_folder?: boolean;
   history_max_entries?: number;
   /** Último preset escolhido; o snapshot com vetores só existe no item da fila. */
   meeting_preset_id?: string;
+  /** RUN-43: último projeto escolhido; o snapshot imutável fica no item da fila. */
+  project_id?: string;
   /** RUN-36: notificação nativa do Windows ao concluir/falhar trabalho. */
   notify_on_complete?: boolean;
   [key: string]: unknown;
@@ -210,6 +304,7 @@ export interface OutputFileEntry { path: string; name: string; type: string; rel
 export interface OutputWork {
   id: string; title: string; dataPath?: string; date?: string; duration?: number;
   status: string; artifacts: OutputFileEntry[]; history?: HistoryItem;
+  projectId?: string | null; projectName?: string | null;
 }
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
 export interface OutputSpeechWord { start: number; end: number; word: string; probability?: number | null }
@@ -249,6 +344,8 @@ export interface OutputDataSummary {
   videoPlanEntries?: OutputPlanEntry[];
   asrReviews?: AsrReview[];
   voiceMatches?: VoiceMatch[];
+  project?: ProjectSnapshot | null;
+  projectMentions?: ProjectKeywordMention[];
 }
 export interface AsrReview {
   segment_index: number; start: number; end: number; reasons: string[];
@@ -306,6 +403,7 @@ export interface HistoryItem {
   name: string; path: string; output_dir: string; processed_at: string; duration_seconds?: number;
   language?: string; model: string; device: string; status: string; detail?: string;
   coverage?: number; confidence?: number; realtime_factor?: number; report_path?: string; transcript_path?: string; data_path?: string;
+  project_id?: string; project_name?: string;
 }
 export type HistoryImportMode = 'merge' | 'replace';
 export interface HistoryExportBundle {
@@ -503,13 +601,23 @@ export interface VideoClipRequest {
   video_style?: VideoSubtitleStyle;
   density?: JobOptions['subtitle_density'];
 }
-export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'rename-job' | 'export-video-clip';
-export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
+export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'install-model' | 'uninstall-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'projects' | 'rename-job' | 'export-video-clip';
+export interface TaskProgress {
+  action: TaskAction;
+  fraction: number | null;
+  message: string;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  speed_bps?: number;
+  eta_seconds?: number | null;
+  indeterminate?: boolean;
+}
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface MediaInputInfo { path: string; kind: 'Áudio' | 'Vídeo'; sizeBytes: number | null }
 export interface LaudaAPI {
   getMediaInfo(paths: string[]): Promise<MediaInputInfo[]>;
   getVoiceProfiles(): Promise<VoiceLibrary>;
+  getProjects(): Promise<ProjectLibrary>;
   videoAction(payload: Record<string, unknown>): Promise<Record<string, any>>;
   getPathForFile(file: File): string;
   selectFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
@@ -553,4 +661,5 @@ export interface LaudaAPI {
   openLogsFolder(): Promise<boolean>;
   copyText(text: string): Promise<void>;
   listOllamaModels(): Promise<{ models: string[]; available: boolean; reason?: string; diagnosis?: Record<string, any> }>;
+  listModelCatalog(options?: Partial<JobOptions>): Promise<ModelCatalogResponse>;
 }

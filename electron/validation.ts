@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
+import { parseProjectLibrary, parseProjectSnapshot, parseProjectTask } from './projects.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
 import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
-import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { DownloadLimitsConfig, HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, ModelKind, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
 import { formatLocalTimeOfDay, MAX_IDLE_MINUTES, normalizeDaysOfWeek, parseTimeOfDay } from './schedule-rules.js';
@@ -51,6 +52,7 @@ OPTION_BOOLEANS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('asr_review_model');
 ALLOWED_OPTION_KEYS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('meeting_preset');
+ALLOWED_OPTION_KEYS.add('project_snapshot');
 ALLOWED_OPTION_KEYS.add('speaker_hints');
 ALLOWED_OPTION_KEYS.add('output_plan');
 ALLOWED_OPTION_KEYS.add('video_style');
@@ -59,7 +61,10 @@ ALLOWED_OPTION_KEYS.add('retry_outputs');
 OPTION_BOOLEANS.add('retry_video');
 ALLOWED_OPTION_KEYS.add('retry_video');
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
-const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id', 'notify_on_complete']);
+const ALLOWED_DOWNLOAD_LIMIT_KEYS = new Set(['max_mb_per_sec', 'min_free_gb', 'max_retries']);
+const ALLOWED_MODEL_KINDS = new Set<ModelKind>(['asr-ctranslate2', 'asr-onnx', 'diarize-ecapa', 'diarize-pyannote', 'ollama']);
+const ONNX_MODEL_CHOICES = new Set(['tiny', 'base', 'small', 'large-v3-turbo']);
+const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'download_limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id', 'project_id', 'notify_on_complete']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
 const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule']);
 const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs', 'deliveries', 'startedAt', 'finishedAt', 'progressMeta']);
@@ -71,12 +76,15 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
-const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'rename-job', 'export-video-clip']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'install-model', 'uninstall-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'projects', 'rename-job', 'export-video-clip']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
+  projects: new Set(['operation', 'id', 'name', 'description', 'keywords', 'replacements', 'meeting_preset_id', 'data_path', 'project_id']),
   backfill: new Set(['output_dir', 'data_path', 'formats', 'density']),
   benchmark: new Set(['options']),
-  'pull-model': new Set(['model', 'options']),
+  'pull-model': new Set(['model', 'options', 'download_limits']),
+  'install-model': new Set(['kind', 'model', 'options', 'download_limits']),
+  'uninstall-model': new Set(['kind', 'model', 'options']),
   'plan-migration': new Set(['old_root', 'new_root', 'media_dirs', 'auto_title', 'move_original', 'options']),
   'apply-migration': new Set(['planToken']),
   'edit-transcript': new Set(['subtitle_cues', 'expected_revision', 'data_path', 'expected_segment_count', 'edits', 'speaker_renames', 'include_vtt', 'density']),
@@ -141,6 +149,24 @@ function parseLimits(value: unknown): ResourceLimits {
   return structuredClone(limits) as ResourceLimits;
 }
 
+export function parseDownloadLimits(value: unknown): DownloadLimitsConfig {
+  const limits = object(value, 'Limites de download inválidos.');
+  assertKnownKeys(limits, ALLOWED_DOWNLOAD_LIMIT_KEYS, 'limites de download');
+  const maxMbps = limits.max_mb_per_sec ?? 0;
+  const minFreeGb = limits.min_free_gb ?? 1;
+  const maxRetries = limits.max_retries ?? 2;
+  if (typeof maxMbps !== 'number' || !Number.isFinite(maxMbps) || maxMbps < 0 || maxMbps > 10_000) {
+    throw new Error('Limite de velocidade inválido (0 a 10000 MB/s).');
+  }
+  if (typeof minFreeGb !== 'number' || !Number.isFinite(minFreeGb) || minFreeGb < 0 || minFreeGb > 1000) {
+    throw new Error('Espaço mínimo livre inválido (0 a 1000 GB).');
+  }
+  if (typeof maxRetries !== 'number' || !Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 5) {
+    throw new Error('Número máximo de tentativas inválido (0 a 5).');
+  }
+  return { max_mb_per_sec: maxMbps, min_free_gb: minFreeGb, max_retries: maxRetries };
+}
+
 function parseOutputsMap(value: unknown, label: string): Record<string, string> {
   const outputs = object(value, `Mapa inválido: ${label}`);
   const entries = Object.entries(outputs);
@@ -194,6 +220,7 @@ export function parseOptions(value: unknown, partial = false, { allowOllamaHostR
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Opções excedem o tamanho permitido.');
   assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
   if (data.meeting_preset != null) parseMeetingPreset(data.meeting_preset);
+  if (data.project_snapshot != null) parseProjectSnapshot(data.project_snapshot);
   if (data.speaker_hints !== undefined) parseSpeakerHints(data.speaker_hints);
   if (data.video_style != null) normalizeVideoStyle(data.video_style);
   if (data.output_plan != null) normalizeOutputPlan(data.output_plan, OPTION_ENUMS.subtitle_density.includes(data.subtitle_density) ? data.subtitle_density : 'equilibrada');
@@ -263,8 +290,10 @@ export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false }
   if (data.theme !== undefined && !['auto', 'claro', 'escuro'].includes(data.theme)) throw new Error('Tema inválido.');
   if (data.open_folder !== undefined) parseBoolean(data.open_folder, 'open_folder');
   if (data.notify_on_complete !== undefined) parseBoolean(data.notify_on_complete, 'notify_on_complete');
+  if (data.download_limits !== undefined) parseDownloadLimits(data.download_limits);
   if (data.history_max_entries !== undefined) normalizeHistoryRetention(data.history_max_entries);
   if (data.meeting_preset_id !== undefined) string(data.meeting_preset_id, 'meeting_preset_id', 128, { singleLine: true });
+  if (data.project_id !== undefined) string(data.project_id, 'project_id', 128, { singleLine: true });
   const options = data.options === undefined ? undefined : parseOptions(data.options, true, { allowOllamaHostReset: !allowLegacyDiskKeys });
   if (allowLegacyDiskKeys) {
     if (data.job !== undefined) object(data.job, 'Preferências legadas (job) inválidas.');
@@ -429,11 +458,22 @@ export function parseTaskEvent(value: unknown): Record<string, any> {
   assertMaxJsonBytes(data, MAX_TASK_EVENT_BYTES, 'Evento de manutenção excede o tamanho permitido.');
   if (!['task-progress', 'task-done', 'error'].includes(data.t)) throw new Error('Evento de manutenção inválido.');
   if (data.t === 'task-progress') {
-    assertKnownKeys(data, new Set(['t', 'fraction', 'message']), 'evento de progresso de manutenção');
+    assertKnownKeys(
+      data,
+      new Set(['t', 'fraction', 'message', 'downloaded_bytes', 'total_bytes', 'speed_bps', 'eta_seconds', 'indeterminate', 'substage', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']),
+      'evento de progresso de manutenção',
+    );
     if (data.fraction !== undefined && data.fraction !== null && (typeof data.fraction !== 'number' || !Number.isFinite(data.fraction) || data.fraction < 0 || data.fraction > 1)) {
       throw new Error('Progresso de manutenção inválido.');
     }
     if (data.message !== undefined) string(data.message, 'message', 100_000);
+    for (const byteKey of ['downloaded_bytes', 'total_bytes', 'speed_bps', 'eta_seconds'] as const) {
+      if (data[byteKey] !== undefined && data[byteKey] !== null) {
+        if (typeof data[byteKey] !== 'number' || !Number.isFinite(data[byteKey]) || data[byteKey] < 0) {
+          throw new Error(`Métrica de progresso inválida: ${byteKey}`);
+        }
+      }
+    }
   if (data.substage !== undefined) string(data.substage, 'substage', 128, { nonEmpty: true, singleLine: true });
   if (data.indeterminate !== undefined) parseBoolean(data.indeterminate, 'indeterminate');
   for (const numKey of ['audio_pos', 'audio_total', 'speed_x'] as const) {
@@ -451,6 +491,7 @@ export function parseTaskEvent(value: unknown): Record<string, any> {
     const result = object(data.result, 'Resultado de manutenção inválido.') as TaskResult;
     parseBoolean(result.ok, 'result.ok');
     if (result.library !== undefined) parseVoiceLibrary(result.library);
+    if (result.project_library !== undefined) parseProjectLibrary(result.project_library);
   } else {
     assertKnownKeys(data, new Set(['t', 'message', 'kind']), 'erro de manutenção');
     if (data.message !== undefined) string(data.message, 'message', 100_000);
@@ -476,6 +517,7 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
   assertMaxJsonBytes(data, MAX_TASK_EVENT_BYTES, `Resposta de ${action} excede o tamanho permitido.`);
   if (data.t === 'error') return data;
   if (action === 'voices') parseVoiceLibrary(data.library);
+  if (action === 'projects') parseProjectLibrary(data.library);
   if (action === 'video') return data;
   if (action === 'models') {
     if (!Array.isArray(data.models) || typeof data.available !== 'boolean') {
@@ -491,6 +533,11 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
       parseBoolean(diagnosis.available, 'diagnosis.available');
       if (!Array.isArray(diagnosis.loaded) || !Array.isArray(diagnosis.models)) throw new Error('Modelos do diagnóstico inválidos.');
       for (const item of diagnosis.loaded) object(item, 'Modelo carregado inválido.');
+    }
+  } else if (action === 'model-catalog') {
+    string(data.models_dir, 'models_dir', 4096, { nonEmpty: true, singleLine: true });
+    if (!Array.isArray(data.asr) || !Array.isArray(data.diarization) || typeof data.ollama !== 'object' || !data.ollama) {
+      throw new Error('Resposta inválida do catálogo de modelos.');
     }
   } else if (action === 'hardware') {
     if (typeof data.cpu_count !== 'number' || !Number.isFinite(data.cpu_count)) {
@@ -580,6 +627,7 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
   assertMaxJsonBytes(payload, maxBytes, 'Payload da operação excede o tamanho permitido.');
   assertKnownKeys(payload, ALLOWED_TASK_PAYLOAD_KEYS[typedAction], `operação ${typedAction}`);
   if (typedAction === 'voice-profiles') return { action: typedAction, payload: parseVoiceTask(payload) };
+  if (typedAction === 'projects') return { action: typedAction, payload: parseProjectTask(payload) };
 
   if (typedAction === 'export-video-clip') {
     const dataPath = parseMediaStreamRequest(payload.data_path);
@@ -648,6 +696,24 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
     if (/\s/.test(model)) throw new Error('Nome de modelo Ollama inválido.');
     const out: Record<string, unknown> = { model };
     if (payload.options !== undefined) out.options = parseOptions(payload.options, true);
+    if (payload.download_limits !== undefined) out.download_limits = parseDownloadLimits(payload.download_limits);
+    return { action: typedAction, payload: out };
+  }
+
+  if (typedAction === 'install-model' || typedAction === 'uninstall-model') {
+    const kind = string(payload.kind, 'kind', 64, { nonEmpty: true, singleLine: true }).trim() as ModelKind;
+    if (!ALLOWED_MODEL_KINDS.has(kind)) throw new Error(`Tipo de modelo inválido: ${kind}`);
+    const model = string(payload.model, 'model', 256, { nonEmpty: true, singleLine: true }).trim();
+    if (/\s/.test(model)) throw new Error(`Nome de modelo inválido: ${model}`);
+    if (kind === 'asr-ctranslate2' && !MODEL_CHOICES.has(model)) throw new Error(`Modelo Whisper inválido: ${model}`);
+    if (kind === 'asr-onnx' && !ONNX_MODEL_CHOICES.has(model)) throw new Error(`Modelo ONNX inválido: ${model}`);
+    if (kind === 'diarize-ecapa' && model !== 'ecapa') throw new Error(`Modelo ECAPA inválido: ${model}`);
+    if (kind === 'diarize-pyannote' && model !== 'pyannote') throw new Error(`Modelo pyannote inválido: ${model}`);
+    const out: Record<string, unknown> = { kind, model };
+    if (payload.options !== undefined) out.options = parseOptions(payload.options, true);
+    if (typedAction === 'install-model' && payload.download_limits !== undefined) {
+      out.download_limits = parseDownloadLimits(payload.download_limits);
+    }
     return { action: typedAction, payload: out };
   }
 

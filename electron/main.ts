@@ -8,7 +8,7 @@ import readline from 'node:readline';
 import { readMediaInfo } from './media-info.js';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { groupOutputWorks, historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
+import { groupOutputWorks, historyItems, hydrateWorkProjectsAsync, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
 import { extractAudioClip, resolveMediaSourceForData } from './audio-clip.js';
 import { isKnownWorkDataPath, MediaStreamServer } from './media-stream.js';
 import {
@@ -114,6 +114,7 @@ let quitAfterWork = false;
 let taskWorker: { worker: ReturnType<typeof startBackend>; action: TaskAction; cancelled: boolean } | null = null;
 const migrationPlans = new Map<string, unknown>();
 const DEFAULT_LIMITS = { cpu_percent: 60, ram_percent: 50, gpu_percent: 60, vram_percent: 80 };
+const DEFAULT_DOWNLOAD_LIMITS = { max_mb_per_sec: 0, min_free_gb: 1, max_retries: 2 };
 const mediaSuffixes = new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg','.opus','.wma','.aiff','.mp4','.mkv','.webm','.mov','.avi','.m4v','.mpg','.mpeg','.wmv','.ts']);
 const mediaFilters = [{ name: 'Áudio e vídeo', extensions: [...mediaSuffixes].map(ext => ext.slice(1)) }, { name: 'Todos', extensions: ['*'] }];
 const windowsScheduler = new WindowsQueueScheduler(USER_DIR, process.execPath, [...(app.isPackaged ? [] : [APP_ROOT]), `--lauda-profile-dir=${USER_DIR}`], ROOT_DIR);
@@ -165,7 +166,7 @@ function resolveVisibleJobFolder(outputs?: Record<string, string>, deliveries?: 
 function prefs(): Preferences {
   const saved = readJson(PREFS_PATH, {});
   parsePreferences(saved, { allowLegacyDiskKeys: true });
-  const merged = mergePrefs({ theme: 'auto', notify_on_complete: true, limits: DEFAULT_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
+  const merged = mergePrefs({ theme: 'auto', notify_on_complete: true, limits: DEFAULT_LIMITS, download_limits: DEFAULT_DOWNLOAD_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
   if (!hasExplicitOutputConfig(merged.options)) {
     merged.options = {
       ...merged.options,
@@ -185,7 +186,7 @@ function savePrefs(patch: Partial<Preferences>) {
   const cleanPatch = parsePreferences(patch, { allowLegacyDiskKeys: false });
   updateJson(PREFS_PATH, {}, saved => {
     parsePreferences(saved, { allowLegacyDiskKeys: true });
-    const merged = mergePrefs(mergePrefs({ theme:'auto', notify_on_complete: true, limits:DEFAULT_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
+    const merged = mergePrefs(mergePrefs({ theme:'auto', notify_on_complete: true, limits:DEFAULT_LIMITS, download_limits:DEFAULT_DOWNLOAD_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
     if (cleanPatch.options?.ollama_host === '') delete merged.options.ollama_host;
     return merged;
   });
@@ -575,8 +576,36 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
         },
       };
     }
+    if (action === 'install-model' || action === 'pull-model' || action === 'uninstall-model') {
+      const saved = prefs();
+      const rawDl = (payload.download_limits && typeof payload.download_limits === 'object') ? payload.download_limits as Record<string, unknown> : {};
+      payload = {
+        ...payload,
+        options: {
+          ...saved.options,
+          ...(typeof payload.options === 'object' && payload.options ? payload.options : {}),
+        },
+        ...(action === 'uninstall-model' ? {} : {
+          download_limits: {
+            ...(saved.download_limits ?? DEFAULT_DOWNLOAD_LIMITS),
+            ...rawDl,
+          },
+        }),
+      };
+    }
     const worker = startBackend('task', { action, payload }, event => {
-      if (event.t === 'task-progress') send('task-progress', { action, fraction: event.fraction ?? null, message: event.message });
+      if (event.t === 'task-progress') {
+        send('task-progress', {
+          action,
+          fraction: event.fraction ?? null,
+          message: event.message,
+          ...(event.downloaded_bytes !== undefined ? { downloaded_bytes: event.downloaded_bytes } : {}),
+          ...(event.total_bytes !== undefined ? { total_bytes: event.total_bytes } : {}),
+          ...(event.speed_bps !== undefined ? { speed_bps: event.speed_bps } : {}),
+          ...(event.eta_seconds !== undefined ? { eta_seconds: event.eta_seconds } : {}),
+          ...(event.indeterminate !== undefined ? { indeterminate: event.indeterminate } : {}),
+        });
+      }
       if (event.t === 'task-done') { result = event.result; received = true; }
       if (event.t === 'error') { result = { ok: false, error: event.message }; received = true; }
     });
@@ -590,6 +619,20 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
       return { ...publicResult, planToken: token };
     }
     if (planToken) migrationPlans.delete(planToken);
+    if (action === 'projects' && payload.operation === 'assign-job-project' && result.ok && typeof result.data_path === 'string') {
+      const assigned = (result.project && typeof result.project === 'object' ? result.project : null) as { id?: string; name?: string } | null;
+      updateJson(HISTORY_PATH, [], raw => {
+        if (!Array.isArray(raw)) return raw;
+        return raw.map(entry => {
+          if (!entry || typeof entry !== 'object' || entry.data_path !== result.data_path) return entry;
+          return {
+            ...entry,
+            project_id: assigned?.id || '',
+            project_name: assigned?.name || '',
+          };
+        });
+      });
+    }
     if (action === 'rename-job' && result.ok && typeof result.title === 'string' && typeof result.data_path === 'string') {
       const outputs = (result.outputs && typeof result.outputs === 'object' ? result.outputs : {}) as Record<string, string>;
       updateJson(HISTORY_PATH, [], raw => {
@@ -799,7 +842,9 @@ handle('delete-checkpoints', rawKeys => {
   idle();
   return deleteCheckpoints(CHECKPOINTS_DIR, parseCheckpointKeys(rawKeys));
 });
-handle('get-hardware-info', options => info('hardware', options === undefined ? {} : parseOptions(options, true))); handle('list-ollama-models', () => info('models'));
+handle('get-hardware-info', options => info('hardware', options === undefined ? {} : parseOptions(options, true)));
+handle('list-ollama-models', () => info('models'));
+handle('list-model-catalog', options => info('model-catalog', options === undefined ? {} : parseOptions(options, true)));
 async function scanOutputs(dir: unknown, rawOptions: unknown, grouped = false) {
   const targetDir = absolute(dir);
   scannedOutputDirs.add(targetDir);
@@ -810,7 +855,9 @@ async function scanOutputs(dir: unknown, rawOptions: unknown, grouped = false) {
   outputScans.set(scanKey, controller);
   try {
     const files = await outputFilesAsync(targetDir, { signal: controller.signal, extensions: options?.extensions });
-    return grouped ? groupOutputWorks(files, historyItems(readJson(HISTORY_PATH, []))) : files;
+    if (!grouped) return files;
+    const works = groupOutputWorks(files, historyItems(readJson(HISTORY_PATH, [])));
+    return await hydrateWorkProjectsAsync(works, { signal: controller.signal });
   } catch (error: any) {
     if (error?.name === 'AbortError' || controller.signal.aborted) return [];
     throw error;
@@ -933,6 +980,7 @@ handle('confirm-close', allowClose => {
 });
 handle('run-task', task);
 handle('get-voice-profiles', async () => (await info('voices')).library);
+handle('get-projects', async () => (await info('projects')).library);
 handle('video-action', async raw => {
   const payload = parseVideoActionPayload(raw);
   if (payload.op !== 'editor-frame') return info('video', payload);
@@ -944,7 +992,17 @@ handle('video-action', async raw => {
 });
 handle('cancel-task', () => {
   if (taskWorker?.action === 'export-video-clip') return taskWorker.worker.requestCancel();
-  if (!taskWorker || !['pull-model', 'benchmark', 'plan-migration'].includes(taskWorker.action)) return false;
+  if (taskWorker && (taskWorker.action === 'install-model' || taskWorker.action === 'pull-model')) {
+    const activeWorker = taskWorker;
+    activeWorker.cancelled = true;
+    activeWorker.worker.requestCancel();
+    const forceTimer = setTimeout(() => {
+      if (taskWorker === activeWorker) void terminateTree(activeWorker.worker.process);
+    }, 3000);
+    forceTimer.unref();
+    return true;
+  }
+  if (!taskWorker || !['benchmark', 'plan-migration'].includes(taskWorker.action)) return false;
   taskWorker.cancelled = true;
   void terminateTree(taskWorker.worker.process);
   return true;

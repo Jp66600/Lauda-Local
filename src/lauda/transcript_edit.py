@@ -244,6 +244,10 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
             duration=result.probe.duration,
             top_n=top_n,
         )
+        if result.project is not None:
+            from .projects import detect_keyword_mentions
+
+            result.project_mentions = detect_keyword_mentions(result.segments, result.project)
 
         stem = data_path.name[: -len(".data.json")]
         archive._ZIPS.pop(str(data_path), None)

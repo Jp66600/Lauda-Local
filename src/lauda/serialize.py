@@ -87,6 +87,8 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
         "deliveries": [dict(item) for item in result.deliveries],
         "subject": result.subject,
         "file_stem": result.file_stem,
+        **({"project": result.project} if result.project is not None else {}),
+        **({"project_mentions": list(result.project_mentions)} if result.project_mentions else {}),
     }
 
 
@@ -255,6 +257,29 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
     if type(file_stem) is not str:
         raise ValueError("Resultado JSON inválido: file_stem deve ser string.")
 
+    raw_project = payload.get("project")
+    if raw_project is not None:
+        from .projects import validate_snapshot as validate_project_snapshot
+
+        project = validate_project_snapshot(raw_project)
+    else:
+        project = None
+
+    raw_mentions = _expect_list(payload.get("project_mentions"), "project_mentions")
+    project_mentions: list[dict[str, Any]] = []
+    for entry in raw_mentions:
+        count = entry.get("count") if isinstance(entry, dict) else None
+        if (
+            not isinstance(entry, dict)
+            or type(entry.get("keyword")) is not str
+            or type(count) is not int
+            or count < 0
+            or not isinstance(entry.get("timestamps", []), list)
+            or not isinstance(entry.get("occurrences", []), list)
+        ):
+            raise ValueError("Resultado JSON inválido: project_mentions.")
+        project_mentions.append(dict(entry))
+
     return JobResult(
         source=_build(SourceInfo, _expect_dict(payload.get("source"), "source")),
         probe=probe,
@@ -274,6 +299,8 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         deliveries=[dict(item) for item in deliveries],
         subject=subject,
         file_stem=file_stem,
+        project=project,
+        project_mentions=project_mentions,
     )
 
 

@@ -9,6 +9,7 @@ Regras:
 
 from __future__ import annotations
 
+import copy
 import logging
 import platform
 import shutil
@@ -260,6 +261,11 @@ def process_media(
         processing=processing,
         language=LanguageInfo(source="manual" if options.language_code else "auto"),
         diagnostics=AudioDiagnostics(),
+        project=(
+            copy.deepcopy(options.project_snapshot)
+            if options.project_snapshot is not None
+            else None
+        ),
     )
 
     # ------------------------------------------------------ ponto de retomada --
@@ -539,6 +545,10 @@ def process_media(
         duration=probe.duration,
         top_n=options.top_words,
     )
+    if result.project is not None:
+        from .projects import detect_keyword_mentions
+
+        result.project_mentions = detect_keyword_mentions(result.segments, result.project)
 
     # ----------------------------------------------------------------- visual --
     if options.visual:
