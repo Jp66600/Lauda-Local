@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseVoiceMatches } from './voices.js';
-import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment, OutputWork, HistoryItem } from './contracts.js';
+import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment, OutputSpeechWord, OutputWork, HistoryItem } from './contracts.js';
 
 const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i;
 
@@ -135,7 +135,11 @@ async function existingRegularFile(candidate: unknown): Promise<string | null> {
   return null;
 }
 
-export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDataSummary | null> {
+export async function readOutputSummaryAsync(
+  dataPath: string,
+  options: { includeWords?: boolean } = {},
+): Promise<OutputDataSummary | null> {
+  const includeWords = Boolean(options.includeWords);
   try {
     const raw = await fs.promises.readFile(dataPath, 'utf8');
     const data = JSON.parse(raw);
@@ -143,13 +147,38 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
     const segments: OutputSpeechSegment[] = Array.isArray(data.segments)
       ? data.segments
           .filter((seg: any) => seg && typeof seg === 'object' && typeof seg.text === 'string')
-          .map((seg: any) => ({
-            ...(typeof seg.id === 'number' && Number.isInteger(seg.id) && seg.id >= 0 ? { id: seg.id } : {}),
-            start: typeof seg.start === 'number' && Number.isFinite(seg.start) ? seg.start : 0,
-            end: typeof seg.end === 'number' && Number.isFinite(seg.end) ? seg.end : 0,
-            text: seg.text,
-            ...(typeof seg.speaker === 'string' || seg.speaker === null ? { speaker: seg.speaker } : {}),
-          }))
+          .map((seg: any) => {
+            const words: OutputSpeechWord[] =
+              includeWords && Array.isArray(seg.words)
+                ? seg.words
+                    .filter(
+                      (word: any) =>
+                        word &&
+                        typeof word === 'object' &&
+                        typeof word.word === 'string' &&
+                        typeof word.start === 'number' &&
+                        Number.isFinite(word.start) &&
+                        typeof word.end === 'number' &&
+                        Number.isFinite(word.end),
+                    )
+                    .map((word: any) => ({
+                      start: word.start,
+                      end: word.end,
+                      word: word.word,
+                      ...(typeof word.probability === 'number' && Number.isFinite(word.probability)
+                        ? { probability: word.probability }
+                        : {}),
+                    }))
+                : [];
+            return {
+              ...(typeof seg.id === 'number' && Number.isInteger(seg.id) && seg.id >= 0 ? { id: seg.id } : {}),
+              start: typeof seg.start === 'number' && Number.isFinite(seg.start) ? seg.start : 0,
+              end: typeof seg.end === 'number' && Number.isFinite(seg.end) ? seg.end : 0,
+              text: seg.text,
+              ...(typeof seg.speaker === 'string' || seg.speaker === null ? { speaker: seg.speaker } : {}),
+              ...(words.length > 0 ? { words } : {}),
+            };
+          })
       : [];
     const zip = typeof data.outputs?.zip === 'string' ? data.outputs.zip : '';
     const diarization = normalizeOutputDiarization(data.diarization);

@@ -9,7 +9,8 @@ import { readMediaInfo } from './media-info.js';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { groupOutputWorks, historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
-import { extractAudioClip } from './audio-clip.js';
+import { extractAudioClip, resolveMediaSourceForData } from './audio-clip.js';
+import { isKnownWorkDataPath, MediaStreamServer } from './media-stream.js';
 import {
   applyHistoryRetention,
   buildHistoryImportPreview,
@@ -43,8 +44,10 @@ import {
   parseJobId,
   parseLogCursor,
   parseMediaPaths,
+  parseMediaStreamRequest,
   parseOptions,
   parseOutputFilesOptions,
+  parseOutputSummaryOptions,
   parsePreferences,
   parseReorderIds,
   parseScanKey,
@@ -275,6 +278,8 @@ function startBackend(action: string, payload: unknown, event: (value: any) => v
   };
 }
 const outputScans = new Map<string, AbortController>();
+const scannedOutputDirs = new Set<string>();
+const mediaStreamServer = new MediaStreamServer();
 function cancelAllOutputScans() {
   for (const controller of outputScans.values()) controller.abort();
   outputScans.clear();
@@ -587,6 +592,7 @@ function haltAllWork(label: string, error: unknown) {
 let quittingCleaned = false;
 app.on('will-quit', event => {
   cancelAllOutputScans();
+  void mediaStreamServer.close();
   queuePersistence.flush(false);
   queuePersistence.dispose();
   queue.dispose();
@@ -604,6 +610,7 @@ process.on('unhandledRejection', error => haltAllWork('Rejeição no processo pr
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     cancelAllOutputScans();
+    void mediaStreamServer.close();
     queuePersistence.flush(false);
     queuePersistence.dispose();
     queue.dispose();
@@ -704,6 +711,7 @@ handle('delete-checkpoints', rawKeys => {
 handle('get-hardware-info', options => info('hardware', options === undefined ? {} : parseOptions(options, true))); handle('list-ollama-models', () => info('models'));
 async function scanOutputs(dir: unknown, rawOptions: unknown, grouped = false) {
   const targetDir = absolute(dir);
+  scannedOutputDirs.add(targetDir);
   const options = parseOutputFilesOptions(rawOptions);
   const scanKey = options?.scanKey || '__default__';
   outputScans.get(scanKey)?.abort();
@@ -726,10 +734,47 @@ handle('cancel-output-files', rawKey => {
   outputScans.get(key)?.abort();
   outputScans.delete(key);
 });
-handle('read-output-summary', file => readOutputSummaryAsync(absolute(file)));
+handle('read-output-summary', (file, options) => readOutputSummaryAsync(absolute(file), parseOutputSummaryOptions(options)));
+function collectKnownWorkRoots(): string[] {
+  const roots = new Set<string>([OUTPUT_DIR]);
+  const addRoot = (candidate: unknown) => {
+    if (typeof candidate === 'string' && candidate.trim() && path.isAbsolute(candidate)) {
+      roots.add(path.resolve(candidate));
+    }
+  };
+  try { addRoot(prefs().options?.output_dir); } catch { /* ignore */ }
+  for (const dir of scannedOutputDirs) addRoot(dir);
+  try {
+    for (const item of historyItems(readJson(HISTORY_PATH, []))) {
+      addRoot(item.output_dir);
+      if (typeof item.report_path === 'string' && path.isAbsolute(item.report_path)) addRoot(path.dirname(item.report_path));
+      if (typeof item.transcript_path === 'string' && path.isAbsolute(item.transcript_path)) addRoot(path.dirname(item.transcript_path));
+    }
+  } catch { /* ignore */ }
+  for (const item of queue.snapshot().items) {
+    addRoot(item.options?.output_dir);
+    if (item.outputs) {
+      for (const outputPath of Object.values(item.outputs)) {
+        if (typeof outputPath === 'string' && path.isAbsolute(outputPath)) addRoot(path.dirname(outputPath));
+      }
+    }
+  }
+  return [...roots];
+}
 handle('read-audio-clip', raw => {
   const req = parseAudioClipRequest(raw);
   return extractAudioClip(req.dataPath, req.start, req.end, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+});
+handle('open-media-stream', async raw => {
+  const dataPath = parseMediaStreamRequest(raw);
+  if (!isKnownWorkDataPath(dataPath, collectKnownWorkRoots())) {
+    throw new Error('Acesso negado: o arquivo não pertence a um trabalho conhecido.');
+  }
+  const mediaPath = await resolveMediaSourceForData(dataPath);
+  if (!mediaPath) {
+    return { ok: false, error: 'Arquivo de mídia original não encontrado no disco.' };
+  }
+  return mediaStreamServer.registerMedia(mediaPath);
 });
 handle('read-file', file => fs.promises.readFile(absolute(file), 'utf8'));
 handle('open-path', async file => (await shell.openPath(absolute(file))) === '');

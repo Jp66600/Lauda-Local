@@ -1,4 +1,5 @@
 import { checkRun37 } from './desktop-smoke-run37.mjs';
+import { checkRun42 } from './desktop-smoke-run42.mjs';
 
 async function openSection(ui, label) {
   const section = { 'Relatório': 'Visão geral e Resumo', 'Transcrição': 'Transcrição', 'Legendas': 'Legendas' }[label];
@@ -70,6 +71,7 @@ const run34 = process.argv.includes('--run34');
 const run35 = process.argv.includes('--run35');
 const run37 = process.argv.includes('--run37');
 const run36 = process.argv.includes('--run36');
+const run42 = process.argv.includes('--run42');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36;
 const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
@@ -201,6 +203,7 @@ try {
   if (run35) report.run35 = await checkRun35({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run37) report.run37 = await checkRun37({ temporary, media, launch, connect, terminateTree, until });
   if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until });
+  if (run42) report.run42 = await checkRun42({ temporary, launch, connect, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
     const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
@@ -2583,9 +2586,9 @@ write_archive(paths)
     await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar').click()`);
     await until(() => ui27(`Boolean(document.querySelector('button[aria-label^="Ouvir trecho 1"]'))`), 'editor aberto');
 
-    // 1) Ouve o trecho 1 e confirma <audio> com duração válida carregado via blob:.
+    // 1) Ouve o trecho 1 e confirma <audio> contínuo carregado via streaming local autenticado.
     await ui27(`document.querySelector('button[aria-label^="Ouvir trecho 1"]').click()`);
-    await until(() => ui27(`(() => { const a = document.querySelector('section[aria-label="Mini-player do trecho"] audio'); return Boolean(a && a.src.startsWith('blob:') && a.readyState >= 1 && a.duration > 1.0 && a.duration < 2.5); })()`), 'mini-player de áudio carregado');
+    await until(() => ui27(`(() => { const a = document.querySelector('section[aria-label="Player contínuo sincronizado"] audio'); return Boolean(a && a.src.startsWith('http://127.0.0.1:') && a.readyState >= 1 && a.duration >= 3.5); })()`), 'player contínuo de áudio carregado');
 
     // 2) Renomeia SPEAKER_00 -> Maria globalmente.
     await ui27(`(() => {
@@ -2622,7 +2625,7 @@ write_archive(paths)
     // 4) Testa proteção de alterações não salvas via <dialog> antes de sair do modo Editar.
     await ui27(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Ver texto').click()`);
     await until(() => ui27(`Boolean(document.querySelector('dialog[open]'))`), 'diálogo de alterações não salvas aberto');
-    await ui27(`[...document.querySelectorAll('dialog button')].find(b => b.textContent.trim() === 'Continuar editando').click()`);
+    await ui27(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Continuar editando').click()`);
     await until(() => ui27(`!document.querySelector('dialog[open]')`), 'diálogo fechado mantendo edições');
 
     // 5) Marca .vtt e salva atomically + regera todas as saídas e o ZIP.

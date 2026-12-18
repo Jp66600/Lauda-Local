@@ -209,7 +209,8 @@ export interface OutputWork {
   status: string; artifacts: OutputFileEntry[]; history?: HistoryItem;
 }
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
-export interface OutputSpeechSegment { id?: number; start: number; end: number; text: string; speaker?: string | null }
+export interface OutputSpeechWord { start: number; end: number; word: string; probability?: number | null }
+export interface OutputSpeechSegment { id?: number; start: number; end: number; text: string; speaker?: string | null; words?: OutputSpeechWord[] }
 export interface OutputDiarizationSummary {
   available: boolean;
   speaker_count: number | null;
@@ -251,6 +252,15 @@ export interface AudioClipResult {
   end: number;
   duration: number;
   mediaPath: string;
+}
+export interface MediaStreamResult {
+  ok: boolean;
+  url?: string;
+  mimeType?: string;
+  isVideo?: boolean;
+  fileName?: string;
+  mediaPath?: string;
+  error?: string;
 }
 export interface TranscriptSegmentEdit {
   index: number;
@@ -417,6 +427,7 @@ export interface OpenJobResultTarget {
   filePath?: string;
   outputDir?: string;
   page?: 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help';
+  seekSeconds?: number;
 }
 export type ScheduleRecurrence = 'once' | 'daily' | 'weekly';
 export type ScheduleWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -493,8 +504,9 @@ export interface LaudaAPI {
   getOutputWorks(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputWork[]>;
   getOutputFiles(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputFileEntry[]>;
   cancelOutputFiles?(scanKey?: string): Promise<void>;
-  readOutputSummary?(dataPath: string): Promise<OutputDataSummary | null>;
+  readOutputSummary?(dataPath: string, options?: { includeWords?: boolean }): Promise<OutputDataSummary | null>;
   readAudioClip?(dataPath: string, start: number, end: number): Promise<AudioClipResult>;
+  openMediaStream?(dataPath: string): Promise<MediaStreamResult>;
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
   getQueue(): Promise<QueueState>; enqueueJobs(options: JobOptions[]): Promise<QueueState>; startQueue(): Promise<QueueState>;
   pauseQueue(): Promise<QueueState>; reorderQueue(ids: string[]): Promise<QueueState>;

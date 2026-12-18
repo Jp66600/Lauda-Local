@@ -5,9 +5,11 @@ import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardC
 import { formatSpokenClockRange, formatSpokenSubtitleRange, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { TranscriptEditor } from './TranscriptEditor';
 import { VideoSpeakersPanel } from './VideoSpeakersPanel';
+import { MediaSyncPlayer, type FallbackClipState, type MediaSyncHandle } from './MediaSyncPlayer';
+import { computeAutoScrollTop, findActiveSegmentIndex, findActiveWordIndex } from './mediaSyncModel';
 import { computeSegmentEdits, createDraftSegments, type DraftSegment } from './transcriptEditorModel';
 
-interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean }
+interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean; seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null; mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null> }
 
 export const FILE_PAGE_SIZE = 60;
 export const BLOCK_PAGE_SIZE = 100;
@@ -59,7 +61,7 @@ function PageControls({
   );
 }
 
-export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated }) => {
+export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated, seekRequest, mediaControllerRef }) => {
   const desktop = useDesktop();
   const scanKey = useId();
   const discardTitleId = useId();
@@ -67,6 +69,9 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const loadedPathRef = useRef('');
   const fileListRef = useRef<HTMLDivElement | null>(null);
   const discardDialogRef = useRef<HTMLDialogElement | null>(null);
+  const transcriptScrollRef = useRef<HTMLElement | null>(null);
+  const viewerControllerRef = useRef<MediaSyncHandle | null>(null);
+  const ignoreScrollUntilRef = useRef(0);
   const [files, setFiles] = useState<OutputFileEntry[]>([]);
   const [current, setCurrent] = useState('');
   const [content, setContent] = useState('');
@@ -92,6 +97,13 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [vtt, setVtt] = useState(!!desktop.prefs.options.write_vtt);
   const [filePage, setFilePage] = useState(0);
   const [contentPage, setContentPage] = useState(0);
+  const [mediaTime, setMediaTime] = useState(0);
+  const [mediaPlaying, setMediaPlaying] = useState(false);
+  const [autoFollow, setAutoFollow] = useState(true);
+  const [streamUnavailable, setStreamUnavailable] = useState(false);
+  const [fallbackClip, setFallbackClip] = useState<FallbackClipState | null>(null);
+  const [loadingFallbackClip, setLoadingFallbackClip] = useState(false);
+  const [fallbackClipError, setFallbackClipError] = useState('');
   const filterKey = fileExtensions.join('|');
   const currentDataPath = current.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
 
@@ -148,6 +160,16 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       setVoiceMatches([]);
       setZip('');
       setContentPage(0);
+      setMediaTime(0);
+      setMediaPlaying(false);
+      setAutoFollow(true);
+      setStreamUnavailable(false);
+      setFallbackClipError('');
+      setFallbackClip(prev => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return null;
+      });
+      ignoreScrollUntilRef.current = typeof performance !== 'undefined' ? performance.now() + 300 : 0;
     }
     setSummaryReady(false);
     if (!targetPath) { setSummaryReady(true); return; }
@@ -158,7 +180,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       .finally(() => { if (!signal?.cancelled) setLoading(false); });
     const dataPath = targetPath.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
     const summaryLoader: Promise<OutputDataSummary | null> = api().readOutputSummary
-      ? api().readOutputSummary!(dataPath)
+      ? api().readOutputSummary!(dataPath, { includeWords: true })
       : api().readFile(dataPath).then((value): OutputDataSummary => {
           const data = JSON.parse(value);
           return {
@@ -267,9 +289,114 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     return matchedCues.slice(safe * BLOCK_PAGE_SIZE, (safe + 1) * BLOCK_PAGE_SIZE);
   }, [matchedCues, contentPage]);
 
-  const matchedSegments = useMemo(() => segments.filter(segment => (!speakerFilter || (segment.speaker || 'Fala') === speakerFilter) && segment.text.toLocaleLowerCase().includes(contentQuery.toLocaleLowerCase())), [segments, contentQuery, speakerFilter]);
+  const indexedSegments = useMemo(
+    () => segments.map((segment, index) => ({ segment, index })),
+    [segments],
+  );
+  const matchedSegments = useMemo(
+    () => indexedSegments.filter(({ segment }) => (!speakerFilter || (segment.speaker || 'Fala') === speakerFilter) && segment.text.toLocaleLowerCase().includes(contentQuery.toLocaleLowerCase())),
+    [indexedSegments, contentQuery, speakerFilter],
+  );
   useEffect(() => { setContentPage(0); }, [contentQuery, speakerFilter]);
   const pagedSegments = useMemo(() => matchedSegments.slice(contentPage * BLOCK_PAGE_SIZE, (contentPage + 1) * BLOCK_PAGE_SIZE), [matchedSegments, contentPage]);
+
+  const activeSegmentIndex = useMemo(
+    () => (isTranscript && segments.length > 0 ? findActiveSegmentIndex(segments, mediaTime) : -1),
+    [isTranscript, mediaTime, segments],
+  );
+
+  useEffect(() => {
+    if (!mediaControllerRef) return;
+    mediaControllerRef.current = viewerControllerRef.current;
+    return () => {
+      if (mediaControllerRef) mediaControllerRef.current = null;
+    };
+  });
+
+  useEffect(() => () => {
+    setFallbackClip(prev => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
+  const scrollToActiveSegment = (force = false) => {
+    const container = transcriptScrollRef.current;
+    if (!container || activeSegmentIndex < 0) return;
+    const target = container.querySelector<HTMLElement>(`[data-segment-index="${activeSegmentIndex}"]`);
+    if (!target) return;
+    const nextTop = force
+      ? Math.max(0, Math.round(target.offsetTop - container.clientHeight * 0.28))
+      : computeAutoScrollTop({
+          containerScrollTop: container.scrollTop,
+          containerClientHeight: container.clientHeight,
+          elementOffsetTop: target.offsetTop,
+          elementOffsetHeight: target.offsetHeight,
+        });
+    if (nextTop === null) return;
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    ignoreScrollUntilRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 550;
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: nextTop, behavior: reducedMotion ? 'auto' : 'smooth' });
+    } else {
+      container.scrollTop = nextTop;
+    }
+  };
+
+  useEffect(() => {
+    if (mode !== 'structured' || !isTranscript || !autoFollow || activeSegmentIndex < 0) return;
+    if (!mediaPlaying && mediaTime === 0) return;
+    if (!contentQuery && !speakerFilter) {
+      const targetPage = Math.floor(activeSegmentIndex / BLOCK_PAGE_SIZE);
+      if (targetPage !== contentPage) {
+        ignoreScrollUntilRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 350;
+        setContentPage(targetPage);
+        return;
+      }
+    }
+    scrollToActiveSegment(false);
+  }, [activeSegmentIndex, autoFollow, contentPage, contentQuery, isTranscript, mediaPlaying, mediaTime, mode, speakerFilter]);
+
+  async function playFallbackSegment(index: number) {
+    const segment = segments[index];
+    if (!segment) return;
+    const loader = api().readAudioClip;
+    if (!loader) {
+      setFallbackClipError('Reprodução de trechos indisponível nesta sessão.');
+      return;
+    }
+    setLoadingFallbackClip(true);
+    setFallbackClipError('');
+    try {
+      const clip = await loader(currentDataPath, segment.start, segment.end);
+      const blob = new Blob([new Uint8Array(clip.bytes)], { type: clip.mimeType || 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      setFallbackClip(prev => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return {
+          index,
+          start: clip.start,
+          end: clip.end,
+          speaker: (segment.speaker || '').trim() || 'Sem falante',
+          url,
+        };
+      });
+    } catch (error) {
+      setFallbackClipError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoadingFallbackClip(false);
+    }
+  }
+
+  function handleViewerSeek(seconds: number, segmentIndex?: number) {
+    if (!streamUnavailable && viewerControllerRef.current) {
+      viewerControllerRef.current.seekTo(seconds, { autoplay: true });
+      return;
+    }
+    if (segmentIndex !== undefined) {
+      void playFallbackSegment(segmentIndex);
+    }
+  }
 
   const pagedText = useMemo(() => {
     if (textLines.length <= TEXT_PAGE_LINES) return content;
@@ -323,7 +450,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       {!loading && (mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0 && <PageControls page={contentPage} totalItems={mode === 'edit' ? segments.length : matchedSegments.length} pageSize={BLOCK_PAGE_SIZE} unit="trechos" onChange={setContentPage} />}
       {!loading && !((mode === 'structured' && isSubtitle && cues.length > 0) || ((mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0)) && <PageControls page={contentPage} totalItems={textLines.length} pageSize={TEXT_PAGE_LINES} unit="linhas" onChange={setContentPage} />}
       {!loading && mode === 'edit' && canEdit ? (
-        <TranscriptEditor
+          <TranscriptEditor
           voiceMatches={voiceMatches}
           fileName={selected.name}
           dataPath={currentDataPath}
@@ -338,6 +465,8 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           onDraftsChange={setDrafts}
           onDiscardAll={() => setDrafts(createDraftSegments(segments))}
           onSaveSuccess={handleSaveSuccess}
+          seekRequest={seekRequest}
+          mediaControllerRef={mediaControllerRef}
         />
       ) : (
         <>
@@ -352,14 +481,129 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
               onUpdated={handleSaveSuccess}
             />
           )}
-          <section tabIndex={0} aria-label={`Conteúdo de ${selected.name}`} className="min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-5 select-text">
-            {loading ? <p role="status" className="text-xs text-lauda-inkSoft">Carregando conteúdo...</p> : mode === 'structured' && isSubtitle && cues.length ? <table className="w-full text-left text-xs"><caption className="sr-only">Legendas de {selected.name}</caption><thead><tr className="border-b border-lauda-line"><th scope="col" className="p-2">Tempo</th><th scope="col" className="p-2">Legenda</th></tr></thead><tbody>{pagedCues.map((cue, index) => <tr key={`${contentPage}-${index}`} className="border-b border-lauda-line"><td className="w-64 whitespace-nowrap p-3 font-mono text-lauda-inkSoft"><span aria-hidden="true">{cue.time}</span><span className="sr-only">{formatSpokenSubtitleRange(cue.time)}</span></td><td className="whitespace-pre-wrap p-3 leading-relaxed">{cue.text}</td></tr>)}</tbody></table> : mode === 'structured' && isTranscript && segments.length ? <ol aria-label={`Trechos da transcrição de ${selected.name}`} className="space-y-4">{pagedSegments.map((segment, index) => <li key={`${contentPage}-${index}`} className="grid grid-cols-1 gap-2 border-b border-lauda-line pb-3 text-sm sm:grid-cols-[160px_1fr] sm:gap-5"><div className="text-xs text-lauda-inkSoft"><p className="font-mono"><span aria-hidden="true">{clock(segment.start)} — {clock(segment.end)}</span><span className="sr-only">{formatSpokenClockRange(segment.start, segment.end)}</span></p><p className="mt-1 font-semibold text-lauda-accent">{segment.speaker || 'Fala'}</p></div><p className="leading-relaxed">{segment.text}</p></li>)}</ol> : <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{pagedText || 'Este arquivo não contém texto.'}</pre>}
+          {!loading && mode === 'structured' && isTranscript && segments.length > 0 && currentDataPath.endsWith('.data.json') && (
+            <MediaSyncPlayer
+              dataPath={currentDataPath}
+              mediaAvailable={mediaAvailable}
+              segments={segments}
+              activeSegmentIndex={activeSegmentIndex}
+              autoFollow={autoFollow}
+              onAutoFollowChange={next => {
+                setAutoFollow(next);
+                if (next) scrollToActiveSegment(true);
+              }}
+              onTimeUpdate={setMediaTime}
+              onPlayStateChange={setMediaPlaying}
+              onStreamUnavailable={() => setStreamUnavailable(true)}
+              controllerRef={viewerControllerRef}
+              seekRequest={seekRequest}
+              fallbackClip={fallbackClip}
+              loadingFallbackClip={loadingFallbackClip}
+              fallbackClipError={fallbackClipError}
+              onCloseFallbackClip={() => {
+                setFallbackClipError('');
+                setFallbackClip(prev => {
+                  if (prev) URL.revokeObjectURL(prev.url);
+                  return null;
+                });
+              }}
+              onFallbackPlaybackRequested={idx => void playFallbackSegment(idx)}
+            />
+          )}
+          <section
+            ref={transcriptScrollRef}
+            tabIndex={0}
+            aria-label={`Conteúdo de ${selected.name}`}
+            onWheel={() => {
+              if (mode === 'structured' && isTranscript && autoFollow) setAutoFollow(false);
+            }}
+            onTouchStart={() => {
+              if (mode === 'structured' && isTranscript && autoFollow) setAutoFollow(false);
+            }}
+            onScroll={() => {
+              const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+              if (now > ignoreScrollUntilRef.current && mode === 'structured' && isTranscript && autoFollow) {
+                setAutoFollow(false);
+              }
+            }}
+            className="min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-5 select-text"
+          >
+            {loading ? <p role="status" className="text-xs text-lauda-inkSoft">Carregando conteúdo...</p> : mode === 'structured' && isSubtitle && cues.length ? <table className="w-full text-left text-xs"><caption className="sr-only">Legendas de {selected.name}</caption><thead><tr className="border-b border-lauda-line"><th scope="col" className="p-2">Tempo</th><th scope="col" className="p-2">Legenda</th></tr></thead><tbody>{pagedCues.map((cue, index) => <tr key={`${contentPage}-${index}`} className="border-b border-lauda-line"><td className="w-64 whitespace-nowrap p-3 font-mono text-lauda-inkSoft"><span aria-hidden="true">{cue.time}</span><span className="sr-only">{formatSpokenSubtitleRange(cue.time)}</span></td><td className="whitespace-pre-wrap p-3 leading-relaxed">{cue.text}</td></tr>)}</tbody></table> : mode === 'structured' && isTranscript && segments.length ? <ol aria-label={`Trechos da transcrição de ${selected.name}`} className="space-y-4">{pagedSegments.map(({ segment, index: segIndex }) => {
+              const isActive = activeSegmentIndex === segIndex;
+              const activeWordIdx = isActive ? findActiveWordIndex(segment.words, mediaTime) : -1;
+              return (
+                <li
+                  key={`${contentPage}-${segIndex}`}
+                  data-segment-index={segIndex}
+                  aria-current={isActive ? 'true' : undefined}
+                  className={`grid grid-cols-1 gap-2 border-b border-lauda-line pb-3 text-sm sm:grid-cols-[175px_1fr] sm:gap-5 ${
+                    isActive ? 'rounded-r-lg border-l-4 border-l-lauda-accent bg-lauda-accent/10 pl-3' : ''
+                  }`}
+                >
+                  <div className="text-xs text-lauda-inkSoft">
+                    <button
+                      type="button"
+                      className="inline-flex min-h-7 min-w-7 items-center rounded px-1.5 py-1 font-mono text-xs text-lauda-inkSoft hover:bg-lauda-button hover:text-lauda-accent"
+                      aria-label={`Ir para ${clock(segment.start)} — trecho ${segIndex + 1}`}
+                      onClick={() => handleViewerSeek(segment.start, segIndex)}
+                    >
+                      <span aria-hidden="true">{clock(segment.start)} — {clock(segment.end)}</span>
+                      <span className="sr-only">{formatSpokenClockRange(segment.start, segment.end)}</span>
+                    </button>
+                    <p className="mt-1 font-semibold text-lauda-accent">
+                      {segment.speaker || 'Fala'}
+                      {isActive && (
+                        <span className="ml-2 inline-block rounded bg-lauda-accent/20 px-1.5 py-0.5 text-[10px] font-bold text-lauda-accent">
+                          Ativa
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  {segment.words && segment.words.length > 0 ? (
+                    <p className="leading-relaxed">
+                      {segment.words.map((word, wordIdx) => {
+                        const wordActive = isActive && activeWordIdx === wordIdx;
+                        const cleanWord = word.word.trim() || word.word;
+                        return (
+                          <React.Fragment key={`${segIndex}-w-${wordIdx}`}>
+                            {wordIdx > 0 && ' '}
+                            <button
+                              type="button"
+                              data-word-index={wordIdx}
+                              data-active-word={wordActive ? 'true' : undefined}
+                              aria-label={`Ir para "${cleanWord}" em ${clock(word.start)}`}
+                              onClick={() => handleViewerSeek(word.start, segIndex)}
+                              className={`inline-flex min-h-[26px] min-w-[26px] cursor-pointer items-center justify-center rounded px-1 text-left transition-colors hover:bg-lauda-accent/15 ${
+                                wordActive ? 'bg-lauda-accent font-semibold text-lauda-primaryText' : ''
+                              }`}
+                            >
+                              {word.word.trimStart()}
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                    </p>
+                  ) : (
+                    <p
+                      className="cursor-pointer leading-relaxed hover:text-lauda-ink"
+                      onClick={() => {
+                        if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+                        handleViewerSeek(segment.start, segIndex);
+                      }}
+                    >
+                      {segment.text}
+                    </p>
+                  )}
+                </li>
+              );
+            })}</ol> : <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{pagedText || 'Este arquivo não contém texto.'}</pre>}
           </section>
         </>
       )}
     </>}
-    <dialog
-      ref={discardDialogRef}
+    {allowEdit && (
+      <dialog
+        ref={discardDialogRef}
       aria-labelledby={discardTitleId}
       className="max-w-md rounded-xl border border-lauda-line bg-lauda-paper p-5 text-lauda-ink shadow-xl backdrop:bg-black/50"
       onCancel={event => {
@@ -399,5 +643,6 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
         </div>
       </div>
     </dialog>
+    )}
   </div>;
 };

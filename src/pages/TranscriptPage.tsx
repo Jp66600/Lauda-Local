@@ -11,7 +11,7 @@ export const TranscriptPage: React.FC<TranscriptPageProps> = ({ outputDir }) => 
       <div>
         <h3 className="text-sm font-bold text-lauda-ink">Transcrição (.transcript.txt / .falas.txt)</h3>
         <p className="text-xs text-lauda-inkSoft">
-          Visualização e edição interativa de falas e falantes, com mini-player por trecho e regeneração de saídas.
+          Visualização e edição interativa de falas e falantes, com player contínuo sincronizado (Click-to-Seek) e regeneração de saídas.
         </p>
       </div>
 

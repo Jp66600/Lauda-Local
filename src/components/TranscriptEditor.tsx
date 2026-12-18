@@ -1,7 +1,9 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Volume2, X, Save, RotateCcw } from 'lucide-react';
+import { Volume2, Save, RotateCcw } from 'lucide-react';
 import type { Density, OutputSpeechSegment, TaskResult, VoiceMatch } from '../types';
 import { VoiceLearningPanel } from './VoiceLearningPanel';
+import { MediaSyncPlayer, type FallbackClipState, type MediaSyncHandle } from './MediaSyncPlayer';
+import { computeAutoScrollTop, findActiveSegmentIndex, findActiveWordIndex } from './mediaSyncModel';
 import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } from '../desktop';
 import { formatSpokenClockRange } from '../accessibility';
 import {
@@ -12,14 +14,6 @@ import {
   renameSpeakerInDrafts,
   type DraftSegment,
 } from './transcriptEditorModel';
-
-interface ActiveClip {
-  index: number;
-  start: number;
-  end: number;
-  speaker: string;
-  url: string;
-}
 
 interface Props {
   voiceMatches?: VoiceMatch[];
@@ -36,6 +30,8 @@ interface Props {
   onDraftsChange(next: DraftSegment[]): void;
   onDiscardAll(): void;
   onSaveSuccess(result: TaskResult): Promise<void>;
+  seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null;
+  mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null>;
 }
 
 function clock(seconds: number) {
@@ -61,6 +57,8 @@ export const TranscriptEditor: React.FC<Props> = ({
   onDiscardAll,
   onSaveSuccess,
   voiceMatches = [],
+  seekRequest,
+  mediaControllerRef,
 }) => {
   const desktop = useDesktop();
   const baseId = useId();
@@ -69,7 +67,9 @@ export const TranscriptEditor: React.FC<Props> = ({
   const renameToId = `${baseId}-rename-to`;
   const batchSpeakerId = `${baseId}-batch-speaker`;
   const includeVttId = `${baseId}-include-vtt`;
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const editorScrollRef = useRef<HTMLElement | null>(null);
+  const editorControllerRef = useRef<MediaSyncHandle | null>(null);
+  const ignoreScrollUntilRef = useRef(0);
 
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
   const [renameFrom, setRenameFrom] = useState('');
@@ -79,7 +79,11 @@ export const TranscriptEditor: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [editorMessage, setEditorMessage] = useState('');
 
-  const [activeClip, setActiveClip] = useState<ActiveClip | null>(null);
+  const [mediaTime, setMediaTime] = useState(0);
+  const [mediaPlaying, setMediaPlaying] = useState(false);
+  const [autoFollow, setAutoFollow] = useState(true);
+  const [streamUnavailable, setStreamUnavailable] = useState(false);
+  const [activeClip, setActiveClip] = useState<FallbackClipState | null>(null);
   const [loadingClip, setLoadingClip] = useState(false);
   const [clipError, setClipError] = useState('');
 
@@ -91,10 +95,15 @@ export const TranscriptEditor: React.FC<Props> = ({
     setSelectedIndices(new Set());
     setEditorMessage('');
     setClipError('');
+    setMediaTime(0);
+    setMediaPlaying(false);
+    setAutoFollow(true);
+    setStreamUnavailable(false);
     setActiveClip(prev => {
       if (prev) URL.revokeObjectURL(prev.url);
       return null;
     });
+    ignoreScrollUntilRef.current = typeof performance !== 'undefined' ? performance.now() + 300 : 0;
   }, [dataPath]);
 
   useEffect(() => {
@@ -107,12 +116,46 @@ export const TranscriptEditor: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (!activeClip || !audioRef.current) return;
-    audioRef.current.currentTime = 0;
-    void audioRef.current.play().catch(() => {
-      // Reprodução automática pode ser bloqueada fora de gesto direto; controles nativos seguem disponíveis.
-    });
-  }, [activeClip?.url]);
+    if (!mediaControllerRef) return;
+    mediaControllerRef.current = editorControllerRef.current;
+    return () => {
+      if (mediaControllerRef) mediaControllerRef.current = null;
+    };
+  });
+
+  const activeSegmentIndex = useMemo(
+    () => findActiveSegmentIndex(segments, mediaTime),
+    [segments, mediaTime],
+  );
+
+  const scrollToActiveSegment = (force = false) => {
+    const container = editorScrollRef.current;
+    if (!container || activeSegmentIndex < 0) return;
+    const target = container.querySelector<HTMLElement>(`[data-segment-index="${activeSegmentIndex}"]`);
+    if (!target) return;
+    const nextTop = force
+      ? Math.max(0, Math.round(target.offsetTop - container.clientHeight * 0.28))
+      : computeAutoScrollTop({
+          containerScrollTop: container.scrollTop,
+          containerClientHeight: container.clientHeight,
+          elementOffsetTop: target.offsetTop,
+          elementOffsetHeight: target.offsetHeight,
+        });
+    if (nextTop === null) return;
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    ignoreScrollUntilRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 550;
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: nextTop, behavior: reducedMotion ? 'auto' : 'smooth' });
+    } else {
+      container.scrollTop = nextTop;
+    }
+  };
+
+  useEffect(() => {
+    if (!autoFollow || activeSegmentIndex < 0) return;
+    if (!mediaPlaying && mediaTime === 0) return;
+    scrollToActiveSegment(false);
+  }, [activeSegmentIndex, autoFollow, mediaPlaying, mediaTime]);
 
   const speakerCounts = useMemo(() => collectSpeakerCounts(drafts), [drafts]);
   const pendingEdits = useMemo(() => computeSegmentEdits(segments, drafts), [segments, drafts]);
@@ -220,7 +263,7 @@ export const TranscriptEditor: React.FC<Props> = ({
     });
   }
 
-  async function playSegment(index: number) {
+  async function playFallbackSegment(index: number) {
     const segment = drafts[index];
     if (!segment) return;
     const loader = api().readAudioClip;
@@ -250,6 +293,22 @@ export const TranscriptEditor: React.FC<Props> = ({
     } finally {
       setLoadingClip(false);
     }
+  }
+
+  function seekToTimestamp(seconds: number, segmentIndex?: number) {
+    if (!streamUnavailable && editorControllerRef.current) {
+      editorControllerRef.current.seekTo(seconds, { autoplay: true });
+      return;
+    }
+    if (segmentIndex !== undefined) {
+      void playFallbackSegment(segmentIndex);
+    }
+  }
+
+  async function playSegment(index: number) {
+    const segment = drafts[index];
+    if (!segment) return;
+    seekToTimestamp(segment.start, index);
   }
 
   async function saveEdits() {
@@ -459,61 +518,64 @@ export const TranscriptEditor: React.FC<Props> = ({
         )}
       </section>
 
-      {(loadingClip || clipError || activeClip) && (
-        <section aria-label="Mini-player do trecho" className={`${cardClass} !p-3 text-xs`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {activeClip ? (
-              <p className="font-semibold text-lauda-ink">
-                Ouvindo trecho {activeClip.index + 1} ·{' '}
-                <span aria-hidden="true">{clock(activeClip.start)} — {clock(activeClip.end)}</span>
-                <span className="sr-only">{formatSpokenClockRange(activeClip.start, activeClip.end)}</span>
-                {' · '}
-                {activeClip.speaker}
-              </p>
-            ) : (
-              <p className="font-semibold text-lauda-ink">Player do trecho</p>
-            )}
-            <button
-              type="button"
-              className={buttonClass}
-              aria-label="Fechar player do trecho"
-              onClick={closeClip}
-            >
-              <X aria-hidden="true" size={13} />
-              Fechar player
-            </button>
-          </div>
-          {loadingClip && <p role="status" className="text-lauda-inkSoft">Carregando áudio do trecho...</p>}
-          {clipError && <p role="status" className="text-lauda-danger">{clipError}</p>}
-          {activeClip && (
-            <audio
-              ref={audioRef}
-              controls
-              src={activeClip.url}
-              className="w-full"
-              aria-label={`Áudio do trecho ${activeClip.index + 1}`}
-            />
-          )}
-        </section>
-      )}
+      <MediaSyncPlayer
+        dataPath={dataPath}
+        mediaAvailable={mediaAvailable}
+        segments={segments}
+        activeSegmentIndex={activeSegmentIndex}
+        autoFollow={autoFollow}
+        onAutoFollowChange={next => {
+          setAutoFollow(next);
+          if (next) scrollToActiveSegment(true);
+        }}
+        onTimeUpdate={setMediaTime}
+        onPlayStateChange={setMediaPlaying}
+        onStreamUnavailable={() => setStreamUnavailable(true)}
+        controllerRef={editorControllerRef}
+        seekRequest={seekRequest}
+        fallbackClip={activeClip}
+        loadingFallbackClip={loadingClip}
+        fallbackClipError={clipError}
+        onCloseFallbackClip={closeClip}
+        onFallbackPlaybackRequested={idx => void playFallbackSegment(idx)}
+      />
 
       <section
+        ref={editorScrollRef}
         tabIndex={0}
         aria-label={`Editor de trechos de ${fileName}`}
+        onWheel={() => {
+          if (autoFollow) setAutoFollow(false);
+        }}
+        onTouchStart={() => {
+          if (autoFollow) setAutoFollow(false);
+        }}
+        onScroll={() => {
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (now > ignoreScrollUntilRef.current && autoFollow) setAutoFollow(false);
+        }}
         className="min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-4 select-text"
       >
         <ol aria-label={`Trechos editáveis de ${fileName}`} className="space-y-4">
           {pagedDrafts.map(draft => {
             const orig = segments[draft.index];
             const modified = isSegmentModified(orig, draft);
+            const isActive = activeSegmentIndex === draft.index;
+            const activeWordIdx = isActive ? findActiveWordIndex(orig?.words, mediaTime) : -1;
             const checkId = `${baseId}-seg-check-${draft.index}`;
             const speakerInputId = `${baseId}-seg-speaker-${draft.index}`;
             const textInputId = `${baseId}-seg-text-${draft.index}`;
             return (
               <li
                 key={draft.index}
+                data-segment-index={draft.index}
+                aria-current={isActive ? 'true' : undefined}
                 className={`space-y-2 rounded-lg border p-3 ${
-                  modified ? 'border-lauda-accent bg-lauda-surface/50' : 'border-lauda-line'
+                  isActive
+                    ? 'border-l-4 border-l-lauda-accent border-lauda-accent bg-lauda-accent/10'
+                    : modified
+                      ? 'border-lauda-accent bg-lauda-surface/50'
+                      : 'border-lauda-line'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -531,6 +593,11 @@ export const TranscriptEditor: React.FC<Props> = ({
                       <span aria-hidden="true">{clock(draft.start)} — {clock(draft.end)}</span>
                       <span className="sr-only">{formatSpokenClockRange(draft.start, draft.end)}</span>
                     </label>
+                    {isActive && (
+                      <span className="rounded bg-lauda-accent/20 px-1.5 py-0.5 text-[10px] font-bold text-lauda-accent">
+                        Ativa
+                      </span>
+                    )}
                     {modified && (
                       <span className="rounded bg-lauda-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-lauda-accent">
                         Editado
@@ -560,6 +627,30 @@ export const TranscriptEditor: React.FC<Props> = ({
                     )}
                   </div>
                 </div>
+
+                {orig?.words && orig.words.length > 0 && (
+                  <div aria-label={`Palavras sincronizadas do trecho ${draft.index + 1}`} className="flex flex-wrap gap-1 rounded-md bg-lauda-surface/70 px-2 py-1 text-xs">
+                    {orig.words.map((word, wordIdx) => {
+                      const wordActive = isActive && activeWordIdx === wordIdx;
+                      const cleanWord = word.word.trim() || word.word;
+                      return (
+                        <button
+                          key={`${draft.index}-ew-${wordIdx}`}
+                          type="button"
+                          data-word-index={wordIdx}
+                          data-active-word={wordActive ? 'true' : undefined}
+                          aria-label={`Ir para "${cleanWord}" em ${clock(word.start)}`}
+                          onClick={() => seekToTimestamp(word.start, draft.index)}
+                          className={`inline-flex min-h-[26px] min-w-[26px] items-center justify-center rounded px-1 transition-colors hover:bg-lauda-accent/15 ${
+                            wordActive ? 'bg-lauda-accent font-semibold text-lauda-primaryText' : 'text-lauda-inkSoft'
+                          }`}
+                        >
+                          {word.word.trimStart()}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-[200px_1fr]">
                   <div className="space-y-1">

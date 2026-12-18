@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build && tsc -p tsconfig.electron.json",
     "electron:dev": "tsc -p tsconfig.electron.json && concurrently --kill-others \"vite\" \"wait-on http://localhost:5173 && electron . --dev\"",
-    "test": "tsc -p tsconfig.electron.json && node --test tests/electron.test.mjs tests/queue.test.mjs tests/schedule-recurrence.test.mjs tests/queue-ui.test.mjs tests/windows-scheduler.test.mjs tests/reliability.test.mjs tests/packaging.test.mjs tests/performance.test.mjs tests/history-checkpoints.test.mjs tests/accessibility.test.mjs tests/transcript-editor.test.mjs tests/asr-review.test.mjs tests/voice-profiles.test.mjs tests/output-plan.test.mjs tests/video-subtitle.test.mjs tests/job-goals.test.mjs tests/hardware-compatibility.test.mjs tests/run36-progress-speakers.test.mjs tests/results-hub.test.mjs tests/desktop-smoke.test.mjs",
+    "test": "tsc -p tsconfig.electron.json && node --test tests/electron.test.mjs tests/queue.test.mjs tests/schedule-recurrence.test.mjs tests/queue-ui.test.mjs tests/windows-scheduler.test.mjs tests/reliability.test.mjs tests/packaging.test.mjs tests/performance.test.mjs tests/history-checkpoints.test.mjs tests/accessibility.test.mjs tests/transcript-editor.test.mjs tests/asr-review.test.mjs tests/voice-profiles.test.mjs tests/output-plan.test.mjs tests/video-subtitle.test.mjs tests/job-goals.test.mjs tests/hardware-compatibility.test.mjs tests/run36-progress-speakers.test.mjs tests/results-hub.test.mjs tests/media-sync.test.mjs tests/desktop-smoke.test.mjs",
     "pretest:desktop": "install-electron && npm run build",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:schedule": "npm run pretest:desktop && node scripts/desktop-smoke.mjs --run18",

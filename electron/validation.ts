@@ -683,6 +683,29 @@ export function parseAudioClipRequest(rawValue: unknown): { dataPath: string; st
   return { dataPath, start, end };
 }
 
+export function parseMediaStreamRequest(rawValue: unknown): string {
+  const rawPath =
+    rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue) && 'dataPath' in rawValue
+      ? (rawValue as { dataPath: unknown }).dataPath
+      : rawValue;
+  const dataPath = parseAbsolutePath(rawPath, 'dataPath');
+  if (!dataPath.toLowerCase().endsWith('.data.json')) {
+    throw new Error('Caminho inválido: esperado arquivo .data.json.');
+  }
+  return dataPath;
+}
+
+export function parseOutputSummaryOptions(rawValue: unknown): { includeWords?: boolean } | undefined {
+  if (rawValue === undefined) return undefined;
+  const data = object(rawValue, 'Opções de leitura de resumo inválidas.');
+  assertKnownKeys(data, new Set(['includeWords']), 'opções de resumo');
+  const out: { includeWords?: boolean } = {};
+  if (data.includeWords !== undefined) {
+    out.includeWords = parseBoolean(data.includeWords, 'includeWords');
+  }
+  return out;
+}
+
 export function parseMediaPaths(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > 10_000) throw new Error('Lista de caminhos inválida.');
   return value.map(entry => parseAbsolutePath(entry, 'paths[]'));

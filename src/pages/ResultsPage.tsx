@@ -29,6 +29,7 @@ export const ResultsPage: React.FC = () => {
   const [subtitleQuery, setSubtitleQuery] = useState('');
   const [dirty, setDirty] = useState(false);
   const [pendingWork, setPendingWork] = useState<string | null>(null);
+  const [seekRequest, setSeekRequest] = useState<{ seconds: number; token: number } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const tabs = useRef<HTMLElement>(null);
   const generation = useRef(0);
@@ -52,7 +53,12 @@ export const ResultsPage: React.FC = () => {
       const requested = handledRequest.current !== request?.token ? result.find(w => (request?.dataPath && w.dataPath === request.dataPath) || w.artifacts.some(f => f.path === request?.filePath)) : undefined;
       handledRequest.current = request?.token;
       setSelectedId(old => requested?.id || (result.some(w => w.id === old) ? old : result[0]?.id || ''));
-      if (requested) setTab(request?.page === 'transcript' ? 1 : request?.page === 'subtitles' ? 2 : request?.page === 'files' ? 3 : 0);
+      if (requested) {
+        setTab(request?.page === 'transcript' ? 1 : request?.page === 'subtitles' ? 2 : request?.page === 'files' ? 3 : 0);
+        if (typeof request?.seekSeconds === 'number' && Number.isFinite(request.seekSeconds)) {
+          setSeekRequest({ seconds: request.seekSeconds, token: request.token ?? Date.now() });
+        }
+      }
     } catch (error) { if (generation.current === current) desktop.error(error); }
     finally { if (generation.current === current) setLoading(false); }
   }
@@ -110,7 +116,7 @@ export const ResultsPage: React.FC = () => {
             <section className={cardClass}><h3 className="font-bold">Falantes</h3>{speakerStats.map(([name,seconds]) => <p key={name} className="text-sm">{name}: {formatSpokenDuration(seconds)}</p>)}<button className={buttonClass} onClick={() => setTab(1)}>Nomear falantes deste vídeo</button></section>
             <details className={cardClass}><summary className="cursor-pointer text-sm font-bold">Laudo técnico</summary><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} fileExtensions={REPORT} emptyMessage="Laudo técnico não disponível." /></details>
           </div>}
-          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
+          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
           {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} /><details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); setMessage(String(result.message || result.error || 'Operação concluída.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
           {index === 3 && <section className={cardClass}>
             <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(() => retry())}>Repetir saídas que faltaram</button><button className={buttonClass} disabled={busy || !selected.dataPath || !summary?.mediaAvailable} onClick={() => act(() => retry(true))}>Regerar vídeo</button><button className={buttonClass} onClick={() => desktop.navigate?.('video')}>Editor de vídeo</button></div>
