@@ -557,3 +557,65 @@ def test_pyannote_nao_forca_num_speakers_sem_opt_in_e_acusa_divergencia(
         segments=segments,
     )
     assert seen_kwargs[-1] == {"num_speakers": 99}
+
+
+def test_ecapa_sem_forcar_alinha_detectados_aos_falantes_aplicados_nos_segmentos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Sub-trecho ruidoso descartado na atribuição não deve gerar falsa divergência."""
+    from lauda.diarize import diarize
+
+    wav = _write_silence_wav(tmp_path / "dialogo.wav", seconds=12.0)
+    # Segmento 0 (8 s) vira 2 sub-trechos: um forte da voz A e um menor/ruidoso;
+    # após assign_speakers, sobram apenas 2 falantes reais nos segmentos.
+    vectors = [
+        [1.0, 0.0, 0.0],
+        [0.4, 0.4, 0.82],
+        [0.0, 1.0, 0.0],
+    ]
+    _fake_ecapa_env(monkeypatch, vectors)
+
+    segments = [
+        SegmentInfo(id=0, start=0.0, end=8.0, text="fala A"),
+        SegmentInfo(id=1, start=8.0, end=12.0, text="fala B"),
+    ]
+    info_ok = diarize(
+        wav,
+        JobOptions(
+            input_path=wav,
+            output_dir=tmp_path,
+            models_dir=tmp_path,
+            diarize=True,
+            diarize_backend="ecapa",
+            num_speakers=2,
+            force_num_speakers=False,
+        ),
+        segments=segments,
+    )
+    assert info_ok.detected_speakers == 2
+    assert info_ok.applied_speakers == 2
+    assert info_ok.divergence_detected is False
+    assert info_ok.divergence_reason is None
+
+    _fake_ecapa_env(monkeypatch, vectors)
+    info_div = diarize(
+        wav,
+        JobOptions(
+            input_path=wav,
+            output_dir=tmp_path,
+            models_dir=tmp_path,
+            diarize=True,
+            diarize_backend="ecapa",
+            num_speakers=99,
+            force_num_speakers=False,
+        ),
+        segments=[
+            SegmentInfo(id=0, start=0.0, end=8.0, text="fala A"),
+            SegmentInfo(id=1, start=8.0, end=12.0, text="fala B"),
+        ],
+    )
+    assert info_div.detected_speakers == 2
+    assert info_div.applied_speakers == 2
+    assert info_div.divergence_detected is True
+    assert info_div.divergence_reason is not None
+    assert "detectou 2 voz(es)" in info_div.divergence_reason

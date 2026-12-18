@@ -671,7 +671,7 @@ def diarize(
                 segment.speaker = labels.get(segment.speaker, f"Convidado / {segment.speaker}")
     stats = speaker_stats(segments, None)
     applied_speakers = len(stats)
-    if backend == "pyannote" and not options.force_num_speakers:
+    if not options.force_num_speakers:
         detected_speakers = applied_speakers
 
     divergence = evaluate_speaker_divergence(
