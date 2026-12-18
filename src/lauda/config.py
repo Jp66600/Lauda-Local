@@ -156,8 +156,20 @@ class JobOptions:
     asr_review_logprob: float = -1.0
     asr_review_no_speech: float = 0.6
     asr_review_compression: float = 2.4
+    meeting_preset: dict | None = None
+
+    @property
+    def effective_initial_prompt(self) -> str | None:
+        from .voice_profiles import context
+
+        hint = context(self.meeting_preset)
+        return "\n".join(p for p in (self.initial_prompt, hint) if p) or None
 
     def __post_init__(self) -> None:
+        if self.meeting_preset is not None:
+            from .voice_profiles import validate_snapshot
+
+            self.meeting_preset = validate_snapshot(self.meeting_preset)
         for attr in ("input_path", "output_dir", "models_dir"):
             raw = getattr(self, attr)
             if not isinstance(raw, (str, Path)) or "\0" in str(raw) or not str(raw).strip():

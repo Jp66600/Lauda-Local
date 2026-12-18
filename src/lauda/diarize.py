@@ -382,12 +382,10 @@ def _limit_torch_threads(options: JobOptions) -> None:
     log.debug("torch limitado a %d thread(s) na diarização.", threads)
 
 
-def _run_ecapa_with_diagnostics(
-    wav_path: Path,
-    options: JobOptions,
-    segments: list[SegmentInfo],
-    progress: ProgressFn | None = None,
-) -> tuple[list[SpeakerTurn], int | None]:
+def encode_segments(
+    wav_path: Path, options: JobOptions, segments: list[SegmentInfo],
+    progress: ProgressFn | None = None, *, local_only: bool = True,
+) -> tuple[Any, list[tuple[int, float, float]]]:
     import numpy as np
     import torch
     from speechbrain.inference.speaker import EncoderClassifier
@@ -397,7 +395,7 @@ def _run_ecapa_with_diagnostics(
 
     chunks = _chunks_from_segments(segments)
     if not chunks:
-        return [], None
+        return [], []
 
     audio, rate = _read_wav_mono(wav_path)
     device = "cuda" if (options.effective_device != "cpu" and torch.cuda.is_available()) else "cpu"
@@ -421,6 +419,11 @@ def _run_ecapa_with_diagnostics(
     except Exception as exc:  # pragma: no cover - speechbrain < 1.0
         log.debug("speechbrain sem LocalStrategy (%s); usando o padrao dele.", exc)
 
+    if local_only:
+        required = ("hyperparams.yaml", "embedding_model.ckpt", "mean_var_norm_emb.ckpt", "classifier.ckpt", "label_encoder.ckpt")
+        if not all((savedir / name).is_file() for name in required):
+            raise ValueError("Instale os pesos ECAPA antes de associar vozes; nenhum download automático.")
+        kwargs["source"] = str(savedir.resolve())
     encoder = EncoderClassifier.from_hparams(**kwargs)
     quiet_third_party(verbose=log.isEnabledFor(logging.DEBUG))
 
@@ -449,9 +452,22 @@ def _run_ecapa_with_diagnostics(
         kept.append((segment_index, start, end))
 
     if not embeddings:
-        return [], None
+        return [], []
 
     matrix = np.vstack(embeddings)
+    return matrix / np.clip(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-9, None), kept
+
+
+def _run_ecapa_with_diagnostics(
+    wav_path: Path,
+    options: JobOptions,
+    segments: list[SegmentInfo],
+    progress: ProgressFn | None = None,
+    centroids: dict[str, list[float]] | None = None,
+) -> tuple[list[SpeakerTurn], int | None]:
+    matrix, kept = encode_segments(wav_path, options, segments, progress, local_only=options.meeting_preset is not None)
+    if not kept:
+        return [], None
     natural_labels = _agglomerative(
         matrix,
         threshold=options.speaker_threshold,
@@ -473,6 +489,12 @@ def _run_ecapa_with_diagnostics(
         )
     else:
         labels = natural_labels
+
+    if centroids is not None:
+        from .voice_profiles import normalize
+        for label in sorted(set(labels)):
+            members = [matrix[i] for i, value in enumerate(labels) if value == label]
+            centroids[f"SPEAKER_{label:02d}"] = normalize(sum(members).tolist())
 
     # strict=True de proposito: um numero de rotulos diferente do numero de
     # trechos seria um bug de clusterizacao, e falhar alto e melhor que rotular
@@ -592,6 +614,7 @@ def diarize(
 
     backend = readiness.backend
     detected_speakers: int | None = None
+    centroids: dict[str, list[float]] = {}
     try:
         if backend == "pyannote":
             # O pyannote e uma chamada unica e fechada: nao da para subdividir,
@@ -601,7 +624,8 @@ def diarize(
             turns = _run_pyannote(wav_path, options)
         else:
             turns, detected_speakers = _run_ecapa_with_diagnostics(
-                wav_path, options, segments, progress
+                wav_path, options, segments, progress,
+                **({"centroids": centroids} if options.meeting_preset is not None else {}),
             )
     except Exception as exc:
         reason = f"o backend '{backend}' falhou: {exc.__class__.__name__}: {exc}"
@@ -616,7 +640,7 @@ def diarize(
         )
 
     assigned = assign_speakers(segments, turns)
-    renumber_speakers(segments)
+    renumbered = renumber_speakers(segments)
     if assigned == 0:
         return DiarizationInfo(
             available=False,
@@ -624,6 +648,27 @@ def diarize(
             reason="os falantes detectados não se sobrepõem a nenhum segmento transcrito.",
         )
 
+    voice_matches: list[dict[str, Any]] = []
+    identity_reason = None
+    if options.meeting_preset is not None:
+        try:
+            from .voice_profiles import match, normalize
+            if backend == "pyannote":
+                matrix, kept = encode_segments(wav_path, options, segments, progress)
+                for speaker in sorted({s.speaker for s in segments if s.speaker}):
+                    members = [matrix[i] for i, (position, _, _) in enumerate(kept) if segments[position].speaker == speaker]
+                    if members:
+                        centroids[speaker] = normalize(sum(members).tolist())
+            else:
+                centroids = {renumbered[key]: value for key, value in centroids.items() if key in renumbered}
+            voice_matches = match(centroids, options.meeting_preset)
+        except Exception as exc:
+            identity_reason = f"Identificação por preset indisponível: {exc}"
+            log.warning("%s", identity_reason)
+        labels = {item["speaker"]: item["label"] for item in voice_matches}
+        for segment in segments:
+            if segment.speaker:
+                segment.speaker = labels.get(segment.speaker, f"Convidado / {segment.speaker}")
     stats = speaker_stats(segments, None)
     applied_speakers = len(stats)
     if backend == "pyannote" and not options.force_num_speakers:
@@ -640,6 +685,8 @@ def diarize(
         log.warning("Divergência de falantes: %s", divergence.divergence_reason)
     return DiarizationInfo(
         available=True,
+        voice_matches=voice_matches,
+        reason=identity_reason,
         backend=f"{backend} ({PYANNOTE_PIPELINE if backend == 'pyannote' else ECAPA_MODEL})",
         speakers=stats,
         speaker_count=applied_speakers,

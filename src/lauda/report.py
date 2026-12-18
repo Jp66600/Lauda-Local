@@ -454,6 +454,15 @@ def _section_diarization(result: JobResult) -> list[str]:
         or diarization.expected_min_speakers is not None
         or diarization.expected_max_speakers is not None
     )
+    if diarization.reason:
+        lines += wrap_text(diarization.reason, width=WIDTH)
+    for identity in diarization.voice_matches:
+        lines += wrap_text(
+            f"{identity['speaker']}: {identity['label']} — {identity['status']}; "
+            f"similaridade cosseno {identity['similarity']:.3f} (não é probabilidade)."
+            + (f" Sugestão: {identity['name']}." if identity['status'] == 'suggestion' else ""),
+            width=WIDTH,
+        )
     if diarization.expected_speakers is not None:
         modo = "contagem forçada" if diarization.forced_speakers else "dica esperada"
         lines.append(_kv("Esperados", f"{diarization.expected_speakers} ({modo})"))

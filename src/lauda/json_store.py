@@ -21,6 +21,7 @@ def locked(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = Path(str(path) + ".lock")
     deadline = time.monotonic() + 5
+    permission_deadline: float | None = None
     while True:
         try:
             lock.mkdir()
@@ -30,6 +31,17 @@ def locked(path: Path) -> Iterator[None]:
                 raise OSError(
                     f"Perfil ocupado: {lock}. Verifique escritores ativos antes de remover o lock."
                 ) from None
+            time.sleep(0.025)
+        except PermissionError:
+            # NTFS can report ACCESS_DENIED while another writer's removed
+            # directory is still pending deletion. Bound this separately so
+            # a genuine ACL denial still fails promptly instead of timing out.
+            if os.name != "nt":
+                raise
+            if permission_deadline is None:
+                permission_deadline = time.monotonic() + 0.25
+            if time.monotonic() >= permission_deadline:
+                raise
             time.sleep(0.025)
     try:
         yield

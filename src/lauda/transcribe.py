@@ -254,7 +254,7 @@ def _run_transcription(
             language=options.language_code,
             beam_size=options.beam_size,
             temperature=options.temperature,
-            initial_prompt=options.initial_prompt,
+            initial_prompt=options.effective_initial_prompt,
             word_timestamps=options.word_timestamps,
             vad_filter=options.vad,
             vad_parameters=vad_parameters if options.vad else None,

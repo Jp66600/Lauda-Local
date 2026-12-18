@@ -43,6 +43,7 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
         "language": asdict(result.language),
         "speakers": [asdict(speaker) for speaker in result.diarization.speakers],
         "diarization": {
+            "voice_matches": result.diarization.voice_matches,
             "available": result.diarization.available,
             "backend": result.diarization.backend,
             "speaker_count": result.diarization.speaker_count,
@@ -193,6 +194,7 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
 
     diarization_data = _expect_dict(payload.get("diarization"), "diarization")
     diarization = DiarizationInfo(
+        voice_matches=_expect_list(diarization_data.get("voice_matches"), "voice_matches"),
         available=bool(diarization_data.get("available")),
         backend=_opt_str(diarization_data, "backend"),
         speakers=[_build(SpeakerStat, item) for item in _expect_list(payload.get("speakers"), "speakers")],

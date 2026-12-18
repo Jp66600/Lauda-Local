@@ -276,6 +276,7 @@ class ProcessingInfo:
 
 @dataclass
 class DiarizationInfo:
+    voice_matches: list[dict[str, Any]] = field(default_factory=list)
     available: bool = False
     backend: str | None = None
     speakers: list[SpeakerStat] = field(default_factory=list)
