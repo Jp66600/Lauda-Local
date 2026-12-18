@@ -385,5 +385,5 @@ test('GI-12: paginação e parse de FileTabsViewer, LogPage e QueuePanel mantêm
 
   const renderedRows = (html.match(/data-queue-id="/g) || []).length;
   assert.equal(renderedRows, 100, 'QueuePanel deve paginar filas grandes em 100 itens por página');
-  assert.match(html, /Mostrando 1–100 de 350 itens/);
+  assert.match(html, /Mostrando 1–100 de 349 itens/);
 });

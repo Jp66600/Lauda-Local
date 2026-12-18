@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from . import APP_NAME, APP_VERSION, inference
 from . import outputs as output_plan
@@ -40,6 +41,7 @@ from .ffmpeg_tools import resolve_tools
 from .limits import apply_process_priority
 from .organize import JOB_ROOT_DIRNAME, job_folder_name, move_into, resolve_job_dir
 from .probe import probe_media
+from .progress import ProgressFn, StageProgressAdapter, StageScale
 from .report import write_report
 from .serialize import write_json
 from .summarize import suggest_title, summarize_transcript, title_source
@@ -61,22 +63,57 @@ from .visual import analyze_video
 
 log = logging.getLogger("lauda.pipeline")
 
-#: callback(stage_key, fraction_0_a_1, mensagem)
-ProgressFn = Callable[[str, float, str], None]
-_SUMMARY_HEARTBEAT = 15.0
+_SUMMARY_HEARTBEAT = 5.0
+
+
+def _emit_rich(callback: Any, stage: str, fraction: float, message: str, **meta: Any) -> None:
+    if callback is None:
+        _noop_progress(stage, fraction, message)
+        return
+    if hasattr(callback, "emit_dict"):
+        callback.emit_dict(stage, fraction, message, **meta)
+    else:
+        callback(stage, fraction, message)
 
 
 @contextmanager
-def _summary_progress(report: ProgressFn, stage: str = "summarize", label: str = "resumo") -> Iterator[None]:
+def _summary_progress(
+    report: Any,
+    stage: str = "summarize",
+    label: str = "resumo",
+    *,
+    engine_label: str | None = None,
+    scale: StageScale | None = None,
+) -> Iterator[None]:
     """Ollama pode pensar por minutos; o supervisor precisa distinguir isso de travar."""
     stop = threading.Event()
     started = time.monotonic()
-    report(stage, 0.9, f"Gerando {label} com o Ollama configurado...")
+
+    def frac(stage_f: float) -> float:
+        return scale.map_fraction(stage, stage_f) if scale is not None else 0.9
+
+    _emit_rich(
+        report,
+        stage,
+        frac(0.15),
+        f"Gerando {label} com o Ollama configurado...",
+        substage=stage,
+        indeterminate=True,
+        engine_label=engine_label,
+    )
 
     def heartbeat() -> None:
         while not stop.wait(_SUMMARY_HEARTBEAT):
             elapsed = round(time.monotonic() - started)
-            report(stage, 0.9, f"Aguardando {label} do Ollama ({elapsed}s)...")
+            _emit_rich(
+                report,
+                stage,
+                frac(0.5),
+                f"Aguardando {label} do Ollama ({elapsed}s)...",
+                substage=stage,
+                indeterminate=True,
+                engine_label=engine_label,
+            )
 
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
@@ -172,7 +209,10 @@ def process_media(
     apply_process_priority(options.limits)
 
     # ---------------------------------------------------------------- probe --
-    report_progress("probe", 0.02, "lendo metadados com ffprobe")
+    def emit_rich(stage: str, fraction: float, message: str, **meta: Any) -> None:
+        _emit_rich(report_progress, stage, fraction, message, **meta)
+
+    emit_rich("probe", 0.005, "Lendo metadados com ffprobe...", substage="probe", indeterminate=True)
     with clock.measure("probe"):
         probe = probe_media(options.input_path)
         source = build_source_info(options.input_path, known_sha256)
@@ -253,6 +293,21 @@ def process_media(
     def already_done(stage: str) -> bool:
         return stage_index(stage) <= done_through
 
+    done_stages = {s for s in ("extract", "vad", "asr", "align", "diarize") if already_done(s)}
+    if saved_wav is not None:
+        done_stages.add("extract")
+    scale = StageScale.for_job(
+        options,
+        has_audio=probe.has_audio,
+        has_video=probe.has_video,
+        saved_wav=saved_wav is not None,
+        done_stages=done_stages,
+    )
+
+    def emit_scaled(stage: str, stage_fraction: float, message: str, *, scale_stage: str | None = None, **meta: Any) -> None:
+        global_frac = scale.map_fraction(scale_stage or stage, stage_fraction)
+        emit_rich(stage, global_frac, message, **meta)
+
     job_root = options.output_dir / JOB_ROOT_DIRNAME
     paths = OutputPaths(
         base_dir=job_root / WORK_DIRNAME, stem=safe_stem(options.input_path.stem)
@@ -275,7 +330,7 @@ def process_media(
             clock.skip("extract", "áudio já extraído no ponto de retomada")
             audio_ready = True
         elif probe.has_audio:
-            report_progress("extract", 0.08, "extraindo áudio em 16 kHz mono")
+            extract_progress = StageProgressAdapter(scale, "extract", emit_rich)
             try:
                 with clock.measure("extract"):
                     extract_audio(
@@ -283,6 +338,8 @@ def process_media(
                         wav_path,
                         probe=probe,
                         threads=options.effective_cpu_threads,
+                        progress=extract_progress,
+                        cancel=cancel,
                     )
                 audio_ready = True
                 if store is not None:
@@ -298,10 +355,11 @@ def process_media(
 
         # ---------------------------------------------------------------- vad --
         if audio_ready and not already_done("vad"):
-            report_progress("vad", 0.15, "medindo volume e silêncio")
+            emit_scaled("vad", 0.2, "Medindo volume e silêncio...", substage="vad", indeterminate=True)
             try:
                 with clock.measure("vad"):
                     result.diagnostics = analyze_audio(wav_path, duration=probe.duration)
+                emit_scaled("vad", 1.0, "Diagnóstico de áudio concluído", substage="vad", indeterminate=False)
                 if store is not None:
                     store.save("vad", result, wav=wav_path)
             except Exception as exc:  # etapa opcional
@@ -314,7 +372,8 @@ def process_media(
         asr_complete = True
         if audio_ready and not already_done("asr"):
             asr_complete = False
-            report_progress("asr", 0.20, "carregando modelo de transcrição")
+            asr_progress = StageProgressAdapter(scale, "asr", emit_rich)
+            emit_scaled("asr", 0.0, f"Preparando modelo {options.model}...", substage="loading_model", indeterminate=True)
             try:
                 with clock.measure("asr"):
                     if options.asr_chunk_seconds:
@@ -323,18 +382,14 @@ def process_media(
                         output = transcribe_windows(
                             wav_path, options,
                             store.directory / "asr-windows.json" if store else None,
-                            progress=lambda fraction, message: report_progress(
-                                "asr", 0.20 + fraction * (0.58 if options.asr_second_pass else 0.6), message
-                            ),
+                            progress=asr_progress,
                         )
                     else:
                         output = transcribe_audio(
                             wav_path,
                             options,
                             media_duration=probe.duration,
-                            progress=lambda fraction, message: report_progress(
-                                "asr", 0.20 + fraction * (0.58 if options.asr_second_pass else 0.6), message
-                            ),
+                            progress=asr_progress,
                         )
                 result.segments = output.segments
                 result.text = output.text
@@ -342,12 +397,11 @@ def process_media(
                 if options.asr_second_pass:
                     from .asr_review import review_segments
 
+                    review_progress = StageProgressAdapter(scale, "asr_review", emit_rich, pipeline_stage="asr")
                     with clock.measure("asr_review"):
                         result.asr_reviews = review_segments(
                             wav_path, result.segments, options, result.language,
-                            progress=lambda fraction, message: report_progress(
-                                "asr", 0.78 + fraction * 0.02, message
-                            ),
+                            progress=review_progress,
                         )
                     failed_reviews = sum(item["status"] == "error" for item in result.asr_reviews)
                     if failed_reviews:
@@ -387,9 +441,10 @@ def process_media(
 
         # -------------------------------------------------------------- align --
         if result.segments and not already_done("align"):
-            report_progress("align", 0.82, "ajustando limites dos segmentos")
+            emit_scaled("align", 0.2, "Ajustando limites dos segmentos...", substage="align", indeterminate=True)
             with clock.measure("align"):
                 refine_segment_boundaries(result.segments)
+            emit_scaled("align", 1.0, "Limites alinhados", substage="align", indeterminate=False)
             if store is not None:
                 store.save("align", result, wav=wav_path)
         else:
@@ -401,11 +456,8 @@ def process_media(
 
         # ------------------------------------------------------------ diarize --
         if options.diarize and audio_ready and result.segments and not already_done("diarize"):
-            report_progress("diarize", 0.85, "identificando falantes")
-
-            def diarize_progress(fraction: float, message: str) -> None:
-                # A etapa ocupa a faixa de 85% a 91%; o resto é a gravação.
-                report_progress("diarize", 0.85 + fraction * 0.06, message)
+            diarize_progress = StageProgressAdapter(scale, "diarize", emit_rich)
+            emit_scaled("diarize", 0.0, "Identificando falantes...", substage="diarize_load", indeterminate=True)
 
             with clock.measure("diarize"):
                 diarization = run_diarization(
@@ -463,10 +515,12 @@ def process_media(
 
     # ----------------------------------------------------------------- visual --
     if options.visual:
+        emit_scaled("visual", 0.2, "Analisando cenas e miniaturas...", substage="visual", indeterminate=True)
         try:
             result.visual = analyze_video(
                 options.input_path, probe, options, output_dir=paths.sidecar_dir
             )
+            emit_scaled("visual", 1.0, "Miniaturas concluídas", substage="visual", indeterminate=False)
         except Exception as exc:  # etapa opcional
             result.visual = VisualInfo(enabled=False, reason=f"falhou: {exc}")
             partial_failures.append(f"Camada visual: {exc}")
@@ -479,9 +533,13 @@ def process_media(
     _write_outputs(paths, result, options)
     output_plan.notify(on_outputs, result.outputs, result.deliveries)
 
+    ollama_label = f"Ollama · {options.ollama_model}"
+
     # --------------------------------------------------------------- resumo --
     if options.summarize:
-        with clock.measure("summarize"), _summary_progress(report_progress):
+        with clock.measure("summarize"), _summary_progress(
+            report_progress, engine_label=ollama_label, scale=scale
+        ):
             result.summary = summarize_transcript(result.text, options)
         if not result.summary.available and result.summary.reason:
             partial_failures.append(f"Resumo: {result.summary.reason}")
@@ -496,9 +554,10 @@ def process_media(
     # o laudo cita o caminho certo. Sem título, vale o nome do arquivo.
     titulo: str | None = None
     if options.auto_title:
-        report_progress("title", 0.9, "descobrindo o assunto para nomear a pasta")
         base_titulo = result.summary.summary if result.summary.available else ""
-        with clock.measure("title"), _summary_progress(report_progress, "title", "título"):
+        with clock.measure("title"), _summary_progress(
+            report_progress, "title", "título", engine_label=ollama_label, scale=scale
+        ):
             titulo, motivo = suggest_title(title_source(result.text, base_titulo), options)
         result.processing.title_runtime = inference.last.get() or {}
         if titulo is None:
@@ -518,7 +577,7 @@ def process_media(
         result.diagnostics.silence_spans,
     )
 
-    report_progress("render", 0.92, "gravando arquivos de saída")
+    emit_scaled("render", 0.2, "Gravando arquivos de saída...", substage="render", indeterminate=False)
     finished_perf = time.perf_counter()
     processing.finished_at = iso_now_local()
     processing.elapsed_seconds = round(finished_perf - started_perf, 3)
@@ -531,13 +590,14 @@ def process_media(
     wants_zip = any(entry.get("content") != "video" for entry in plan) or (
         paths.sidecar_dir.is_dir() and any(paths.sidecar_dir.iterdir())
     )
+    export_progress = StageProgressAdapter(scale, "render", emit_rich)
     with clock.measure("render"):
         # O zip entra antes de escrever: o laudo e o JSON citam o zip que os contém.
         output_plan.export(
             paths, result, plan,
             archive_path=str(paths.archive) if wants_zip else None,
             options=options,
-            progress=report_progress,
+            progress=export_progress,
             cancel=cancel,
         )
     outputs = result.outputs
@@ -581,7 +641,7 @@ def process_media(
     if store is not None and asr_complete and not ((options.summarize and not result.summary.available) or (options.auto_title and titulo is None)):
         store.clear()
 
-    report_progress("render", 1.0, "concluído")
+    emit_rich("render", 1.0, "Concluído", substage="render", indeterminate=False)
     log.info(
         "Concluído em %.1f s (%.2fx tempo real).",
         processing.elapsed_seconds,
@@ -616,6 +676,11 @@ def retry_postprocess(
     saved = Path(options.postprocess_from)
     result = read_json(saved)
     report = progress or _noop_progress
+    scale = StageScale.for_job(options)
+
+    def emit_rich_retry(stage: str, fraction: float, message: str, **meta: Any) -> None:
+        _emit_rich(report, stage, fraction, message, **meta)
+
     if not result.text.strip() and not options.retry_outputs and not options.retry_video:
         raise ValueError("O resultado salvo não contém transcrição")
     output_plan.notify(on_outputs, result.outputs, result.deliveries)
@@ -629,7 +694,7 @@ def retry_postprocess(
         if not any(entry.get("content") == "video" for entry in plan):
             plan = output_plan.normalize_plan([*plan, {"content": "video", "format": "mp4", "options": {"density": options.subtitle_density, "profile": "auto"}}])
         todo = {output_plan.entry_id(e) for e in plan if e.get("content") == "video"}
-        report("video", 0.9, "regerando somente o vídeo legendado")
+        emit_rich_retry("video", scale.map_fraction("video", 0.05), "Regerando somente o vídeo legendado...", substage="video", indeterminate=False)
         stem = saved.name.removesuffix(".data.json")
         zip_path = result.outputs.get("zip")
         inferred_job_dir = Path(zip_path).parent if zip_path else (saved.parent.parent if saved.parent.name == WORK_DIRNAME else saved.parent)
@@ -637,18 +702,19 @@ def retry_postprocess(
             OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir, job_name=Path(zip_path).stem)
             if zip_path else OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir)
         )
+        export_progress = StageProgressAdapter(scale, "video", emit_rich_retry)
         output_plan.export(
             paths, result, plan, only=todo, previous=result.deliveries,
-            archive_path=zip_path, options=options, progress=report, cancel=cancel,
+            archive_path=zip_path, options=options, progress=export_progress, cancel=cancel,
         )
         output_plan.notify(on_outputs, result.outputs, result.deliveries)
-        report("render", 1.0, "vídeo legendado regerado")
+        emit_rich_retry("render", 1.0, "Vídeo legendado regerado", substage="render", indeterminate=False)
         return result
     if options.retry_outputs:
         # Só as entregas que faltaram: sem mídia, ASR, diarização ou Ollama.
         plan = options.output_plan or output_plan.plan_of_effective_options(saved_options)
         todo = output_plan.missing(plan, result.deliveries)
-        report("render", 0.5, f"regravando {len(todo)} saída(s) que faltaram")
+        emit_rich_retry("render", scale.map_fraction("render", 0.2), f"Regravando {len(todo)} saída(s) que faltaram...", substage="render", indeterminate=False)
         stem = saved.name.removesuffix(".data.json")
         zip_path = result.outputs.get("zip")
         inferred_job_dir = Path(zip_path).parent if zip_path else (saved.parent.parent if saved.parent.name == WORK_DIRNAME else saved.parent)
@@ -656,9 +722,10 @@ def retry_postprocess(
             OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir, job_name=Path(zip_path).stem)
             if zip_path else OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir)
         )
+        export_progress = StageProgressAdapter(scale, "render", emit_rich_retry)
         output_plan.export(
             paths, result, plan, only=todo, previous=result.deliveries,
-            archive_path=zip_path, options=options, progress=report, cancel=cancel,
+            archive_path=zip_path, options=options, progress=export_progress, cancel=cancel,
         )
         output_plan.notify(on_outputs, result.outputs, result.deliveries)
         if zip_path:
@@ -667,11 +734,12 @@ def retry_postprocess(
             except OSError as exc:
                 result.partial_failures.append(f"Zip: não foi atualizado ({exc}).")
                 write_json(saved, result)
-        report("render", 1.0, "saídas regravadas")
+        emit_rich_retry("render", 1.0, "Saídas regravadas", substage="render", indeterminate=False)
         return result
+    ollama_label = f"Ollama · {options.ollama_model}"
     if options.summarize:
         result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Resumo:", "Resumo local:", "Repetição do resumo:"))]
-        with _summary_progress(report):
+        with _summary_progress(report, engine_label=ollama_label, scale=scale):
             summary = summarize_transcript(result.text, options)
         if summary.available or not result.summary.available:
             result.summary = summary
@@ -681,8 +749,7 @@ def retry_postprocess(
         write_json(saved, result)
     if options.auto_title:
         result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith("Nome da pasta:")]
-        report("title", 0.9, "repetindo somente o título")
-        with _summary_progress(report, "title", "título"):
+        with _summary_progress(report, "title", "título", engine_label=ollama_label, scale=scale):
             title, reason = suggest_title(title_source(result.text, result.summary.summary if result.summary.available else ""), options)
         result.processing.title_runtime = {**(inference.last.get() or {}), "suggested_title": title, "reason": reason}
         if title is None:

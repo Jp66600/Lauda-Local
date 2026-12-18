@@ -18,17 +18,18 @@ export const SettingsPage: React.FC = () => {
   const [download, setDownload] = useState('qwen3:8b');
   const [theme, setTheme] = useState(desktop.prefs.theme);
   const [openFolder, setOpenFolder] = useState(!!desktop.prefs.open_folder);
+  const [notifyOnComplete, setNotifyOnComplete] = useState(desktop.prefs.notify_on_complete !== false);
   const [message, setMessage] = useState('');
   const downloadId = useId();
   const downloadHintId = useId();
 
-  useEffect(() => { setModel(desktop.prefs.ollama_model || 'qwen3:14b'); setThink(desktop.prefs.ollama_think || 'off'); setTheme(desktop.prefs.theme); setOpenFolder(!!desktop.prefs.open_folder); setOptions(desktop.prefs.options); }, [desktop.prefs]);
+  useEffect(() => { setModel(desktop.prefs.ollama_model || 'qwen3:14b'); setThink(desktop.prefs.ollama_think || 'off'); setTheme(desktop.prefs.theme); setOpenFolder(!!desktop.prefs.open_folder); setNotifyOnComplete(desktop.prefs.notify_on_complete !== false); setOptions(desktop.prefs.options); }, [desktop.prefs]);
   const queuedCount = desktop.queue.items.filter(item => item.status === 'pending' || item.id === desktop.queue.activeId).length;
   async function refresh() { try { const result = await api().listOllamaModels(); setDiagnosis(result.diagnosis || null); setAvailable(result.available); setModels(result.models); setReason(result.reason || (result.available ? 'Ollama disponível no endpoint configurado.' : 'Ollama indisponível.')); } catch (error) { desktop.error(error); } }
   useEffect(() => { void refresh(); }, []);
   async function save() {
     try {
-      await desktop.save({ theme, ollama_model: model, ollama_think: think, options, open_folder: openFolder });
+      await desktop.save({ theme, ollama_model: model, ollama_think: think, options, open_folder: openFolder, notify_on_complete: notifyOnComplete });
       setMessage(
         queuedCount > 0
           ? `Preferências salvas apenas para novos arquivos adicionados. Os ${queuedCount} arquivo(s) já na fila mantêm suas opções capturadas (exceto ao usar "Repetir resumo/título"). Clique em Verificar para atualizar o diagnóstico.`
@@ -50,7 +51,7 @@ export const SettingsPage: React.FC = () => {
   });
   return <div className="mx-auto max-w-4xl space-y-5">
     <VoiceProfilesPanel />
-    <section className={cardClass}><h2 className="text-sm font-bold">Aparência e comportamento</h2><Field label="Tema"><select className={fieldClass} value={theme} onChange={event => setTheme(event.target.value as Preferences['theme'])}><option value="auto">Acompanhar o Windows</option><option value="claro">Claro</option><option value="escuro">Escuro</option></select></Field><Toggle label="Mostrar a pasta ao concluir" checked={openFolder} onChange={setOpenFolder} hint="Abre a pasta do trabalho depois que o arquivo termina." /></section>
+    <section className={cardClass}><h2 className="text-sm font-bold">Aparência e comportamento</h2><Field label="Tema"><select className={fieldClass} value={theme} onChange={event => setTheme(event.target.value as Preferences['theme'])}><option value="auto">Acompanhar o Windows</option><option value="claro">Claro</option><option value="escuro">Escuro</option></select></Field><Toggle label="Mostrar a pasta ao concluir" checked={openFolder} onChange={setOpenFolder} hint="Abre a pasta do trabalho depois que o arquivo termina." /><Toggle label="Notificar no Windows ao concluir ou falhar trabalho" checked={notifyOnComplete} onChange={setNotifyOnComplete} hint="Exibe notificação nativa do sistema; clicar abre o resultado no aplicativo." /></section>
     <section className={cardClass}><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-sm font-bold">Resumo e títulos com Ollama</h2><p className="text-[11px] text-lauda-inkSoft">Motor separado da transcrição (Whisper): executa no servidor Ollama (Vulkan / CPU).</p></div><button type="button" className={buttonClass} onClick={() => void refresh()}><RefreshCw aria-hidden="true" size={14} />Verificar</button></div><p role="status" className={`text-xs ${available ? 'text-lauda-accent' : 'text-lauda-inkSoft'}`}>{reason}</p>
       <Field label="Perfil de processamento" hint="Somente CPU prevalece sobre o dispositivo da transcrição, da diarização e do Ollama, inclusive com GPU presente. Os limites de memória continuam sendo estimativas."><select aria-label="Perfil de processamento" className={fieldClass} value={options.processing_profile || 'auto'} onChange={e => patch({ processing_profile: e.target.value as 'auto' | 'cpu_only' })}><option value="auto">Escolhas independentes por motor</option><option value="cpu_only">Somente CPU: transcrição e Ollama</option></select></Field>
       <Field label="Dispositivo do Ollama" hint="CPU é solicitada ao servidor; o resultado registra confirmação, divergência ou dispositivo desconhecido. Isso vale também para servidor externo. O serviço existente não é reiniciado."><select aria-label="Dispositivo do Ollama" className={fieldClass} disabled={options.processing_profile === 'cpu_only'} value={options.processing_profile === 'cpu_only' ? 'cpu' : options.ollama_device || 'auto'} onChange={e => patch({ ollama_device: e.target.value as 'auto' | 'cpu' })}><option value="auto">Automático (CPU / GPU / misto)</option><option value="cpu">Solicitar CPU</option></select></Field>

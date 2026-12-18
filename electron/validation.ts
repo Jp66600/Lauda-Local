@@ -2,7 +2,7 @@ import path from 'node:path';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
 import { normalizeVideoStyle } from './video-style.js';
-import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
 import { formatLocalTimeOfDay, MAX_IDLE_MINUTES, normalizeDaysOfWeek, parseTimeOfDay } from './schedule-rules.js';
@@ -50,6 +50,7 @@ OPTION_BOOLEANS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('asr_review_model');
 ALLOWED_OPTION_KEYS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('meeting_preset');
+ALLOWED_OPTION_KEYS.add('speaker_hints');
 ALLOWED_OPTION_KEYS.add('output_plan');
 ALLOWED_OPTION_KEYS.add('video_style');
 OPTION_BOOLEANS.add('retry_outputs');
@@ -57,17 +58,18 @@ ALLOWED_OPTION_KEYS.add('retry_outputs');
 OPTION_BOOLEANS.add('retry_video');
 ALLOWED_OPTION_KEYS.add('retry_video');
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
-const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id']);
+const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id', 'notify_on_complete']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
 const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule']);
-const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs', 'deliveries']);
+const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs', 'deliveries', 'startedAt', 'finishedAt', 'progressMeta']);
+const ALLOWED_PROGRESS_META_KEYS = new Set(['substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
 const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
   'startsAt', 'launchWhenClosed', 'wakeComputer',
   'recurrence', 'daysOfWeek', 'localStartTime', 'windowEndTime',
   'pauseAtWindowEnd', 'requireAcPower', 'requireIdle', 'idleMinutes', 'pauseWhenConditionsLost',
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
-const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries']);
+const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
 const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
@@ -147,11 +149,49 @@ function parseOutputsMap(value: unknown, label: string): Record<string, string> 
   return structuredClone(outputs) as Record<string, string>;
 }
 
+export function parseSpeakerHints(value: unknown): string[] | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length > 128) throw new Error('Lista de falantes esperados inválida.');
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const entry of value) {
+    const raw = string(entry, 'speaker_hints[]', 128, { singleLine: true }).trim();
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      cleaned.push(raw);
+    }
+  }
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function parseProgressMeta(value: unknown): ProgressMeta {
+  const data = object(value, 'Metadados de progresso inválidos.');
+  assertKnownKeys(data, ALLOWED_PROGRESS_META_KEYS, 'progressMeta');
+  const out: ProgressMeta = {};
+  if (data.substage !== undefined) out.substage = string(data.substage, 'substage', 128, { nonEmpty: true, singleLine: true });
+  if (data.indeterminate !== undefined) out.indeterminate = parseBoolean(data.indeterminate, 'indeterminate');
+  for (const numKey of ['audio_pos', 'audio_total', 'speed_x'] as const) {
+    const raw = data[numKey];
+    if (raw !== undefined) {
+      if (raw === null) out[numKey] = null;
+      else if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) out[numKey] = raw;
+      else throw new Error(`Número inválido em progresso: ${numKey}`);
+    }
+  }
+  if (data.engine_label !== undefined) {
+    out.engine_label = data.engine_label === null ? null : string(data.engine_label, 'engine_label', 256, { singleLine: true });
+  }
+  return out;
+}
+
 export function parseOptions(value: unknown, partial = false): JobOptions {
   const data = object(value, 'Opções inválidas.');
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Opções excedem o tamanho permitido.');
   assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
   if (data.meeting_preset != null) parseMeetingPreset(data.meeting_preset);
+  if (data.speaker_hints !== undefined) parseSpeakerHints(data.speaker_hints);
   if (data.video_style != null) normalizeVideoStyle(data.video_style);
   if (data.output_plan != null) normalizeOutputPlan(data.output_plan, OPTION_ENUMS.subtitle_density.includes(data.subtitle_density) ? data.subtitle_density : 'equilibrada');
 
@@ -208,7 +248,9 @@ export function parseOptions(value: unknown, partial = false): JobOptions {
     }
   }
   if (data.limits !== undefined) parseLimits(data.limits);
-  return cloneDefined(data) as JobOptions;
+  const out = cloneDefined(data) as JobOptions;
+  if (out.speaker_hints !== undefined) out.speaker_hints = parseSpeakerHints(out.speaker_hints);
+  return out;
 }
 
 export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false } = {}): Preferences {
@@ -217,6 +259,7 @@ export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false }
   assertKnownKeys(data, allowLegacyDiskKeys ? LEGACY_DISK_PREF_KEYS : ALLOWED_PREF_KEYS, 'preferências');
   if (data.theme !== undefined && !['auto', 'claro', 'escuro'].includes(data.theme)) throw new Error('Tema inválido.');
   if (data.open_folder !== undefined) parseBoolean(data.open_folder, 'open_folder');
+  if (data.notify_on_complete !== undefined) parseBoolean(data.notify_on_complete, 'notify_on_complete');
   if (data.history_max_entries !== undefined) normalizeHistoryRetention(data.history_max_entries);
   if (data.meeting_preset_id !== undefined) string(data.meeting_preset_id, 'meeting_preset_id', 128, { singleLine: true });
   if (data.options !== undefined) parseOptions(data.options, true);
@@ -321,6 +364,13 @@ export function migrateStore(value: unknown): { store: QueueStore; migrated: boo
     }
     if (item.outputs !== undefined) parseOutputsMap(item.outputs, 'outputs');
     if (item.deliveries !== undefined) parseDeliveries(item.deliveries, 'item.deliveries');
+    if (item.startedAt !== undefined && item.startedAt !== null && (typeof item.startedAt !== 'number' || !Number.isFinite(item.startedAt) || item.startedAt < 0)) {
+      throw new Error('startedAt inválido.');
+    }
+    if (item.finishedAt !== undefined && item.finishedAt !== null && (typeof item.finishedAt !== 'number' || !Number.isFinite(item.finishedAt) || item.finishedAt < 0)) {
+      throw new Error('finishedAt inválido.');
+    }
+    if (item.progressMeta !== undefined) parseProgressMeta(item.progressMeta);
     parseOptions(item.options);
     if (!['pending', 'running', 'paused', 'done', 'error', 'cancelled'].includes(item.status)) {
       throw new Error('Status da fila inválido.');
@@ -346,6 +396,18 @@ export function parseEvent(value: unknown): WorkerEvent {
     throw new Error('Progresso inválido.');
   }
   if (data.message !== undefined) string(data.message, 'message', 100_000);
+  if (data.substage !== undefined) string(data.substage, 'substage', 128, { nonEmpty: true, singleLine: true });
+  if (data.indeterminate !== undefined) parseBoolean(data.indeterminate, 'indeterminate');
+  for (const numKey of ['audio_pos', 'audio_total', 'speed_x'] as const) {
+    if (data[numKey] !== undefined && data[numKey] !== null) {
+      if (typeof data[numKey] !== 'number' || !Number.isFinite(data[numKey]) || data[numKey] < 0) {
+        throw new Error(`Número inválido no evento: ${numKey}`);
+      }
+    }
+  }
+  if (data.engine_label !== undefined && data.engine_label !== null) {
+    string(data.engine_label, 'engine_label', 256, { singleLine: true });
+  }
   if (data.t === 'state') {
     if (!['pausado', 'retomado', 'pausa_falhou', 'retoma_falhou', 'cancelado_local', 'travou', 'reiniciando', 'desistiu'].includes(data.kind)) throw new Error('Estado do worker inválido.');
   } else if (data.kind !== undefined) {
@@ -369,6 +431,18 @@ export function parseTaskEvent(value: unknown): Record<string, any> {
       throw new Error('Progresso de manutenção inválido.');
     }
     if (data.message !== undefined) string(data.message, 'message', 100_000);
+  if (data.substage !== undefined) string(data.substage, 'substage', 128, { nonEmpty: true, singleLine: true });
+  if (data.indeterminate !== undefined) parseBoolean(data.indeterminate, 'indeterminate');
+  for (const numKey of ['audio_pos', 'audio_total', 'speed_x'] as const) {
+    if (data[numKey] !== undefined && data[numKey] !== null) {
+      if (typeof data[numKey] !== 'number' || !Number.isFinite(data[numKey]) || data[numKey] < 0) {
+        throw new Error(`Número inválido no evento: ${numKey}`);
+      }
+    }
+  }
+  if (data.engine_label !== undefined && data.engine_label !== null) {
+    string(data.engine_label, 'engine_label', 256, { singleLine: true });
+  }
   } else if (data.t === 'task-done') {
     assertKnownKeys(data, new Set(['t', 'result']), 'resultado de manutenção');
     const result = object(data.result, 'Resultado de manutenção inválido.') as TaskResult;
@@ -377,6 +451,18 @@ export function parseTaskEvent(value: unknown): Record<string, any> {
   } else {
     assertKnownKeys(data, new Set(['t', 'message', 'kind']), 'erro de manutenção');
     if (data.message !== undefined) string(data.message, 'message', 100_000);
+  if (data.substage !== undefined) string(data.substage, 'substage', 128, { nonEmpty: true, singleLine: true });
+  if (data.indeterminate !== undefined) parseBoolean(data.indeterminate, 'indeterminate');
+  for (const numKey of ['audio_pos', 'audio_total', 'speed_x'] as const) {
+    if (data[numKey] !== undefined && data[numKey] !== null) {
+      if (typeof data[numKey] !== 'number' || !Number.isFinite(data[numKey]) || data[numKey] < 0) {
+        throw new Error(`Número inválido no evento: ${numKey}`);
+      }
+    }
+  }
+  if (data.engine_label !== undefined && data.engine_label !== null) {
+    string(data.engine_label, 'engine_label', 256, { singleLine: true });
+  }
     if (data.kind !== undefined) string(data.kind, 'kind', 128, { nonEmpty: true, singleLine: true });
   }
   return structuredClone(data);
@@ -757,4 +843,20 @@ export function parseVideoActionPayload(raw: unknown): Record<string, unknown> {
   if (data.name !== undefined) out.name = string(data.name, 'name', 80, { nonEmpty: true, singleLine: true });
   if (data.file_path !== undefined) out.file_path = parseAbsolutePath(data.file_path, 'file_path');
   return out;
+}
+
+export function parseUpdateSpeakersPayload(
+  rawId: unknown,
+  rawPatch: unknown,
+): { id: string; patch: { speaker_hints?: string[] | null; meeting_preset?: MeetingPreset | null } } {
+  const id = string(rawId, 'id', 128, { nonEmpty: true, singleLine: true });
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('Identificador de trabalho inválido.');
+  const data = object(rawPatch, 'Atualização de falantes inválida.');
+  assertKnownKeys(data, new Set(['speaker_hints', 'meeting_preset']), 'falantes do item');
+  const patch: { speaker_hints?: string[] | null; meeting_preset?: MeetingPreset | null } = {};
+  if ('speaker_hints' in data) patch.speaker_hints = parseSpeakerHints(data.speaker_hints);
+  if ('meeting_preset' in data) {
+    patch.meeting_preset = data.meeting_preset == null ? null : parseMeetingPreset(data.meeting_preset) as MeetingPreset;
+  }
+  return { id, patch };
 }

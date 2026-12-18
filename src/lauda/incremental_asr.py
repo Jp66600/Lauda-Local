@@ -15,13 +15,14 @@ import tempfile
 import wave
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import json_store
 from .checkpoint import options_fingerprint
 from .config import JobOptions
 from .errors import TranscriptionError
 from .hardware import RuntimeChoice
+from .progress import emit_stage_progress
 from .types import LanguageInfo, SegmentInfo, WordInfo
 from .utils import sha256_file
 
@@ -160,10 +161,29 @@ def transcribe_windows(
                 output.setparams(audio.getparams())
                 output.writeframes(audio.readframes(width))
 
-            def window_progress(fraction: float, message: str, window: int = index) -> None:
-                if progress:
-                    progress((window + min(1.0, max(0.0, fraction))) / count,
-                             f"janela {window + 1}/{count}: {message}")
+            class _WindowProgress:
+                def __init__(self, window_idx: int) -> None:
+                    self.window_idx = window_idx
+
+                def __call__(self, fraction: float, message: str) -> None:
+                    self.emit_stage(fraction, message)
+
+                def emit_stage(self, fraction: float, message: str, **meta: Any) -> None:
+                    if not progress:
+                        return
+                    overall = (self.window_idx + min(1.0, max(0.0, fraction))) / count
+                    offset_s = self.window_idx * options.asr_chunk_seconds
+                    if meta.get("audio_pos") is not None:
+                        meta["audio_pos"] = offset_s + float(meta["audio_pos"])
+                    meta["audio_total"] = duration
+                    emit_stage_progress(
+                        progress,
+                        overall,
+                        f"janela {self.window_idx + 1}/{count}: {message}",
+                        **meta,
+                    )
+
+            window_progress = _WindowProgress(index)
 
             result = transcribe_audio(
                 chunk, replace(options, asr_chunk_seconds=0),

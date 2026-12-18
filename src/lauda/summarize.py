@@ -250,10 +250,15 @@ def _chat(
     para um título curto, pensar só gasta tempo.
     """
     url = _safe_url(options.ollama_host, "/api/chat")
+    hints_prefix: list[str] = []
+    if options.speaker_hints:
+        hints_prefix.append("Falantes esperados neste vídeo: " + ", ".join(options.speaker_hints))
     if options.meeting_preset is not None:
         from .voice_profiles import context
 
-        prompt = context(options.meeting_preset) + "\n\n" + prompt
+        hints_prefix.append(context(options.meeting_preset))
+    if hints_prefix:
+        prompt = "\n".join(hints_prefix) + "\n\n" + prompt
     current = inference.state.get()
     # Once a candidate loads, keep it for all parts of this stage.
     modelo = (current or {}).get("selected_model") or model or options.ollama_model

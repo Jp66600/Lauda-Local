@@ -127,3 +127,34 @@ dialog::backdrop {
     outline-offset: 2px;
   }
 }
+
+@keyframes lauda-indeterminate-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.lauda-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.lauda-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 35%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: lauda-indeterminate-slide 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lauda-shimmer::after {
+    animation: none;
+    opacity: 0.25;
+    width: 100%;
+  }
+}

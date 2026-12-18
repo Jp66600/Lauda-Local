@@ -1,4 +1,4 @@
-import type { JobOptions, OutputDelivery, QueueControlState, QueueItem, QueueState, QueueSchedule, QueueScheduleOptions, QueueStore, ScheduleWaitReason, WorkerEvent } from './contracts.js';
+import type { JobOptions, MeetingPreset, OutputDelivery, ProgressMeta, QueueControlState, QueueItem, QueueState, QueueSchedule, QueueScheduleOptions, QueueStore, ScheduleWaitReason, WorkerEvent } from './contracts.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { captureOutputPlan, pendingDeliveries, settleDeliveries } from './output-plan.js';
@@ -32,11 +32,13 @@ function cloneQueueItem(item: QueueItem): QueueItem {
       ...item.options,
       ...(item.options.limits ? { limits: { ...item.options.limits } } : {}),
       ...(item.options.meeting_preset ? { meeting_preset: structuredClone(item.options.meeting_preset) } : {}),
+      ...(item.options.speaker_hints ? { speaker_hints: [...item.options.speaker_hints] } : {}),
       ...(item.options.video_style ? { video_style: structuredClone(item.options.video_style) } : {}),
       ...(item.options.output_plan ? { output_plan: item.options.output_plan.map(entry => ({ ...entry, options: { ...entry.options } })) } : {}),
     },
     ...(item.outputs ? { outputs: { ...item.outputs } } : {}),
     ...(item.deliveries ? { deliveries: item.deliveries.map(delivery => ({ ...delivery })) } : {}),
+    ...(item.progressMeta ? { progressMeta: { ...item.progressMeta } } : {}),
   };
 }
 /** Estado das entregas: o worker informa o que gravou; o plano capturado guarda as demais. */
@@ -462,6 +464,33 @@ export class JobQueue {
     try { this.publish(); } catch (error) { Object.assign(this, previous); throw error; }
     return this.snapshot();
   }
+  updateSpeakers(id: string, patch: { speaker_hints?: string[] | null; meeting_preset?: MeetingPreset | null }) {
+    const item = this.items.find(entry => entry.id === id);
+    if (!item || item.status !== 'pending' || item === this.active?.item) {
+      throw new Error('Só é possível alterar os falantes de arquivos que ainda estão aguardando na fila.');
+    }
+    const previous = {
+      speaker_hints: item.options.speaker_hints ? [...item.options.speaker_hints] : item.options.speaker_hints,
+      meeting_preset: item.options.meeting_preset ? structuredClone(item.options.meeting_preset) : item.options.meeting_preset,
+    };
+    if ('speaker_hints' in patch) {
+      if (patch.speaker_hints && patch.speaker_hints.length > 0) item.options.speaker_hints = [...patch.speaker_hints];
+      else delete item.options.speaker_hints;
+    }
+    if ('meeting_preset' in patch) {
+      if (patch.meeting_preset) item.options.meeting_preset = structuredClone(patch.meeting_preset);
+      else delete item.options.meeting_preset;
+    }
+    try { this.publish(); }
+    catch (error) {
+      if (previous.speaker_hints !== undefined) item.options.speaker_hints = previous.speaker_hints;
+      else delete item.options.speaker_hints;
+      if (previous.meeting_preset !== undefined) item.options.meeting_preset = previous.meeting_preset;
+      else delete item.options.meeting_preset;
+      throw error;
+    }
+    return this.snapshot();
+  }
   reorderPending(ids: string[]) {
     const pending = this.items.filter(item => item.status === 'pending' && item !== this.active?.item);
     const expected = new Set(pending.map(item => item.id));
@@ -551,10 +580,10 @@ export class JobQueue {
       this.controlState = this.paused ? 'paused' : 'idle'; this.controlMessage = null;
       this.publish(); return;
     }
-    const previous = { status: item.status, message: item.message, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
-    item.status = 'running'; item.message = 'Iniciando processamento...'; this.controlState = 'idle'; this.controlMessage = null; this.stopped = false;
+    const previous = { status: item.status, message: item.message, startedAt: item.startedAt, finishedAt: item.finishedAt, progressMeta: item.progressMeta, controlState: this.controlState, controlMessage: this.controlMessage, stopped: this.stopped };
+    item.status = 'running'; item.message = 'Iniciando processamento...'; item.startedAt = this.clock.now(); delete item.finishedAt; delete item.progressMeta; this.controlState = 'idle'; this.controlMessage = null; this.stopped = false;
     try { this.publish(); }
-    catch (error) { item.status = previous.status; item.message = previous.message; this.controlState = previous.controlState; this.controlMessage = previous.controlMessage; this.stopped = previous.stopped; this.running = false; this.paused = true; throw error; }
+    catch (error) { item.status = previous.status; item.message = previous.message; item.startedAt = previous.startedAt; item.finishedAt = previous.finishedAt; item.progressMeta = previous.progressMeta; this.controlState = previous.controlState; this.controlMessage = previous.controlMessage; this.stopped = previous.stopped; this.running = false; this.paused = true; throw error; }
     try {
       const worker = this.factory(item.options, event => this.event(item, event));
       this.active = { item, worker, requeue: false, cancelling: false };
@@ -578,13 +607,28 @@ export class JobQueue {
       const nextStage = event.stage || item.stage;
       const nextFraction = event.fraction ?? item.fraction;
       const nextMessage = event.message || '';
-      if (nextStage === item.stage && nextFraction === item.fraction && nextMessage === item.message) return;
+      const nextMeta: ProgressMeta | undefined = (
+        event.substage !== undefined || event.indeterminate !== undefined ||
+        event.audio_pos !== undefined || event.audio_total !== undefined ||
+        event.speed_x !== undefined || event.engine_label !== undefined
+      ) ? {
+        ...item.progressMeta,
+        ...(event.substage !== undefined ? { substage: event.substage } : {}),
+        ...(event.indeterminate !== undefined ? { indeterminate: event.indeterminate } : {}),
+        ...(event.audio_pos !== undefined ? { audio_pos: event.audio_pos } : {}),
+        ...(event.audio_total !== undefined ? { audio_total: event.audio_total } : {}),
+        ...(event.speed_x !== undefined ? { speed_x: event.speed_x } : {}),
+        ...(event.engine_label !== undefined ? { engine_label: event.engine_label } : {}),
+      } : item.progressMeta;
+      const metaEqual = JSON.stringify(nextMeta ?? null) === JSON.stringify(item.progressMeta ?? null);
+      if (nextStage === item.stage && nextFraction === item.fraction && nextMessage === item.message && metaEqual) return;
       const stageChanged = nextStage !== item.stage;
-      const previousProgress = { stage: item.stage, fraction: item.fraction, message: item.message };
+      const previousProgress = { stage: item.stage, fraction: item.fraction, message: item.message, progressMeta: item.progressMeta };
       item.stage = nextStage; item.fraction = nextFraction; item.message = nextMessage;
+      if (nextMeta) item.progressMeta = nextMeta;
       try { this.publish(stageChanged ? 'transition' : 'progress'); }
       catch (error) {
-        item.stage = previousProgress.stage; item.fraction = previousProgress.fraction; item.message = previousProgress.message;
+        item.stage = previousProgress.stage; item.fraction = previousProgress.fraction; item.message = previousProgress.message; item.progressMeta = previousProgress.progressMeta;
         this.running = false; this.paused = true; this.controlState = 'paused';
         if (this.active) { this.active.cancelling = true; this.active.worker.control('cancel'); }
         throw error;
@@ -615,9 +659,9 @@ export class JobQueue {
       }
       item.message = event.message || item.message;
     } else if (event.t === 'outputs' && !finished.has(item.status)) { item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); }
-    else if (event.t === 'done') { item.status = 'done'; item.fraction = 1; item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); item.message = event.message || 'Concluído'; }
-    else if (event.t === 'error') { item.status = 'error'; item.deliveries = settleDeliveries(item.deliveries, 'failed'); item.message = event.message || 'Falha no processamento.'; }
-    else if (event.t === 'cancelled') { item.status = 'cancelled'; item.deliveries = settleDeliveries(item.deliveries, 'cancelled'); item.message = 'Cancelado. O ponto de retomada (checkpoint em disco) foi preservado.' + (['summarize','title'].includes(item.stage) ? ' Parada da inferência no servidor Ollama não confirmada; o serviço compartilhado continua ativo.' : ''); }
+    else if (event.t === 'done') { item.status = 'done'; item.fraction = 1; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); item.message = event.message || 'Concluído'; }
+    else if (event.t === 'error') { item.status = 'error'; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; item.deliveries = settleDeliveries(item.deliveries, 'failed'); item.message = event.message || 'Falha no processamento.'; }
+    else if (event.t === 'cancelled') { item.status = 'cancelled'; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; item.deliveries = settleDeliveries(item.deliveries, 'cancelled'); item.message = 'Cancelado. O ponto de retomada (checkpoint em disco) foi preservado.' + (['summarize','title'].includes(item.stage) ? ' Parada da inferência no servidor Ollama não confirmada; o serviço compartilhado continua ativo.' : ''); }
     try { this.publish('transition'); }
     catch (error) {
       for (const key of Object.keys(item)) if (!(key in previous)) delete (item as any)[key];

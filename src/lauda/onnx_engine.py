@@ -31,12 +31,14 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .config import JobOptions
-from .hardware import RuntimeChoice
+from .hardware import RuntimeChoice, short_gpu_label
+from .progress import emit_stage_progress, format_clock, stage_heartbeat
 from .types import LanguageInfo, SegmentInfo
 
 log = logging.getLogger("lauda.onnx")
@@ -115,7 +117,11 @@ def model_dir(options: JobOptions, model: str) -> Path:
     return model_dir_for(options.models_dir, model)
 
 
-def ensure_model(options: JobOptions, model: str) -> Path:
+def ensure_model(
+    options: JobOptions,
+    model: str,
+    progress: ProgressCallback | None = None,
+) -> Path:
     """Baixa o modelo ONNX se ele ainda não estiver em disco.
 
     Baixa só o fp16 e os arquivos de configuração — o repositório tem uma dúzia
@@ -140,6 +146,13 @@ def ensure_model(options: JobOptions, model: str) -> Path:
     destino.mkdir(parents=True, exist_ok=True)
     (destino / "onnx").mkdir(exist_ok=True)
     log.info("Baixando o modelo ONNX '%s' (%s)…", model, repo)
+    emit_stage_progress(
+        progress,
+        0.0,
+        f"Baixando modelo ONNX {model}...",
+        substage="downloading_model",
+        indeterminate=True,
+    )
 
     for nome in _CONFIG_FILES:
         try:
@@ -149,7 +162,15 @@ def ensure_model(options: JobOptions, model: str) -> Path:
             continue
         (destino / nome).write_bytes(Path(origem).read_bytes())
 
-    for nome, alvo in _ONNX_FILES.items():
+    total_onnx = len(_ONNX_FILES)
+    for idx, (nome, alvo) in enumerate(_ONNX_FILES.items(), start=1):
+        emit_stage_progress(
+            progress,
+            (idx - 1) / max(1, total_onnx) * 0.03,
+            f"Baixando pesos ONNX de {model} ({idx}/{total_onnx})...",
+            substage="downloading_model",
+            indeterminate=True,
+        )
         origem = hf_hub_download(repo, nome)
         (destino / alvo).write_bytes(Path(origem).read_bytes())
     return destino
@@ -207,24 +228,52 @@ def _read_wav(path: Path) -> Any:
     return amostras
 
 
-def load_pipeline(options: JobOptions, choice: RuntimeChoice) -> tuple[Any, Any]:
+def _engine_label(choice: RuntimeChoice) -> str:
+    gpu = short_gpu_label(choice.device_name) or "GPU"
+    return f"{gpu} · DirectML"
+
+
+def load_pipeline(
+    options: JobOptions,
+    choice: RuntimeChoice,
+    progress: ProgressCallback | None = None,
+) -> tuple[Any, Any]:
     """Carrega o modelo na placa. Devolve (modelo, processador)."""
     from optimum.onnxruntime import ORTModelForSpeechSeq2Seq
     from transformers import WhisperProcessor
 
-    pasta = ensure_model(options, choice.model)
+    label = _engine_label(choice)
+    pasta = ensure_model(options, choice.model, progress=progress)
     log.info(
         "Carregando modelo ONNX '%s' na placa de vídeo (%s)…",
         choice.model, choice.device_name or "GPU",
     )
-    modelo = ORTModelForSpeechSeq2Seq.from_pretrained(
-        str(pasta),
-        provider="DmlExecutionProvider",
-        # NÃO TIRE ISTO. Sem io_binding o DirectML devolve lixo, não texto
-        # ligeiramente diferente. Ver o cabeçalho do módulo.
-        use_io_binding=True,
+    emit_stage_progress(
+        progress,
+        0.02,
+        f"Carregando modelo ONNX {choice.model} ({label})...",
+        substage="loading_model",
+        indeterminate=True,
+        engine_label=label,
     )
-    return modelo, WhisperProcessor.from_pretrained(str(pasta))
+    with stage_heartbeat(
+        progress,
+        0.02,
+        lambda sec: f"Carregando modelo ONNX {choice.model} ({label}, {sec:.0f}s)...",
+        interval=3.0,
+        substage="loading_model",
+        indeterminate=True,
+        engine_label=label,
+    ):
+        modelo = ORTModelForSpeechSeq2Seq.from_pretrained(
+            str(pasta),
+            provider="DmlExecutionProvider",
+            # NÃO TIRE ISTO. Sem io_binding o DirectML devolve lixo, não texto
+            # ligeiramente diferente. Ver o cabeçalho do módulo.
+            use_io_binding=True,
+        )
+        proc = WhisperProcessor.from_pretrained(str(pasta))
+    return modelo, proc
 
 
 def transcribe(
@@ -244,30 +293,69 @@ def transcribe(
     """
     from .transcribe import TranscriptionOutput
 
-    modelo, processor = pipeline or load_pipeline(options, choice)
+    label = _engine_label(choice)
+    modelo, processor = pipeline or load_pipeline(options, choice, progress=progress)
     audio = _read_wav(wav_path)
-    janelas = _windows(audio, options)
     duracao = media_duration or len(audio) / SAMPLE_RATE
+    vad_substage = "asr_vad" if options.vad else "loading_model"
+    emit_stage_progress(
+        progress,
+        0.04,
+        "Analisando voz e silêncio (VAD)..." if options.vad else "Preparando janelas de áudio...",
+        substage=vad_substage,
+        indeterminate=True,
+        engine_label=label,
+        audio_total=duracao or None,
+    )
+    with stage_heartbeat(
+        progress,
+        0.04,
+        lambda sec: f"Analisando voz e silêncio ({sec:.0f}s)...",
+        interval=3.0,
+        substage=vad_substage,
+        indeterminate=True,
+        engine_label=label,
+        audio_total=duracao or None,
+    ):
+        janelas = _windows(audio, options)
     log.info("%d janela(s) de fala para transcrever.", len(janelas))
 
     idioma = options.language_code or "pt"
     segmentos: list[SegmentInfo] = []
+    infer_started = time.monotonic()
     for posicao, (inicio, fim) in enumerate(janelas):
-        entrada = processor(
-            audio[inicio:fim], sampling_rate=SAMPLE_RATE, return_tensors="pt"
-        ).input_features
-        ids = modelo.generate(
-            entrada,
-            language=idioma,
-            task="transcribe",
-            num_beams=1,
-            do_sample=False,
-            return_timestamps=True,
-            max_new_tokens=220,
-        )
-        decodificado = processor.batch_decode(
-            ids, skip_special_tokens=True, output_offsets=True
-        )[0]
+        pos_inicio = inicio / SAMPLE_RATE
+        cur_frac = min(0.99, max(0.05, posicao / max(1, len(janelas))))
+
+        def _window_beat_msg(sec: float, p: float = pos_inicio) -> str:
+            return f"Transcrevendo {format_clock(p)} / {format_clock(duracao)} (processando lote, {sec:.0f}s)..."
+
+        with stage_heartbeat(
+            progress,
+            cur_frac,
+            _window_beat_msg,
+            interval=3.0,
+            substage="transcribing",
+            indeterminate=False,
+            engine_label=label,
+            audio_pos=pos_inicio,
+            audio_total=duracao or None,
+        ):
+            entrada = processor(
+                audio[inicio:fim], sampling_rate=SAMPLE_RATE, return_tensors="pt"
+            ).input_features
+            ids = modelo.generate(
+                entrada,
+                language=idioma,
+                task="transcribe",
+                num_beams=1,
+                do_sample=False,
+                return_timestamps=True,
+                max_new_tokens=220,
+            )
+            decodificado = processor.batch_decode(
+                ids, skip_special_tokens=True, output_offsets=True
+            )[0]
         deslocamento = inicio / SAMPLE_RATE
         largura = (fim - inicio) / SAMPLE_RATE
         for offset in decodificado["offsets"]:
@@ -282,8 +370,24 @@ def transcribe(
                 text=texto,
             ))
         if progress and duracao:
-            feito = min(1.0, (posicao + 1) / max(1, len(janelas)))
-            progress(feito, f"transcrevendo {feito * 100:.0f}% (placa de vídeo)")
+            pos = min(duracao, fim / SAMPLE_RATE)
+            feito = min(1.0, max(0.05, (posicao + 1) / max(1, len(janelas))))
+            elapsed = time.monotonic() - infer_started
+            speed_x = round(pos / elapsed, 2) if elapsed >= 1.5 and pos > 0 else None
+            msg = f"Transcrevendo {format_clock(pos)} / {format_clock(duracao)}"
+            if speed_x:
+                msg += f" · {speed_x:.1f}x"
+            emit_stage_progress(
+                progress,
+                feito,
+                msg,
+                substage="transcribing",
+                indeterminate=False,
+                audio_pos=pos,
+                audio_total=duracao,
+                speed_x=speed_x,
+                engine_label=label,
+            )
 
     return TranscriptionOutput(
         segments=segmentos,

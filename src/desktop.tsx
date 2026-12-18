@@ -1,12 +1,16 @@
 import React, { createContext, useContext, useId } from 'react';
-import type { Preferences, QueueState, ScheduleReconcileAction, ScheduleReconciliation, TaskAction, TaskProgress, TaskResult } from './types';
-export const defaults: Preferences = { theme: 'auto', limits: { cpu_percent: 60, ram_percent: 50, gpu_percent: 60, vram_percent: 80 }, options: { output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada', vad: true, word_timestamps: false, batch_size: 0, write_txt: true, write_transcript: true, write_json: true, write_srt: true, write_vtt: false, auto_title: false, move_original: false } };
+import type { OpenJobResultTarget, PageKey, Preferences, QueueState, ScheduleReconcileAction, ScheduleReconciliation, TaskAction, TaskProgress, TaskResult } from './types';
+export const defaults: Preferences = { theme: 'auto', notify_on_complete: true, limits: { cpu_percent: 60, ram_percent: 50, gpu_percent: 60, vram_percent: 80 }, options: { output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada', vad: true, word_timestamps: false, batch_size: 0, write_txt: true, write_transcript: true, write_json: true, write_srt: true, write_vtt: false, auto_title: false, move_original: false } };
 export interface DesktopContext {
   prefs: Preferences; queue: QueueState; reconciliation: ScheduleReconciliation | null; task: TaskProgress | null; outputDir: string;
   save(patch: Partial<Preferences>): Promise<void>; error(error: unknown): void;
   runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult>;
   reconcileSchedule(action?: ScheduleReconcileAction): Promise<ScheduleReconciliation>;
-  navigate?: (page: 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help') => void;
+  navigate?: (page: PageKey) => void;
+  openResult?: (target: OpenJobResultTarget) => void;
+  requestedResult?: (OpenJobResultTarget & { token: number }) | null;
+  focusQueueToken?: number;
+  requestFocusQueue?: () => void;
 }
 export const Desktop = createContext<DesktopContext>(null!);
 export const useDesktop = () => useContext(Desktop);

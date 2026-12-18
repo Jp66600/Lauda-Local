@@ -114,8 +114,23 @@ def run_job(
     setup_logging(quiet=True)
     options = JobOptions.from_dict(payload)
 
-    def progress(stage: str, fraction: float, message: str) -> None:
-        emit({"t": "progress", "stage": stage, "fraction": fraction, "message": message})
+    class _BridgeProgress:
+        def __call__(self, stage: str, fraction: float, message: str) -> None:
+            self.emit_dict(stage, fraction, message)
+
+        def emit_dict(self, stage: str, fraction: float, message: str, **meta: object) -> None:
+            event: dict[str, object] = {
+                "t": "progress",
+                "stage": stage,
+                "fraction": fraction,
+                "message": message,
+            }
+            for key, value in meta.items():
+                if value is not None:
+                    event[key] = value
+            emit(event)
+
+    progress = _BridgeProgress()
 
     try:
         result, _attempts = run_with_recovery(

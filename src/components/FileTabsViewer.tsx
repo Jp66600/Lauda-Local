@@ -4,6 +4,7 @@ import type { JobOptions, OutputFileEntry, Density, OutputSpeechSegment, OutputD
 import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
 import { formatSpokenClockRange, formatSpokenSubtitleRange, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { TranscriptEditor } from './TranscriptEditor';
+import { VideoSpeakersPanel } from './VideoSpeakersPanel';
 import { computeSegmentEdits, createDraftSegments, type DraftSegment } from './transcriptEditorModel';
 
 interface Props { outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean }
@@ -63,6 +64,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const scanKey = useId();
   const discardTitleId = useId();
   const scanGeneration = useRef(0);
+  const loadedPathRef = useRef('');
   const fileListRef = useRef<HTMLDivElement | null>(null);
   const discardDialogRef = useRef<HTMLDialogElement | null>(null);
   const [files, setFiles] = useState<OutputFileEntry[]>([]);
@@ -91,7 +93,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [filePage, setFilePage] = useState(0);
   const [contentPage, setContentPage] = useState(0);
   const filterKey = fileExtensions.join('|');
-  const currentDataPath = current.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt)$/i, '.data.json');
+  const currentDataPath = current.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
 
   async function refresh() {
     if (!outputDir) {
@@ -105,8 +107,12 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       const entries = (await api().getOutputFiles(outputDir, { extensions: fileExtensions, scanKey }))
         .filter(file => fileExtensions.some(ext => file.name.endsWith(ext)));
       if (generation !== scanGeneration.current) return;
+      const req = desktop.requestedResult;
+      const reqMatch = req
+        ? entries.find(file => (req.filePath && file.path === req.filePath) || (req.dataPath && file.path.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt)$/i, '.data.json') === req.dataPath))
+        : undefined;
       setFiles(entries);
-      setCurrent(old => entries.some(file => file.path === old) ? old : entries[0]?.path || '');
+      setCurrent(old => reqMatch?.path || (entries.some(file => file.path === old) ? old : entries[0]?.path || ''));
     } catch (error) {
       if (generation === scanGeneration.current) desktop.error(error);
     } finally {
@@ -120,21 +126,25 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       scanGeneration.current++;
       void api().cancelOutputFiles?.(scanKey)?.catch(() => {});
     };
-  }, [outputDir, filterKey]);
+  }, [outputDir, filterKey, desktop.requestedResult?.token]);
 
   async function loadSelectedFile(targetPath: string, signal?: { cancelled: boolean }) {
-    setContent('');
-    setSegments([]);
-    setDrafts([]);
-    setDiarization(null);
-    setMediaAvailable(undefined);
-    setHasVtt(false);
-    setHasVideoOutput(false);
-    setVideoPlanEntries([]);
-    setReviews([]);
-    setVoiceMatches([]);
-    setZip('');
-    setContentPage(0);
+    const isSamePath = Boolean(targetPath && targetPath === loadedPathRef.current);
+    loadedPathRef.current = targetPath;
+    if (!isSamePath) {
+      setContent('');
+      setSegments([]);
+      setDrafts([]);
+      setDiarization(null);
+      setMediaAvailable(undefined);
+      setHasVtt(false);
+      setHasVideoOutput(false);
+      setVideoPlanEntries([]);
+      setReviews([]);
+      setVoiceMatches([]);
+      setZip('');
+      setContentPage(0);
+    }
     setSummaryReady(false);
     if (!targetPath) { setSummaryReady(true); return; }
     setLoading(true);
@@ -142,7 +152,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       .then(value => { if (!signal?.cancelled) setContent(value); })
       .catch(error => { if (!signal?.cancelled) desktop.error(error); })
       .finally(() => { if (!signal?.cancelled) setLoading(false); });
-    const dataPath = targetPath.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt)$/i, '.data.json');
+    const dataPath = targetPath.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
     const summaryLoader: Promise<OutputDataSummary | null> = api().readOutputSummary
       ? api().readOutputSummary!(dataPath)
       : api().readFile(dataPath).then((value): OutputDataSummary => {
@@ -324,9 +334,22 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           onSaveSuccess={handleSaveSuccess}
         />
       ) : (
-        <section tabIndex={0} aria-label={`Conteúdo de ${selected.name}`} className="min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-5 select-text">
-          {loading ? <p role="status" className="text-xs text-lauda-inkSoft">Carregando conteúdo...</p> : mode === 'structured' && isSubtitle && cues.length ? <table className="w-full text-left text-xs"><caption className="sr-only">Legendas de {selected.name}</caption><thead><tr className="border-b border-lauda-line"><th scope="col" className="p-2">Tempo</th><th scope="col" className="p-2">Legenda</th></tr></thead><tbody>{pagedCues.map((cue, index) => <tr key={`${contentPage}-${index}`} className="border-b border-lauda-line"><td className="w-64 whitespace-nowrap p-3 font-mono text-lauda-inkSoft"><span aria-hidden="true">{cue.time}</span><span className="sr-only">{formatSpokenSubtitleRange(cue.time)}</span></td><td className="whitespace-pre-wrap p-3 leading-relaxed">{cue.text}</td></tr>)}</tbody></table> : mode === 'structured' && isTranscript && segments.length ? <ol aria-label={`Trechos da transcrição de ${selected.name}`} className="space-y-4">{pagedSegments.map((segment, index) => <li key={`${contentPage}-${index}`} className="grid grid-cols-1 gap-2 border-b border-lauda-line pb-3 text-sm sm:grid-cols-[160px_1fr] sm:gap-5"><div className="text-xs text-lauda-inkSoft"><p className="font-mono"><span aria-hidden="true">{clock(segment.start)} — {clock(segment.end)}</span><span className="sr-only">{formatSpokenClockRange(segment.start, segment.end)}</span></p><p className="mt-1 font-semibold text-lauda-accent">{segment.speaker || 'Fala'}</p></div><p className="leading-relaxed">{segment.text}</p></li>)}</ol> : <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{pagedText || 'Este arquivo não contém texto.'}</pre>}
-        </section>
+        <>
+          {allowEdit && isTranscript && segments.length > 0 && (
+            <VideoSpeakersPanel
+              dataPath={currentDataPath}
+              segments={segments}
+              mediaAvailable={mediaAvailable}
+              includeVtt={hasVtt || vtt}
+              density={density}
+              busy={Boolean(desktop.task || desktop.queue.activeId || desktop.queue.running)}
+              onUpdated={handleSaveSuccess}
+            />
+          )}
+          <section tabIndex={0} aria-label={`Conteúdo de ${selected.name}`} className="min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-5 select-text">
+            {loading ? <p role="status" className="text-xs text-lauda-inkSoft">Carregando conteúdo...</p> : mode === 'structured' && isSubtitle && cues.length ? <table className="w-full text-left text-xs"><caption className="sr-only">Legendas de {selected.name}</caption><thead><tr className="border-b border-lauda-line"><th scope="col" className="p-2">Tempo</th><th scope="col" className="p-2">Legenda</th></tr></thead><tbody>{pagedCues.map((cue, index) => <tr key={`${contentPage}-${index}`} className="border-b border-lauda-line"><td className="w-64 whitespace-nowrap p-3 font-mono text-lauda-inkSoft"><span aria-hidden="true">{cue.time}</span><span className="sr-only">{formatSpokenSubtitleRange(cue.time)}</span></td><td className="whitespace-pre-wrap p-3 leading-relaxed">{cue.text}</td></tr>)}</tbody></table> : mode === 'structured' && isTranscript && segments.length ? <ol aria-label={`Trechos da transcrição de ${selected.name}`} className="space-y-4">{pagedSegments.map((segment, index) => <li key={`${contentPage}-${index}`} className="grid grid-cols-1 gap-2 border-b border-lauda-line pb-3 text-sm sm:grid-cols-[160px_1fr] sm:gap-5"><div className="text-xs text-lauda-inkSoft"><p className="font-mono"><span aria-hidden="true">{clock(segment.start)} — {clock(segment.end)}</span><span className="sr-only">{formatSpokenClockRange(segment.start, segment.end)}</span></p><p className="mt-1 font-semibold text-lauda-accent">{segment.speaker || 'Fala'}</p></div><p className="leading-relaxed">{segment.text}</p></li>)}</ol> : <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{pagedText || 'Este arquivo não contém texto.'}</pre>}
+          </section>
+        </>
       )}
     </>}
     <dialog

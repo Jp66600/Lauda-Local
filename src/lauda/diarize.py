@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import time
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from typing import Any
 
 from .config import JobOptions
 from .logging_setup import quiet_third_party
+from .progress import emit_stage_progress, stage_heartbeat
 from .types import DiarizationInfo, SegmentInfo, SpeakerStat
 
 #: callback(fracao 0..1, mensagem) — dá sinal de vida durante a etapa.
@@ -424,21 +426,43 @@ def encode_segments(
         if not all((savedir / name).is_file() for name in required):
             raise ValueError("Instale os pesos ECAPA antes de associar vozes; nenhum download automático.")
         kwargs["source"] = str(savedir.resolve())
-    encoder = EncoderClassifier.from_hparams(**kwargs)
+    diarize_label = "ECAPA · GPU" if device == "cuda" else f"ECAPA · CPU ({options.limits.cpu_threads()} threads)"
+    emit_stage_progress(
+        progress,
+        0.0,
+        f"Carregando modelo de voz ({diarize_label})...",
+        substage="diarize_load",
+        indeterminate=True,
+        engine_label=diarize_label,
+    )
+    with stage_heartbeat(
+        progress,
+        0.0,
+        lambda sec: f"Carregando modelo de voz ({diarize_label}, {sec:.0f}s)...",
+        interval=3.0,
+        substage="diarize_load",
+        indeterminate=True,
+        engine_label=diarize_label,
+    ):
+        encoder = EncoderClassifier.from_hparams(**kwargs)
     quiet_third_party(verbose=log.isEnabledFor(logging.DEBUG))
 
     embeddings: list[np.ndarray] = []
     kept: list[tuple[int, float, float]] = []
     total = len(chunks)
+    step = max(1, min(_PROGRESS_EVERY, max(1, total // 20)))
+    last_emit = 0.0
     for posicao, (segment_index, start, end) in enumerate(chunks):
-        # Sinal de vida a cada punhado de trechos. Sem isto a etapa fica muda
-        # por minutos numa reuniao longa, e o supervisor mata um processo que
-        # so estava lento — foi exatamente o que aconteceu com um arquivo de
-        # 1094 trechos.
-        if progress is not None and posicao % _PROGRESS_EVERY == 0:
-            progress(
-                posicao / total,
-                f"identificando falantes ({posicao}/{total})",
+        now = time.monotonic()
+        if progress is not None and (posicao == 0 or posicao % step == 0 or now - last_emit >= 1.5 or posicao == total - 1):
+            last_emit = now
+            emit_stage_progress(
+                progress,
+                (posicao + 1) / total if posicao == total - 1 else posicao / total,
+                f"Identificando falantes ({posicao + 1}/{total} trechos)",
+                substage="diarize_ecapa",
+                indeterminate=False,
+                engine_label=diarize_label,
             )
         begin = int(start * rate)
         finish = min(len(audio), int(end * rate))
@@ -618,10 +642,25 @@ def diarize(
     try:
         if backend == "pyannote":
             # O pyannote e uma chamada unica e fechada: nao da para subdividir,
-            # entao o aviso vai antes dela.
-            if progress is not None:
-                progress(0.0, "identificando falantes (pyannote)")
-            turns = _run_pyannote(wav_path, options)
+            # entao o aviso + heartbeat vao em volta dela.
+            emit_stage_progress(
+                progress,
+                0.0,
+                "Identificando falantes (pyannote)...",
+                substage="diarize_pyannote",
+                indeterminate=True,
+                engine_label="pyannote",
+            )
+            with stage_heartbeat(
+                progress,
+                0.0,
+                lambda sec: f"Identificando falantes (pyannote, {sec:.0f}s)...",
+                interval=3.0,
+                substage="diarize_pyannote",
+                indeterminate=True,
+                engine_label="pyannote",
+            ):
+                turns = _run_pyannote(wav_path, options)
         else:
             turns, detected_speakers = _run_ecapa_with_diagnostics(
                 wav_path, options, segments, progress,

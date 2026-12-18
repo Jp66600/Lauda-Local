@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, clipboard, powerMonitor } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, clipboard, powerMonitor, Notification } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -52,8 +52,10 @@ import {
   parseScheduleRequest,
   parseTaskEvent,
   parseTaskPayload,
+  parseUpdateSpeakersPayload,
   parseVideoActionPayload,
 } from './validation.js';
+import { buildCompletionNotificationPayload, pickResultTarget, resolveTaskbarProgress } from './taskbar-progress.js';
 import { JobQueue } from './jobs.js';
 import { captureOutputPlan } from './output-plan.js';
 import { resolveScheduleOccurrence } from './schedule-rules.js';
@@ -136,13 +138,13 @@ let reconcileChain: Promise<ScheduleReconciliation> = Promise.resolve({
 function prefs(): Preferences {
   const saved = readJson(PREFS_PATH, {});
   parsePreferences(saved, { allowLegacyDiskKeys: true });
-  return mergePrefs({ theme: 'auto', limits: DEFAULT_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
+  return mergePrefs({ theme: 'auto', notify_on_complete: true, limits: DEFAULT_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
 }
 function savePrefs(patch: Partial<Preferences>) {
   const cleanPatch = parsePreferences(patch, { allowLegacyDiskKeys: false });
   updateJson(PREFS_PATH, {}, saved => {
     parsePreferences(saved, { allowLegacyDiskKeys: true });
-    return mergePrefs(mergePrefs({ theme:'auto', limits:DEFAULT_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
+    return mergePrefs(mergePrefs({ theme:'auto', notify_on_complete: true, limits:DEFAULT_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
   });
   return true;
 }
@@ -277,20 +279,64 @@ function cancelAllOutputScans() {
   for (const controller of outputScans.values()) controller.abort();
   outputScans.clear();
 }
+let lastTerminalKind: 'done' | 'error' | 'cancelled' | null = null;
+const activeNotifications = new Set<Notification>();
+function syncWindowProgressBar(state = queue.snapshot()) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const next = resolveTaskbarProgress(state, lastTerminalKind);
+  if (next.mode === 'none') {
+    mainWindow.setProgressBar(-1);
+  } else {
+    mainWindow.setProgressBar(next.value, { mode: next.mode });
+  }
+}
+function maybeNotifyJobFinished(itemName: string, itemSnapshot: QueueItem | undefined, kind: 'done' | 'error', value: any) {
+  if (process.env.LAUDA_TEST_HIDE === '1') return;
+  if (prefs().notify_on_complete === false || !Notification.isSupported()) return;
+  const payload = buildCompletionNotificationPayload(itemName, kind, value?.message);
+  const note = new Notification(payload);
+  activeNotifications.add(note);
+  note.on('close', () => activeNotifications.delete(note));
+  note.on('click', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      if (itemSnapshot) {
+        const target = pickResultTarget({ ...itemSnapshot, outputs: value?.result ?? itemSnapshot.outputs });
+        send('open-job-result', target);
+      }
+    }
+  });
+  note.show();
+}
 const queuePersistence = new QueuePersistence({
   write: store => writeJson(QUEUE_PATH, store),
   getStore: () => queue.persisted(),
-  emitUi: state => send('queue-changed', state),
+  emitUi: state => { send('queue-changed', state); syncWindowProgressBar(state); },
   onError: error => reportMainError('Falha ao salvar fila', error),
 });
-const queue = new JobQueue((options, event) => startBackend('run', options, value => {
-  event(value as WorkerEvent);
-  if (value.t === 'done' && prefs().open_folder && value.result?.zip) void shell.openPath(path.dirname(value.result.zip));
-}), (state, meta) => {
+const queue = new JobQueue((options, event) => {
+  const itemName = path.basename(options.input_path);
+  return startBackend('run', options, value => {
+    if (value.t === 'done' || value.t === 'error' || value.t === 'cancelled') {
+      lastTerminalKind = value.t;
+    } else if (value.t === 'progress') {
+      lastTerminalKind = null;
+    }
+    event(value as WorkerEvent);
+    if (value.t === 'done' || value.t === 'error') {
+      const snap = queue.snapshot().items.find(entry => entry.options.input_path === options.input_path && entry.status === value.t);
+      maybeNotifyJobFinished(itemName, snap, value.t, value);
+    }
+    if (value.t === 'done' && prefs().open_folder && value.result?.zip) void shell.openPath(path.dirname(value.result.zip));
+  });
+}, (state, meta) => {
   if (backupLegacyQueue) {
     fs.copyFileSync(QUEUE_PATH, path.join(USER_DIR, `electron-queue.v1-${Date.now()}.backup.json`));
     backupLegacyQueue = false;
   }
+  syncWindowProgressBar(state);
   queuePersistence.handleChange(state, meta);
   const oldTask = previousSchedule?.taskName;
   const taskChanged = Boolean(oldTask && (previousSchedule!.id !== state.schedule?.id || !state.schedule?.launchWhenClosed || oldTask !== state.schedule?.taskName));
@@ -484,13 +530,23 @@ function createWindow() {
     if (details.reason === 'clean-exit') return;
     haltAllWork('Falha no processo de renderização', new Error(`Renderer encerrou (${details.reason})`));
   });
-  mainWindow.webContents.on('did-finish-load', () => { setTimeout(() => { for (const issue of [...storageIssues, ...(startupFailure ? [startupFailure] : [])]) send('queue-error', issue); if (scheduleReconciliation && scheduleReconciliation.status !== 'ok') send('schedule-reconciliation', scheduleReconciliation); }, 500); });
+  mainWindow.webContents.on('did-finish-load', () => { syncWindowProgressBar(); setTimeout(() => { for (const issue of [...storageIssues, ...(startupFailure ? [startupFailure] : [])]) send('queue-error', issue); if (scheduleReconciliation && scheduleReconciliation.status !== 'ok') send('schedule-reconciliation', scheduleReconciliation); }, 500); });
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   mainWindow.on('close', event => {
-    if (maintenance || schedulingEdit) { event.preventDefault(); dialog.showMessageBoxSync(mainWindow!, { type: 'info', message: 'Aguarde a operação em andamento antes de fechar o Lauda.' }); return; }
-    if (queue.busy && !quitAfterWork) {
+    if (quitAfterWork) {
+      if (queue.busy) event.preventDefault();
+      return;
+    }
+    if (maintenance || schedulingEdit || queue.busy) {
       event.preventDefault();
+      if (!mainWindow!.webContents.isCrashed()) {
+        const snap = queue.snapshot();
+        const activeName = snap.items.find(item => item.id === snap.activeId)?.name || null;
+        send('confirm-close-request', { queueBusy: queue.busy, maintenance, schedulingEdit, activeName });
+        return;
+      }
+      if (maintenance || schedulingEdit) { dialog.showMessageBoxSync(mainWindow!, { type: 'info', message: 'Aguarde a operação em andamento antes de fechar o Lauda.' }); return; }
       const answer = dialog.showMessageBoxSync(mainWindow!, { type: 'question', message: 'Há um arquivo em processamento.', detail: 'Fechar cancela o arquivo atual. A fila e os pontos de retomada serão preservados.', buttons: ['Continuar trabalhando', 'Cancelar e fechar'], defaultId: 0, cancelId: 0 });
       if (answer === 1) { quitAfterWork = true; queue.shutdown(); }
     }
@@ -720,6 +776,20 @@ handle('schedule-queue', async (rawOptions: unknown) => {
 });
 handle('pause-job', paused => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pause(parseBoolean(paused, 'paused')); }); handle('cancel-job', () => queue.cancel()); handle('stop-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.stop(); });
 handle('remove-job', id => queue.remove(parseJobId(id))); handle('clear-finished', () => queue.clearFinished());
+handle('update-job-speakers', (id, patch) => {
+  const parsed = parseUpdateSpeakersPayload(id, patch);
+  return queue.updateSpeakers(parsed.id, parsed.patch);
+});
+handle('confirm-close', allowClose => {
+  if (!parseBoolean(allowClose, 'allowClose')) return;
+  if (maintenance || schedulingEdit) return;
+  if (queue.busy) {
+    quitAfterWork = true;
+    queue.shutdown();
+  } else {
+    mainWindow?.close();
+  }
+});
 handle('run-task', task);
 handle('get-voice-profiles', async () => (await info('voices')).library);
 handle('video-action', raw => info('video', parseVideoActionPayload(raw)));

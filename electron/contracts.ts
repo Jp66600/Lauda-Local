@@ -18,6 +18,8 @@ export interface JobOptions {
   asr_second_pass?: boolean; asr_review_model?: string; asr_review_logprob?: number;
   asr_review_no_speech?: number; asr_review_compression?: number;
   meeting_preset?: MeetingPreset | null;
+  /** RUN-36: nomes esperados por arquivo individual (entra no contexto ASR/resumo). */
+  speaker_hints?: string[] | null;
   /** RUN-31: 1 a N entregas; sem ele, o plano nasce dos write_* (migração). */
   output_plan?: OutputPlanEntry[] | null;
   /** RUN-33: estilo das legendas gravadas em vídeo. */
@@ -127,6 +129,8 @@ export interface Preferences {
   history_max_entries?: number;
   /** Último preset escolhido; o snapshot com vetores só existe no item da fila. */
   meeting_preset_id?: string;
+  /** RUN-36: notificação nativa do Windows ao concluir/falhar trabalho. */
+  notify_on_complete?: boolean;
   [key: string]: unknown;
 }
 export interface EnvironmentCheck {
@@ -355,9 +359,57 @@ export interface CheckpointDeleteResult {
   missingKeys: string[];
   errors: string[];
 }
-export interface WorkerEvent { t: string; stage?: string; fraction?: number; message?: string; kind?: string; result?: Record<string, string>; deliveries?: OutputDelivery[] }
+export interface ProgressMeta {
+  substage?: string;
+  indeterminate?: boolean;
+  audio_pos?: number | null;
+  audio_total?: number | null;
+  speed_x?: number | null;
+  engine_label?: string | null;
+}
+export interface WorkerEvent {
+  t: string;
+  stage?: string;
+  fraction?: number;
+  message?: string;
+  kind?: string;
+  result?: Record<string, string>;
+  deliveries?: OutputDelivery[];
+  substage?: string;
+  indeterminate?: boolean;
+  audio_pos?: number | null;
+  audio_total?: number | null;
+  speed_x?: number | null;
+  engine_label?: string | null;
+}
 export type JobStatus = 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
-export interface QueueItem { id: string; name: string; options: JobOptions; status: JobStatus; stage: string; fraction: number; message: string; outputs?: Record<string, string>; deliveries?: OutputDelivery[] }
+export interface QueueItem {
+  id: string;
+  name: string;
+  options: JobOptions;
+  status: JobStatus;
+  stage: string;
+  fraction: number;
+  message: string;
+  outputs?: Record<string, string>;
+  deliveries?: OutputDelivery[];
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  progressMeta?: ProgressMeta;
+}
+export interface CloseConfirmationRequest {
+  queueBusy: boolean;
+  maintenance: boolean;
+  schedulingEdit: boolean;
+  activeName: string | null;
+}
+export interface OpenJobResultTarget {
+  itemId?: string;
+  dataPath?: string;
+  filePath?: string;
+  outputDir?: string;
+  page?: 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help';
+}
 export type ScheduleRecurrence = 'once' | 'daily' | 'weekly';
 export type ScheduleWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type ScheduleWaitReason = 'time' | 'maintenance' | 'battery' | 'idle' | 'outside-window';
@@ -444,6 +496,10 @@ export interface LaudaAPI {
   onScheduleReconciliation(callback: (state: ScheduleReconciliation | null) => void): () => void;
   pauseJob(paused: boolean): Promise<boolean>; cancelJob(): Promise<boolean>; stopQueue(): Promise<QueueState>;
   removeJob(id: string): Promise<QueueState>; clearFinished(): Promise<QueueState>;
+  updateJobSpeakers?(id: string, patch: { speaker_hints?: string[] | null; meeting_preset?: MeetingPreset | null }): Promise<QueueState>;
+  confirmClose?(allowClose: boolean): Promise<void>;
+  onConfirmCloseRequest?(callback: (req: CloseConfirmationRequest) => void): () => void;
+  onOpenJobResult?(callback: (target: OpenJobResultTarget) => void): () => void;
   onQueueChanged(callback: (state: QueueState) => void): () => void;
   onQueueError(callback: (message: string) => void): () => void;
   runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult>;

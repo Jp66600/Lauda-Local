@@ -166,15 +166,38 @@ class JobOptions:
     asr_review_no_speech: float = 0.6
     asr_review_compression: float = 2.4
     meeting_preset: dict | None = None
+    speaker_hints: list[str] | None = None
 
     @property
     def effective_initial_prompt(self) -> str | None:
         from .voice_profiles import context
 
+        parts: list[str] = []
+        if self.initial_prompt:
+            parts.append(self.initial_prompt)
+        if self.speaker_hints:
+            parts.append("Falantes esperados neste vídeo: " + ", ".join(self.speaker_hints))
         hint = context(self.meeting_preset)
-        return "\n".join(p for p in (self.initial_prompt, hint) if p) or None
+        if hint:
+            parts.append(hint)
+        return "\n".join(parts) or None
 
     def __post_init__(self) -> None:
+        if self.speaker_hints is not None:
+            if not isinstance(self.speaker_hints, list) or len(self.speaker_hints) > 128:
+                raise ValueError("speaker_hints precisa ser uma lista com até 128 nomes.")
+            cleaned_hints: list[str] = []
+            seen_hints: set[str] = set()
+            for raw_hint in self.speaker_hints:
+                if type(raw_hint) is not str or "\0" in raw_hint or "\r" in raw_hint or "\n" in raw_hint:
+                    raise ValueError("Nome inválido em speaker_hints.")
+                name = raw_hint.strip()
+                if len(name) > 128:
+                    raise ValueError("Nome em speaker_hints excede 128 caracteres.")
+                if name and name.casefold() not in seen_hints:
+                    seen_hints.add(name.casefold())
+                    cleaned_hints.append(name)
+            self.speaker_hints = cleaned_hints or None
         if self.meeting_preset is not None:
             from .voice_profiles import validate_snapshot
 

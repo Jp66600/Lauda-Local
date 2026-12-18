@@ -12,6 +12,7 @@ import { WindowsQueueScheduler, taskName } from '../dist/electron/windows-schedu
 import { packageElectronApp } from './package-electron.mjs';
 import { checkRun34 } from './desktop-smoke-run34.mjs';
 import { checkRun35 } from './desktop-smoke-run35.mjs';
+import { checkRun36 } from './desktop-smoke-run36.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = process.env.LAUDA_SMOKE_ROOT;
 if (!temporary || path.dirname(path.resolve(temporary)) !== path.resolve(os.tmpdir()) || !path.basename(temporary).startsWith('lauda-smoke-')) {
@@ -51,8 +52,9 @@ const run32 = process.argv.includes('--run32');
 const run33 = process.argv.includes('--run33');
 const run34 = process.argv.includes('--run34');
 const run35 = process.argv.includes('--run35');
+const run36 = process.argv.includes('--run36');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35;
+const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36;
 const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -180,6 +182,7 @@ try {
   const report = {status:'aprovado',scope:'IPC Electron/Python com vídeo sintético sem áudio; pausa com gate no ffprobe; sem inferência/homologação AMD',completed:2,isolatedErrors:1,profiles:2,invalidPayloadRejected:rejected,duplicateExit:duplicate.exitCode,reopened:true,pages:9,keyboardReorder:true,buttonReorder:true,scheduledStart:true,workerSuspended:true,resumedSameWorker:true};
   if (run34) report.run34 = await checkRun34({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run35) report.run35 = await checkRun35({ temporary, media, launch, connect, connectSocket, terminateTree, until });
+  if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
     const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
@@ -1644,7 +1647,7 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
     };
     const child19 = launch(profile19, [], run19Env);
     const ui19 = await connect(profile19, child19);
-    const status19 = () => ui19(`document.querySelector('[role="status"]')?.textContent || ''`);
+    const status19 = () => ui19(`document.querySelector('section[aria-label="Fila de processamento"] [role="status"]')?.textContent || ''`);
     const wait19 = async (fn, label) => {
       const limit = Date.now() + 20000;
       while (Date.now() < limit) {
@@ -1661,6 +1664,8 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
     console.error('[run19] step 1: enqueue + settings');
     fs.writeFileSync(modeFile19, JSON.stringify({ refusePause: false, refuseResume: true }), 'utf8');
     await ui19(`window.laudaAPI.enqueueJobs(${JSON.stringify([job19a, job19b])})`);
+    await wait19(() => ui19(`Boolean([...document.querySelectorAll('li[data-queue-id] details summary')].find(s => s.textContent.includes('Detalhes')))`), 'queue details summary');
+    await ui19(`[...document.querySelectorAll('li[data-queue-id] details summary')].find(s => s.textContent.includes('Detalhes')).click()`);
     await wait19(() => ui19(`document.body.innerText.includes('Opções capturadas:') && document.body.innerText.includes('modelo tiny')`), 'captured options');
     await ui19(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Configurações').click()`);
     await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Configurações'`), 'open settings');
@@ -3036,12 +3041,16 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
     const zipList31 = file => execFileSync(python, ['-c', 'import sys, zipfile; print("\\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))', file], { encoding: 'utf8' }).trim().split(/\r?\n/);
     assert.deepEqual(zipList31(one31.outputs.zip).map(n => n.split('.').slice(-2).join('.')), ['transcript.txt']);
     assert.ok(!zipList31(multi31.outputs.zip).some(n => n.endsWith('.vtt')), 'VTT falho não deve estar no ZIP');
+    await wait31(() => ui31(`Boolean([...document.querySelectorAll('li[data-queue-id] details summary')].find(s => s.textContent.includes('Detalhes')))`), 'resumo de entregas');
+    await ui31(`[...document.querySelectorAll('li[data-queue-id] details summary')].filter(s => s.textContent.includes('Detalhes')).forEach(s => { if (!s.parentElement.open) s.click(); })`);
     await wait31(() => ui31(`document.body.innerText.includes('Legendas (VTT): falhou')`), 'estado por entrega na fila');
 
     console.error('[run31] step 5: repetir só o que faltou, sem mídia original e sem ASR');
     fs.rmSync(path.join(work31, 'reuniao31.vtt'), { recursive: true });
     const moved31 = media31 + '.longe';
     fs.renameSync(media31, moved31);
+    await wait31(() => ui31(`Boolean([...document.querySelectorAll('li[data-queue-id] details summary')].find(s => s.getAttribute('aria-label')?.includes('reuniao31.wav')))`), 'menu Mais ações de reuniao31.wav');
+    await ui31(`[...document.querySelectorAll('li[data-queue-id] details summary')].find(s => s.getAttribute('aria-label')?.includes('reuniao31.wav')).click()`);
     await wait31(() => mouse31(`button[aria-label="Repetir saídas que faltaram de reuniao31.wav"]`), 'botão Repetir saídas que faltaram');
     const retry31 = await wait31(async () => { const q = await ui31('window.laudaAPI.getQueue()'); const r = q.items.filter(i => i.options.retry_outputs); return r.length && r.every(i => ['done', 'error'].includes(i.status)) ? r[0] : null; }, 'repetição', 60000);
     assert.equal(retry31.status, 'done', retry31.message);

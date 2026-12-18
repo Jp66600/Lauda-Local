@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Play, Plus, FolderOpen, FileAudio, X } from 'lucide-react';
+import { Play, Plus, FolderOpen, FileAudio, X, Users } from 'lucide-react';
 import type { MediaInputInfo } from '../../electron/contracts';
 import { applyJobGoal, JOB_GOALS, MODEL_LABELS, formatMediaSize, type JobGoal } from '../jobGoals';
 import type { HardwareInfo, JobOptions, VideoCapabilities, VideoPreset } from '../types';
@@ -11,6 +11,7 @@ import { EnvironmentPanel } from '../components/EnvironmentPanel';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 import { formPlan, OutputPlanPicker, withPlan } from '../components/OutputPlanPicker';
 import { VideoSubtitleStylePanel } from '../components/VideoSubtitleStylePanel';
+import { parseSpeakerHintsInput } from '../components/queueState';
 import { DEFAULT_VIDEO_STYLE } from '../../electron/video-style';
 
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
@@ -20,6 +21,8 @@ export const JobPage: React.FC = () => {
   const voices = useVoiceLibrary();
   const [presetId, setPresetId] = useState('');
   const [files, setFiles] = useState<string[]>([]);
+  const [fileSpeakers, setFileSpeakers] = useState<Record<string, { hintsText: string; presetId: string }>>({});
+  const [openSpeakerFile, setOpenSpeakerFile] = useState<string | null>(null);
   const [form, setForm] = useState<JobOptions>(() => { const initial: JobOptions = { ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' }; return withPlan(initial, formPlan(initial)); });
   const [goal, setGoal] = useState<JobGoal>('custom');
   const [fileInfo, setFileInfo] = useState<Record<string, MediaInputInfo>>({});
@@ -59,6 +62,13 @@ export const JobPage: React.FC = () => {
   }, []);
   const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => { setGoal('custom'); setForm(old => ({ ...old, [key]: value })); };
   useEffect(() => {
+    if (!desktop.focusQueueToken) return;
+    requestAnimationFrame(() => {
+      queueRef.current?.scrollIntoView({ block: 'start' });
+      queueRef.current?.focus({ preventScroll: true });
+    });
+  }, [desktop.focusQueueToken]);
+  useEffect(() => {
     let current = true;
     if (files.length && window.laudaAPI?.getMediaInfo) void api().getMediaInfo(files).then(items => {
       if (current) setFileInfo(Object.fromEntries(items.map(item => [item.path, item])));
@@ -96,10 +106,34 @@ export const JobPage: React.FC = () => {
     }
     setAdding(true);
     try {
-      const meeting_preset = form.diarize && presetId ? captureMeeting(await voices.refresh(), presetId) : null;
+      const needsVoiceLib = Boolean(
+        (form.diarize && presetId) ||
+        files.some(input_path => {
+          const ov = fileSpeakers[input_path];
+          return Boolean(ov?.presetId && ov.presetId !== '__none__');
+        }),
+      );
+      const voiceLib = needsVoiceLib ? await voices.refresh() : null;
+      const payloads = files.map(input_path => {
+        const override = fileSpeakers[input_path];
+        const hints = override?.hintsText ? parseSpeakerHintsInput(override.hintsText) : [];
+        const chosenPresetId = override?.presetId === '__none__'
+          ? ''
+          : (override?.presetId || (form.diarize ? presetId : ''));
+        const itemPreset = chosenPresetId && voiceLib ? captureMeeting(voiceLib, chosenPresetId) : null;
+        return {
+          ...form,
+          ...(hints.length ? { speaker_hints: hints } : {}),
+          meeting_preset: itemPreset,
+          input_path,
+          limits: desktop.prefs.limits,
+        };
+      });
       await desktop.save({ options: { ...form, meeting_preset: null, input_path: undefined }, meeting_preset_id: presetId });
-      await api().enqueueJobs(files.map(input_path => ({ ...form, meeting_preset, input_path, limits: desktop.prefs.limits })));
+      await api().enqueueJobs(payloads);
       setFiles([]);
+      setFileSpeakers({});
+      setOpenSpeakerFile(null);
       if (start) await api().startQueue();
       requestAnimationFrame(() => { queueRef.current?.scrollIntoView({ block: 'start' }); queueRef.current?.focus({ preventScroll: true }); });
     } catch (error) { desktop.error(error); }
@@ -111,9 +145,82 @@ export const JobPage: React.FC = () => {
       <FileAudio aria-hidden="true" className="mx-auto mb-1 text-lauda-accent" size={24} /><h2 className="font-bold">Arraste arquivos ou uma pasta de áudio e vídeo</h2><p className="mt-1 text-xs text-lauda-inkSoft">Áudio e vídeo, processados neste computador.</p>
       <div className="mt-2 flex flex-wrap justify-center gap-2"><button type="button" className={buttonClass} onClick={() => void selectFiles()}><Plus aria-hidden="true" size={14} />Selecionar arquivos</button><button type="button" className={buttonClass} onClick={() => void selectFolder()}><FolderOpen aria-hidden="true" size={14} />Adicionar pasta</button></div>
     </section>
-    {files.length > 0 && <section aria-label="Arquivos selecionados para enfileirar" className={cardClass}><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong role="status">{files.length} arquivo(s) selecionado(s)</strong><button type="button" className={buttonClass} onClick={() => setFiles([])}>Limpar seleção</button></div><ul ref={selectedListRef} className="max-h-24 overflow-auto divide-y divide-lauda-line">{files.map(file => {
+    {files.length > 0 && <section aria-label="Arquivos selecionados para enfileirar" className={cardClass}><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong role="status">{files.length} arquivo(s) selecionado(s)</strong><button type="button" className={buttonClass} onClick={() => { setFiles([]); setFileSpeakers({}); setOpenSpeakerFile(null); }}>Limpar seleção</button></div><ul ref={selectedListRef} className={`${openSpeakerFile ? 'max-h-72' : 'max-h-24'} overflow-auto divide-y divide-lauda-line`}>{files.map(file => {
       const baseName = file.split(/[\\/]/).pop() || file;
-      return <li className="flex items-center justify-between gap-3 py-2 text-xs" key={file}><div className="min-w-0"><span className="block truncate select-text font-semibold" title={file}>{baseName}</span><span className="text-lauda-inkSoft">{fileInfo[file]?.kind || (/\.(mp3|wav|m4a|flac|aac|ogg|opus|wma|aiff|aif)$/i.test(file) ? 'Áudio' : 'Vídeo')} · {formatMediaSize(fileInfo[file]?.sizeBytes)}</span></div><button type="button" className={iconButtonClass} aria-label={`Remover ${baseName}`} title={`Remover ${baseName}`} onKeyDown={event => handleLinearKeyNavigation(event, selectedListRef.current, 'button', 'vertical')} onClick={() => setFiles(old => old.filter(value => value !== file))}><X aria-hidden="true" size={14} /></button></li>;
+      const ov = fileSpeakers[file] ?? { hintsText: '', presetId: '' };
+      const parsedHints = parseSpeakerHintsInput(ov.hintsText);
+      const hasCustomSpeakers = parsedHints.length > 0 || Boolean(ov.presetId);
+      const isOpen = openSpeakerFile === file;
+      return <li className="py-2 text-xs space-y-2" key={file}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <span className="block truncate select-text font-semibold" title={file}>{baseName}</span>
+            <span className="text-lauda-inkSoft">
+              {fileInfo[file]?.kind || (/\.(mp3|wav|m4a|flac|aac|ogg|opus|wma|aiff|aif)$/i.test(file) ? 'Áudio' : 'Vídeo')} · {formatMediaSize(fileInfo[file]?.sizeBytes)}
+              {hasCustomSpeakers ? ` · ${parsedHints.length ? `${parsedHints.length} falante(s)` : 'Preset próprio'}` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              aria-label={`Falantes deste vídeo para ${baseName}`}
+              className={`${buttonClass} ${isOpen || hasCustomSpeakers ? '!border-lauda-accent !text-lauda-accent' : ''}`}
+              onClick={() => setOpenSpeakerFile(cur => (cur === file ? null : file))}
+            >
+              <Users aria-hidden="true" size={13} />
+              Falantes deste vídeo
+            </button>
+            <button
+              type="button"
+              className={iconButtonClass}
+              aria-label={`Remover ${baseName}`}
+              title={`Remover ${baseName}`}
+              onKeyDown={event => handleLinearKeyNavigation(event, selectedListRef.current, 'button', 'vertical')}
+              onClick={() => {
+                setFiles(old => old.filter(value => value !== file));
+                setFileSpeakers(old => { const next = { ...old }; delete next[file]; return next; });
+                if (openSpeakerFile === file) setOpenSpeakerFile(null);
+              }}
+            >
+              <X aria-hidden="true" size={14} />
+            </button>
+          </div>
+        </div>
+        {isOpen && (
+          <div className="rounded-lg border border-lauda-line bg-lauda-surface/70 p-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <Field label={`Falantes esperados (${baseName})`} hint="Ex.: Ana, Bruno, Carla. Aplicado apenas neste vídeo.">
+              <input
+                aria-label={`Nomes esperados em ${baseName}`}
+                className={`${fieldClass} !py-1.5 !text-xs`}
+                placeholder="Ex.: Ana, Bruno, Carla"
+                value={ov.hintsText}
+                onChange={event => {
+                  const val = event.target.value;
+                  setFileSpeakers(old => ({ ...old, [file]: { ...ov, hintsText: val } }));
+                }}
+              />
+            </Field>
+            <Field label={`Preset de voz (${baseName})`} hint="Opcional; sobrescreve o preset global somente neste vídeo.">
+              <select
+                aria-label={`Preset de voz de ${baseName}`}
+                className={`${fieldClass} !py-1.5 !text-xs`}
+                value={ov.presetId}
+                onChange={event => {
+                  const val = event.target.value;
+                  setFileSpeakers(old => ({ ...old, [file]: { ...ov, presetId: val } }));
+                }}
+              >
+                <option value="">Usar padrão selecionado abaixo</option>
+                <option value="__none__">Sem preset neste vídeo</option>
+                {voices.library.presets.map(preset => (
+                  <option key={preset.id} value={preset.id}>{preset.name}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        )}
+      </li>;
     })}</ul></section>}
     <fieldset className="rounded-xl border border-lauda-line bg-lauda-paper p-3">
       <legend className="px-1 text-sm font-bold">O que você quer fazer?</legend>

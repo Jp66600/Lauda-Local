@@ -1,4 +1,4 @@
-import type { JobOptions, QueueControlState, QueueSchedule, QueueState } from '../types';
+import type { JobOptions, OutputDelivery, QueueControlState, QueueItem, QueueSchedule, QueueState } from '../types';
 
 export const WEEKDAY_SHORT_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
 export const WEEKDAY_FULL_NAMES = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'] as const;
@@ -239,6 +239,117 @@ export function formatCapturedOptions(options: JobOptions): string {
   if (options.summarize) parts.push(options.ollama_model ? `resumo (${options.ollama_model})` : 'resumo');
   if (options.auto_title) parts.push(!options.summarize && options.ollama_model ? `título (${options.ollama_model})` : 'título');
   if (options.limits) parts.push(`CPU ${options.limits.cpu_percent}% / GPU ${options.limits.gpu_percent}%`);
+  if (options.speaker_hints?.length) parts.push(`${options.speaker_hints.length} falante(s) esperados`);
+  if (options.meeting_preset?.name) parts.push(`preset ${options.meeting_preset.name}`);
   if (options.postprocess_from) parts.push('pós-processamento de JSON salvo');
   return parts.join(' · ');
+}
+
+export function formatElapsedClock(totalSeconds: number | null | undefined): string {
+  if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(totalSeconds) || totalSeconds < 0) return '00:00';
+  const rounded = Math.round(totalSeconds);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export interface StageStep {
+  key: 'audio' | 'asr' | 'diarize' | 'summarize' | 'outputs';
+  label: string;
+  status: 'done' | 'active' | 'pending';
+}
+
+export function buildStageSteps(options: JobOptions | undefined, activeStage: string): StageStep[] {
+  const steps: { key: StageStep['key']; label: string }[] = [];
+  if (options?.retry_video || options?.retry_outputs) {
+    steps.push({ key: 'outputs', label: 'Saídas' });
+  } else if (options?.postprocess_from) {
+    if (options.summarize || options.auto_title) steps.push({ key: 'summarize', label: 'Resumo' });
+    steps.push({ key: 'outputs', label: 'Saídas' });
+  } else {
+    steps.push({ key: 'audio', label: 'Áudio' });
+    steps.push({ key: 'asr', label: 'Transcrição' });
+    if (options?.diarize) steps.push({ key: 'diarize', label: 'Falantes' });
+    if (options?.summarize || options?.auto_title) steps.push({ key: 'summarize', label: 'Resumo' });
+    steps.push({ key: 'outputs', label: 'Saídas' });
+  }
+
+  let activeKey: StageStep['key'] = 'audio';
+  if (['probe', 'extract', 'vad'].includes(activeStage)) activeKey = 'audio';
+  else if (['asr', 'asr_review', 'align'].includes(activeStage)) activeKey = 'asr';
+  else if (activeStage === 'diarize') activeKey = 'diarize';
+  else if (['summarize', 'title'].includes(activeStage)) activeKey = 'summarize';
+  else if (['visual', 'render', 'video'].includes(activeStage)) activeKey = 'outputs';
+
+  const activeIdx = Math.max(0, steps.findIndex(step => step.key === activeKey));
+  return steps.map((step, idx) => ({
+    ...step,
+    status: idx < activeIdx ? 'done' : idx === activeIdx ? 'active' : 'pending',
+  }));
+}
+
+export function deriveEngineLabel(item?: QueueItem): string {
+  if (!item) return '';
+  if (item.progressMeta?.engine_label) return item.progressMeta.engine_label;
+  const opts = item.options;
+  if (!opts) return '';
+  if (['summarize', 'title'].includes(item.stage) && opts.ollama_model) return `Ollama · ${opts.ollama_model}`;
+  if (opts.processing_profile === 'cpu_only' || opts.device === 'cpu') {
+    return opts.cpu_threads ? `CPU · ${opts.cpu_threads} threads` : 'CPU';
+  }
+  if (opts.device === 'cuda') return 'NVIDIA · CUDA';
+  return 'Automático';
+}
+
+export function computeEtaSeconds(item: QueueItem | undefined, elapsedSeconds: number): number | null {
+  if (!item || item.status !== 'running') return null;
+  if (item.progressMeta?.indeterminate) return null;
+  const fraction = Number.isFinite(item.fraction) ? item.fraction : 0;
+  if (fraction < 0.05 || fraction >= 0.99 || elapsedSeconds < 4) return null;
+  const remaining = Math.round(elapsedSeconds * (1 - fraction) / fraction);
+  return Number.isFinite(remaining) && remaining > 0 ? remaining : null;
+}
+
+export interface DeliverySummary {
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  pending: number;
+  summaryText: string;
+}
+
+export function summarizeDeliveries(deliveries?: OutputDelivery[]): DeliverySummary {
+  const list = deliveries ?? [];
+  const done = list.filter(d => d.status === 'done').length;
+  const failed = list.filter(d => d.status === 'failed').length;
+  const skipped = list.filter(d => d.status === 'skipped').length;
+  const pending = list.filter(d => d.status === 'pending').length;
+  const total = list.length;
+  if (total === 0) return { total, done, failed, skipped, pending, summaryText: 'Sem entregas' };
+  const parts = [`${done}/${total} prontas`];
+  if (failed > 0) parts.push(`${failed} falhou`);
+  if (skipped > 0) parts.push(`${skipped} pulada(s)`);
+  return { total, done, failed, skipped, pending, summaryText: parts.join(' · ') };
+}
+
+export function parseSpeakerHintsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;\r\n]+/)) {
+    const cleaned = part.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function formatSpeakerHintsInput(hints?: string[] | null): string {
+  return hints?.length ? hints.join(', ') : '';
 }

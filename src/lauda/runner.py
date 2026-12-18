@@ -439,11 +439,24 @@ def _run_once(
                 if kind == "progress":
                     last_signal = time.monotonic()
                     attempt.stage = str(event.get("stage", attempt.stage))
-                    report(
-                        attempt.stage,
-                        float(event.get("fraction", 0.0)),
-                        str(event.get("message", "")),
-                    )
+                    meta = {
+                        k: event[k]
+                        for k in ("substage", "indeterminate", "audio_pos", "audio_total", "speed_x", "engine_label")
+                        if k in event and event[k] is not None
+                    }
+                    if meta and hasattr(report, "emit_dict"):
+                        report.emit_dict(
+                            attempt.stage,
+                            float(event.get("fraction", 0.0)),
+                            str(event.get("message", "")),
+                            **meta,
+                        )
+                    else:
+                        report(
+                            attempt.stage,
+                            float(event.get("fraction", 0.0)),
+                            str(event.get("message", "")),
+                        )
                 elif kind == "done":
                     outcome, done = "ok", True
                 elif kind == "outputs" and on_outputs:

@@ -27,6 +27,7 @@ from .ffmpeg_tools import hidden_console, resolve_tools
 from .ffmpeg_tools import run as run_ffmpeg
 from .fonts import ResolvedFont, discover_font_families, resolve_font_family, tokenize_clusters
 from .probe import probe_media
+from .progress import format_clock
 from .types import JobResult, ProbeResult, SegmentInfo
 from .win_process import terminate_descendants
 
@@ -1299,10 +1300,28 @@ def render_subtitled_video(
                         proc.kill()
                         raise VideoSubtitleError("Renderização do vídeo cancelada.")
                     key, sep, val = line.strip().partition("=")
-                    if sep and key == "out_time_us" and val.isdigit():
+                    if sep and key in ("out_time_us", "out_time_ms") and val.isdigit():
+                        pos_s = int(val) / 1_000_000.0
                         frac = min(0.99, max(0.0, int(val) / total_us))
                         if progress is not None:
-                            progress("video", 0.92 + frac * 0.07, f"Gravando vídeo legendado ({round(frac * 100)}%)...")
+                            total_s = probe.duration or 0.0
+                            msg = (
+                                f"Gravando vídeo legendado ({format_clock(pos_s)} / {format_clock(total_s)})"
+                                if total_s > 0
+                                else f"Gravando vídeo legendado ({round(frac * 100)}%)..."
+                            )
+                            if hasattr(progress, "report_stage"):
+                                progress.report_stage(
+                                    "video",
+                                    frac,
+                                    msg,
+                                    substage="video",
+                                    indeterminate=False,
+                                    audio_pos=pos_s,
+                                    audio_total=total_s or None,
+                                )
+                            else:
+                                progress("video", 0.92 + frac * 0.07, msg)
             if cancel is not None and cancel.is_set():
                 terminate_descendants(proc.pid)
                 proc.kill()
