@@ -175,7 +175,7 @@ function prefs(): Preferences {
       write_json: false,
       write_srt: true,
       write_vtt: false,
-      create_zip: false,
+      create_zip: merged.options.create_zip ?? false,
       ai_file_naming: false,
     };
   }
@@ -185,7 +185,9 @@ function savePrefs(patch: Partial<Preferences>) {
   const cleanPatch = parsePreferences(patch, { allowLegacyDiskKeys: false });
   updateJson(PREFS_PATH, {}, saved => {
     parsePreferences(saved, { allowLegacyDiskKeys: true });
-    return mergePrefs(mergePrefs({ theme:'auto', notify_on_complete: true, limits:DEFAULT_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
+    const merged = mergePrefs(mergePrefs({ theme:'auto', notify_on_complete: true, limits:DEFAULT_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
+    if (cleanPatch.options?.ollama_host === '') delete merged.options.ollama_host;
+    return merged;
   });
   return true;
 }

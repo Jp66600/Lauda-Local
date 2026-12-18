@@ -1,11 +1,69 @@
-import React from 'react';
+import { AudioLines, CircleHelp, Cpu, Film, FolderOpen, CalendarClock } from 'lucide-react';
 import { version } from '../../package.json';
-import { cardClass } from '../desktop';
-export const HelpPage: React.FC = () => <div className="mx-auto max-w-4xl space-y-5">
-  <section className={cardClass}><h2 className="text-lg font-bold">Lauda Local {version}</h2><p className="text-sm">Aplicativo desktop para Windows com React, TypeScript e Electron. O motor Python processa seus arquivos localmente, em um processo separado.</p></section>
-  <section className={cardClass}><h3 className="text-sm font-bold">Para começar</h3><ol className="list-decimal space-y-3 pl-5 text-sm"><li>Em Novo trabalho, selecione arquivos ou arraste uma pasta. A fila sempre roda um arquivo por vez.</li><li>Escolha qualidade, idioma, legendas e pasta de saída. Em Desempenho, ajuste quanto da máquina pode ser usado.</li><li>Use Processar seleção ou adicione arquivos à fila e inicie quando quiser. Pausar fila mantém o worker atual e segura os próximos. Retomar fila continua do mesmo ponto. Arraste os itens aguardando ou use as setas para mudar sua ordem.</li><li>Os resultados ficam em pastas por trabalho, com ZIP, laudo, texto, JSON e legendas. Abra-os pelas páginas correspondentes ou pelo Histórico.</li></ol></section>
-  <section className={cardClass}><h3 className="text-sm font-bold">Retomada e segurança dos arquivos</h3><p className="text-sm">A fila é guardada ao fechar. Ao reabrir, trabalhos interrompidos retomam pelos checkpoints ao iniciar a fila. Se houver agendamento vencido, a fila inicia automaticamente; sem agendamento, aguarda seu comando. Um erro em um arquivo não cancela os seguintes.</p><p className="text-sm">O original permanece no lugar por padrão. Mover o arquivo original é uma escolha explícita em Novo trabalho ou na prévia de reorganização. A reorganização preserva cópias antigas e recusa aplicar uma prévia se os arquivos mudarem.</p></section>
-  <section className={cardClass}><h3 className="text-sm font-bold">Agendar a fila</h3><p className="text-sm">Em Novo trabalho, abra Agendar execução da fila e escolha a data e hora local. Com a abertura automática marcada, o Windows pode abrir o Lauda na sua sessão mesmo com o aplicativo fechado. Sem essa opção, mantenha o Lauda aberto. O computador precisa estar ligado e a sessão iniciada; acordar o PC depende das opções de energia e não liga um computador desligado.</p><p className="text-sm">Agendar solicita pausa do trabalho atual. Cancelar o horário deixa a fila pausada; Iniciar agora cancela o agendamento e retoma. Fechar preserva os checkpoints gravados, mas pode exigir refazer a parte ainda não salva.</p></section>
-  <section className={cardClass}><h3 className="text-sm font-bold">GPU e modelos</h3><p className="text-sm">NVIDIA pode usar CUDA. AMD/Intel usam DirectML quando o motor opcional está instalado e vence a medição com um trecho do seu arquivo. Sem medição, o processamento usa CPU. Downloads de modelos podem exigir internet; a mídia não é enviada.</p><p className="text-sm">Resumo e títulos enviam texto ao endpoint Ollama das Configurações, que pode ser externo. Você escolhe o modelo, o raciocínio e pode baixar pesos em Configurações. Pyannote exige HF_TOKEN no ambiente; ECAPA pode funcionar sem token.</p></section>
-  <section className={cardClass}><h3 className="text-sm font-bold">Quando algo falhar</h3><p className="text-sm">Abra Logs, filtre os avisos e copie o log. Reduza a qualidade ou desative diarização para investigar consumo de memória. A transcrição e os pontos salvos são preservados pelo supervisor.</p><p className="text-sm">Em Resultados → Legendas, Gerar as que faltam aproveita o JSON existente e atualiza o ZIP. Arquivos já existentes não são sobrescritos.</p></section>
-</div>;
+import { buttonClass, cardClass, useDesktop } from '../desktop';
+import type { PageKey } from '../types';
+
+const topics = [
+  {
+    title: 'Como transcrever uma reunião', icon: AudioLines, page: 'job', action: 'Abrir Novo trabalho',
+    steps: [
+      'Em Novo trabalho, adicione a gravação e escolha Reunião com falantes. Confira o idioma e os formatos que deseja receber.',
+      'Ative Resumo se quiser uma síntese e escolha Ata de reunião como estilo. O resumo precisa de um modelo Ollama instalado.',
+      'Clique em Processar seleção. Em Resultados, selecione o trabalho para revisar as falas ou usar Copiar Ata.',
+    ],
+  },
+  {
+    title: 'Como legendar e editar um vídeo', icon: Film, page: 'video', action: 'Abrir Editor de vídeo',
+    steps: [
+      'Adicione o vídeo em Novo trabalho e escolha Legendar vídeo. Confira se quer um arquivo SRT, um vídeo com as legendas gravadas na imagem ou ambos.',
+      'Abra o trabalho no Editor de vídeo para corrigir o texto, ajustar os tempos e salvar. Selecione uma legenda ou um grupo seguido para Exportar clipe deste trecho.',
+    ],
+  },
+  {
+    title: 'Qual modelo escolher para minha placa', icon: Cpu, page: 'limits', action: 'Abrir Desempenho',
+    steps: [
+      'Em Desempenho, abra Compatibilidade de modelos e confira a recomendação de transcrição. Para começar com menos memória, tente tiny ou base.',
+      'Placas NVIDIA podem usar CUDA. Em AMD e Intel, o DirectML precisa estar disponível e vencer o teste de velocidade em Desempenho para o modelo escolhido.',
+      'Para resumo e título, abra Resumo e IA (Ollama) em Configurações e confira as recomendações para o destino configurado.',
+    ],
+  },
+  {
+    title: 'Onde ficam meus arquivos', icon: FolderOpen, page: 'results', action: 'Abrir Resultados',
+    steps: [
+      'A Pasta de saída em Novo trabalho recebe uma pasta por trabalho com os formatos escolhidos. Use Abrir pasta do trabalho no cabeçalho de Resultados. O pacote ZIP é opcional.',
+      'Os arquivos originais ficam no local de origem por padrão. Consulte o histórico e os pontos de retomada em Configurações, na aba Manutenção e Dados.',
+      'O áudio e o vídeo são processados no computador. Ao configurar um servidor Ollama externo, o texto pode ser enviado ao destino escolhido para gerar resumo e título.',
+    ],
+  },
+  {
+    title: 'Como agendar ou retomar a fila', icon: CalendarClock, page: 'job', action: 'Abrir fila em Novo trabalho',
+    steps: [
+      'Em Novo trabalho, abra Agendar execução da fila e escolha um horário. Para o Windows abrir o Lauda no horário agendado, escolha a abertura automática e mantenha a sessão iniciada.',
+      'Pausar segura os próximos arquivos enquanto a fila tenta pausar o atual. Ao fechar, o Lauda guarda a fila e os pontos de retomada já gravados. Use Iniciar agora para cancelar o horário e retomar.',
+    ],
+  },
+  {
+    title: 'Como resolver problemas comuns', icon: CircleHelp, page: 'log', action: 'Abrir Logs',
+    steps: [
+      'Se faltar memória, reduza a qualidade da transcrição, escolha um perfil mais leve ou desative a identificação de falantes.',
+      'Se o resumo falhar, abra Resumo e IA (Ollama), clique em Verificar e confira o destino e o modelo instalado.',
+      'Se uma entrega falhar, abra Arquivos e Vídeo no resultado e clique em Repetir saídas que faltaram. Para investigar erros, filtre os avisos em Logs e use Copiar registro.',
+    ],
+  },
+] satisfies { title: string; icon: typeof AudioLines; page: PageKey; action: string; steps: string[] }[];
+
+export function HelpPage() {
+  const { navigate } = useDesktop();
+  return <div className="mx-auto max-w-4xl space-y-4">
+    {topics.map(({ title, icon: Icon, page, action, steps }) => <details key={title} className={cardClass}>
+      <summary className="min-h-7 cursor-pointer text-sm font-semibold">
+        <Icon aria-hidden="true" size={16} className="mx-2 inline align-text-bottom text-lauda-accent" />{title}
+      </summary>
+      <ul className="list-disc space-y-2 pl-5 text-sm text-lauda-inkSoft">
+        {steps.map(step => <li key={step}>{step}</li>)}
+      </ul>
+      <button type="button" className={buttonClass} onClick={() => navigate?.(page)}>{action}</button>
+    </details>)}
+    <p className="text-xs text-lauda-inkSoft">Lauda Local {version}</p>
+  </div>;
+}

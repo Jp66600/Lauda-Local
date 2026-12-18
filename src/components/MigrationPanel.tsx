@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { api, useDesktop, Field, Toggle, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
 import { syncModalDialog } from '../accessibility';
+import { OpenFolderButton } from './ActionButtons';
 
 export const MigrationPanel: React.FC = () => {
   const desktop = useDesktop();
@@ -54,7 +55,8 @@ export const MigrationPanel: React.FC = () => {
     if (!preview) return;
     setConfirmOpen(false);
     const result = await desktop.runTask('apply-migration', { planToken: preview.token });
-    setMessage([String(result.message || result.error || ''), ...(result.lines as string[] || [])].join('\n'));
+    setMessage((result.lines as string[] || []).join('\n'));
+    if (result.ok) desktop.notify(String(result.message || 'Trabalhos reorganizados.'));
     setPreview(null);
   }
 
@@ -67,22 +69,25 @@ export const MigrationPanel: React.FC = () => {
       </p>
       <div className="mt-4 space-y-4">
         <Field label="Pasta antiga de saída" inputId={oldRootId}>
-          <div className="flex gap-2">
-            <input id={oldRootId} className={fieldClass} value={oldRoot} onChange={event => { setOldRoot(event.target.value); invalidate(); }} />
+          <div className="flex flex-wrap gap-2">
+            <input id={oldRootId} className={`${fieldClass} min-w-48 flex-1 !w-auto`} value={oldRoot} onChange={event => { setOldRoot(event.target.value); invalidate(); }} />
             <button type="button" className={buttonClass} onClick={() => void choose('old')}>Escolher</button>
+            <OpenFolderButton path={oldRoot} context="antiga de saída" />
           </div>
         </Field>
         <Field label="Destino Lauda-Transcrições" inputId={newRootId}>
-          <div className="flex gap-2">
-            <input id={newRootId} className={fieldClass} value={newRoot} onChange={event => { setNewRoot(event.target.value); invalidate(); }} />
+          <div className="flex flex-wrap gap-2">
+            <input id={newRootId} className={`${fieldClass} min-w-48 flex-1 !w-auto`} value={newRoot} onChange={event => { setNewRoot(event.target.value); invalidate(); }} />
             <button type="button" className={buttonClass} onClick={() => void choose('new')}>Escolher</button>
+            <OpenFolderButton path={newRoot} context="de destino da reorganização" />
           </div>
         </Field>
         <div className="space-y-2 text-xs">
           <button type="button" className={buttonClass} onClick={() => void choose('media')}>Adicionar pasta dos originais</button>
           {media.map(folder => (
-            <p key={folder} className="flex flex-wrap items-center gap-2">
-              <span className="break-all select-text">{folder}</span>
+            <div key={folder} className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 break-all select-text">{folder}</span>
+              <OpenFolderButton path={folder} context={`dos originais em ${folder}`} />
               <button
                 type="button"
                 aria-label={`Remover pasta ${folder}`}
@@ -91,7 +96,7 @@ export const MigrationPanel: React.FC = () => {
               >
                 Remover
               </button>
-            </p>
+            </div>
           ))}
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -110,7 +115,7 @@ export const MigrationPanel: React.FC = () => {
             </button>
           </div>
         )}
-        {message && <pre role="status" className="max-h-80 overflow-auto whitespace-pre-wrap text-xs select-text">{message}</pre>}
+        {message && <pre aria-label="Detalhes da reorganização" tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap text-xs select-text">{message}</pre>}
       </div>
 
       <dialog

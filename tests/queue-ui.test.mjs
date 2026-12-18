@@ -339,7 +339,7 @@ test('Opções capturadas por job e avisos de SettingsPage/LimitsPage/JobPage es
 
   const settingsHtml = renderWithDesktop(React.createElement(SettingsPage), { queue: activeQueue });
   assert.match(settingsHtml, /valem apenas para novos arquivos adicionados/);
-  assert.match(settingsHtml, /1 arquivo\(s\) ativo\(s\) ou aguardando mantêm as opções já capturadas/);
+  assert.match(settingsHtml, /1 arquivo mantém as opções capturadas ao entrar/);
   assert.doesNotMatch(settingsHtml, /próximos arquivos da fila/i);
 
   const limitsHtml = renderWithDesktop(React.createElement(LimitsPage), { queue: activeQueue });

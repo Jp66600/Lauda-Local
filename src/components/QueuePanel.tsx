@@ -358,7 +358,6 @@ export const QueuePanel: React.FC = () => {
   const [pauseWhenConditionsLost, setPauseWhenConditionsLost] = useState(() => queue.schedule?.pauseWhenConditionsLost ?? true);
   const [saving, setSaving] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
-  const [message, setMessage] = useState('');
   const [page, setPage] = useState(0);
   const listRef = useRef<HTMLUListElement | null>(null);
   const itemNames = useMemo(() => new Map(queue.items.map(item => [item.id, item.name])), [queue.items]);
@@ -383,7 +382,7 @@ export const QueuePanel: React.FC = () => {
     setPauseWhenConditionsLost(queue.schedule.pauseWhenConditionsLost ?? true);
   }, [queue.schedule?.id]);
 
-  const action = useCallback((fn: () => Promise<unknown>) => { setMessage(''); void fn().catch(desktop.error); }, [desktop.error]);
+  const action = useCallback((fn: () => Promise<unknown>) => { void fn().catch(desktop.error); }, [desktop.error]);
 
   const move = useCallback((id: string, direction: number, focusTarget = false) => {
     action(async () => {
@@ -397,18 +396,18 @@ export const QueuePanel: React.FC = () => {
         });
       }
       const movedName = itemNames.get(id) || 'Item';
-      setMessage(`Ordem atualizada: ${movedName} agora está na posição ${target + 1} de ${ids.length} aguardando. O arquivo em processamento e seus checkpoints foram preservados.`);
+      desktop.notify(`Ordem atualizada: ${movedName} agora está na posição ${target + 1} de ${ids.length} aguardando. O arquivo em processamento e seus checkpoints foram preservados.`);
     });
-  }, [action, ids, itemNames]);
+  }, [action, desktop.notify, ids, itemNames]);
 
   const drop = useCallback((before: string, id: string) => {
     action(async () => {
       if (!ids.includes(id) || !ids.includes(before) || id === before) return;
       const order = ids.filter(value => value !== id); order.splice(order.indexOf(before), 0, id);
       await api().reorderQueue(order); setDragging(null);
-      setMessage('Ordem atualizada. O processamento atual continua do mesmo ponto.');
+      desktop.notify('Ordem atualizada. O processamento atual continua do mesmo ponto.');
     });
-  }, [action, ids]);
+  }, [action, desktop.notify, ids]);
 
   const handleDragEnd = useCallback(() => setDragging(null), []);
   const toggleWeekday = useCallback((day: ScheduleWeekday) => {
@@ -420,7 +419,7 @@ export const QueuePanel: React.FC = () => {
   }, [desktop]);
 
   async function schedule(event: React.FormEvent) {
-    event.preventDefault(); setSaving(true); setMessage('');
+    event.preventDefault(); setSaving(true);
     try {
       const when = new Date(date);
       if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) throw new Error('Escolha uma data e hora no futuro.');
@@ -445,7 +444,7 @@ export const QueuePanel: React.FC = () => {
       };
       await api().scheduleQueue(payload);
       setScheduleOpen(false);
-      setMessage('Agendamento salvo. A ordem e as opções capturadas dos arquivos permanecem na fila.');
+      desktop.notify('Agendamento salvo. A ordem e as opções capturadas dos arquivos permanecem na fila.');
     } catch (error) { desktop.error(error); }
     finally { setSaving(false); }
   }
@@ -500,9 +499,9 @@ export const QueuePanel: React.FC = () => {
       <div role="alert" aria-label="Reconciliação do agendamento Windows" className="space-y-2 rounded-lg border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-xs">
         <p className="font-semibold text-lauda-danger">{reconciliation.message}</p>
         <div className="flex flex-wrap gap-2">
-          {reconciliation.canRepair && <button type="button" className={primaryClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('repair'); if (res.status === 'ok') setMessage('Tarefa do Windows reparada para o aplicativo e horário atuais.'); })}>{reconciliation.status === 'missing-task' ? 'Recriar tarefa no Windows' : 'Atualizar tarefa no Windows'}</button>}
-          {reconciliation.canKeepInApp && <button type="button" className={buttonClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('keep-in-app'); if (res.status === 'ok') setMessage('Agendamento mantido somente com o Lauda aberto.'); })}>Manter só com o app aberto</button>}
-          {reconciliation.canRemoveTasks && <button type="button" className={buttonClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('remove-orphans'); if (res.status === 'ok') setMessage('Tarefas antigas deste perfil removidas do Windows.'); })}>Tentar remover novamente</button>}
+          {reconciliation.canRepair && <button type="button" className={primaryClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('repair'); if (res.status === 'ok') desktop.notify('Tarefa do Windows reparada para o aplicativo e horário atuais.'); })}>{reconciliation.status === 'missing-task' ? 'Recriar tarefa no Windows' : 'Atualizar tarefa no Windows'}</button>}
+          {reconciliation.canKeepInApp && <button type="button" className={buttonClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('keep-in-app'); if (res.status === 'ok') desktop.notify('Agendamento mantido somente com o Lauda aberto.'); })}>Manter só com o app aberto</button>}
+          {reconciliation.canRemoveTasks && <button type="button" className={buttonClass} disabled={saving} onClick={() => action(async () => { const res = await desktop.reconcileSchedule('remove-orphans'); if (res.status === 'ok') desktop.notify('Tarefas antigas deste perfil removidas do Windows.'); })}>Tentar remover novamente</button>}
           <button type="button" className={buttonClass} onClick={() => setScheduleOpen(true)}>Ver detalhes</button>
         </div>
       </div>
@@ -661,6 +660,5 @@ export const QueuePanel: React.FC = () => {
       </div>
     </dialog>
 
-    {message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}
   </section>;
 };

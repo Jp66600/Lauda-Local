@@ -184,7 +184,7 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
     const clean = loadDraft(refreshed);
     setSaved(refreshed); setBaseline(clean);
     setHistory(old => ({ ...old, cues: clean }));
-    setStatus('Legendas salvas e saídas regeneradas.');
+    desktop.notify('Legendas salvas e saídas regeneradas.');
     return refreshed;
   }
   async function exportVideo() {
@@ -192,7 +192,7 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
     const previous = summary.videoPlanEntries?.find(entry => entry.format === format);
     await api().enqueueJobs([{ ...defaults.options, ...desktop.prefs.options, input_path: dataPath, output_dir: output, postprocess_from: dataPath, retry_video: true, retry_outputs: false, auto_title: false, move_original: false, video_style: summary.videoStyle, output_plan: [previous ?? { content: 'video', format, options: { density: summary.subtitleDensity || 'equilibrada', profile: 'auto' } }] } as JobOptions]);
     await api().startQueue();
-    setStatus('Exportação de vídeo iniciada na fila.');
+    desktop.notify('Exportação de vídeo iniciada na fila.');
   }
   async function exportClip(options: VideoClipOptions) {
     setClipPath('');
@@ -205,12 +205,12 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
     };
     const result = await desktop.runTask('export-video-clip', { ...request });
     if (result.cancelled) {
-      setStatus('Exportação do clipe cancelada.');
+      desktop.notify('Exportação do clipe cancelada.');
       return;
     }
     if (!result.ok || typeof result.path !== 'string') throw new Error(result.error || 'Falha ao exportar o clipe.');
     setClipPath(result.path);
-    setStatus('Clipe exportado.');
+    desktop.notify('Clipe exportado.');
   }
   async function exactPreview() {
     if (!active) return;
@@ -242,9 +242,9 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
       <select aria-label="Formato de exportação" className={`${fieldClass} !w-auto`} value={format} onChange={e => setFormat(e.target.value as typeof format)}><option value="mp4">MP4</option><option value="mkv">MKV</option></select>
       <button className={buttonClass} disabled={disabled || !saved.mediaAvailable || cues.length === 0} onClick={() => attempt(exportVideo)}>Exportar vídeo legendado</button>
     </div>
-    {status && <div className="flex flex-wrap items-center gap-2 text-sm text-lauda-ink">
-      <p role="status">{status}</p>
-      {clipPath && status === 'Clipe exportado.' && <button type="button" className={buttonClass} onClick={() => { void api().revealPath(clipPath).catch(desktop.error); }}>Mostrar clipe na pasta</button>}
+    {(status || clipPath) && <div className="flex flex-wrap items-center gap-2 text-sm text-lauda-ink">
+      {status && <p role="status">{status}</p>}
+      {clipPath && <button type="button" className={buttonClass} onClick={() => { void api().revealPath(clipPath).catch(desktop.error); }}>Mostrar clipe na pasta</button>}
     </div>}
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_270px]">
       <div className="min-w-0 space-y-3">

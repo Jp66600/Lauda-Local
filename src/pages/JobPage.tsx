@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { OpenFolderButton } from '../components/ActionButtons';
 import { Play, Plus, FolderOpen, FileAudio, X, Users } from 'lucide-react';
 import type { MediaInputInfo } from '../../electron/contracts';
 import { applyJobGoal, JOB_GOALS, MODEL_LABELS, formatMediaSize, type JobGoal } from '../jobGoals';
@@ -96,10 +97,6 @@ export const JobPage: React.FC = () => {
     }).catch(desktop.error);
     return () => { current = false; };
   }, [files]);
-  async function openOutput() {
-    try { if (!await api().openPath(form.output_dir || desktop.outputDir)) desktop.error('Não foi possível abrir a pasta de saída. Confira se ela existe.'); }
-    catch (error) { desktop.error(error); }
-  }
   async function addPaths(paths: string[]) {
     try { const found = await api().mediaFromPaths(paths); setFiles(old => [...new Set([...old, ...found])]); if (!found.length && paths.length) desktop.error('Nenhum arquivo de áudio ou vídeo encontrado na pasta.'); }
     catch (error) { desktop.error(error); }
@@ -256,7 +253,7 @@ export const JobPage: React.FC = () => {
         <EnvironmentPanel compact options={{ ...form, input_path: undefined, output_dir: form.output_dir || desktop.outputDir || undefined, limits: desktop.prefs.limits, ollama_model: desktop.prefs.ollama_model, ollama_think: desktop.prefs.ollama_think }} onHardwareInfo={setHwInfo} />
         {!!desktop.queue.items.length && <button type="button" className={buttonClass} onClick={() => { queueRef.current?.scrollIntoView({ block: 'start' }); queueRef.current?.focus({ preventScroll: true }); }}>Ver fila ({desktop.queue.items.length}){desktop.queue.running ? ' · Em andamento' : desktop.queue.paused ? ' · Pausada' : ''}</button>}
       </div>
-      <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Uma pasta para cada trabalho."><div className="flex flex-wrap gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={`${fieldClass} min-w-0 flex-1 !w-auto`} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button><button type="button" className={buttonClass} disabled={!(form.output_dir || desktop.outputDir)} onClick={() => void openOutput()}>Abrir pasta</button></div></Field>
+      <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Uma pasta para cada trabalho."><div className="flex flex-wrap gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={`${fieldClass} min-w-0 flex-1 !w-auto`} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button><OpenFolderButton path={form.output_dir || desktop.outputDir} /></div></Field>
       <div className="rounded-lg border border-lauda-line bg-lauda-surface/40 p-3 space-y-3" aria-label="Transcrição (Whisper)">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-bold text-lauda-ink">Transcrição (Whisper · DirectML / CUDA / CPU)</span>

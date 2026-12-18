@@ -5,6 +5,7 @@ export const defaults: Preferences = { theme: 'auto', notify_on_complete: true, 
 export interface DesktopContext {
   prefs: Preferences; queue: QueueState; reconciliation: ScheduleReconciliation | null; task: TaskProgress | null; outputDir: string;
   save(patch: Partial<Preferences>): Promise<void>; error(error: unknown): void;
+  notify(message: string): void;
   runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult>;
   reconcileSchedule(action?: ScheduleReconcileAction): Promise<ScheduleReconciliation>;
   navigate?: (page: PageKey) => void;

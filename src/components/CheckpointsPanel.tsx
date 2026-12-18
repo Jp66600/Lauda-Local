@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HardDrive, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import type { CheckpointDeletePreview, CheckpointEntry, CheckpointListResponse } from '../types';
 import { api, buttonClass, cardClass, primaryClass, useDesktop } from '../desktop';
+import { OpenFolderButton } from './ActionButtons';
 import { handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 
 export function formatCheckpointBytes(bytes: number): string {
@@ -27,7 +28,6 @@ export const CheckpointsPanel: React.FC = () => {
   const [preview, setPreview] = useState<CheckpointDeletePreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [message, setMessage] = useState('');
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const tableBodyRef = useRef<HTMLTableSectionElement | null>(null);
 
@@ -75,7 +75,6 @@ export const CheckpointsPanel: React.FC = () => {
 
   async function openPreview() {
     if (selectedKeys.length === 0) return;
-    setMessage('');
     try {
       const next = await api().previewDeleteCheckpoints(selectedKeys);
       setPreview(next);
@@ -102,7 +101,7 @@ export const CheckpointsPanel: React.FC = () => {
       if (result.errors.length > 0) {
         desktop.error(result.errors.join(' | '));
       }
-      setMessage(
+      desktop.notify(
         `${result.deletedKeys.length} ponto(s) de retomada removido(s) (${formatCheckpointBytes(result.freedBytes)} liberados). Originais e resultados foram preservados.`,
       );
       await refresh();
@@ -150,6 +149,7 @@ export const CheckpointsPanel: React.FC = () => {
           {data.root && <p className="break-all text-[11px] text-lauda-inkSoft select-text">Pasta: {data.root}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
+          <OpenFolderButton path={data.root} context="dos pontos de retomada" />
           <button type="button" className={buttonClass} disabled={!data.items.length} onClick={selectAll}>
             Selecionar todos
           </button>
@@ -249,12 +249,6 @@ export const CheckpointsPanel: React.FC = () => {
           </p>
         )}
       </div>
-
-      {message && (
-        <p role="status" className="text-xs text-lauda-accent">
-          {message}
-        </p>
-      )}
 
       <dialog
         ref={dialogRef}

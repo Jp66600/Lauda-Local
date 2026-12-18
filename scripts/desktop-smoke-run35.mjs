@@ -254,6 +254,7 @@ export async function checkRun35({ temporary, launch, connect, connectSocket, te
   // SettingsPage: catálogo Ollama, aviso de VRAM, seleção 1 clique (sem download) e download explícito.
   await main(`globalThis.__run35Current = globalThis.__run35Profiles.rx580Dml`);
   await ui(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Configurações').click()`);
+  await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === 'Resumo e IA (Ollama)').click()`);
   await wait(() => ui(`document.querySelector('[aria-label="Modelos Ollama recomendados para este hardware"]')?.textContent.includes('qwen3:8b')`), 'catálogo Ollama na SettingsPage');
   assert.equal(await main(`globalThis.__run35PullCalls.length`), 0);
   await wait(() => ui(`document.querySelector('[data-testid="settings-ollama-warning"]')?.textContent.includes('Excede os 8.0 GB de VRAM')`), 'aviso 14b na SettingsPage');
@@ -264,8 +265,11 @@ export async function checkRun35({ temporary, launch, connect, connectSocket, te
   await wait(() => main(`globalThis.__run35PullCalls.length === 1 && globalThis.__run35PullCalls[0] === 'qwen3:4b'`), 'download explícito de qwen3:4b');
 
   // LimitsPage: tabela de compatibilidade ASR + resumo Ollama.
+  await ui(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Descartar').click()`);
   await ui(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Desempenho').click()`);
-  await wait(() => ui(`document.querySelector('[aria-label="Compatibilidade de modelos por hardware"]')?.textContent.includes('Sem build DirectML')`), 'tabela de compatibilidade em Desempenho');
+  await wait(() => ui(`Boolean(document.querySelector('[aria-label="Compatibilidade de modelos por hardware"] summary'))`), 'seção de compatibilidade em Desempenho');
+  await ui(`document.querySelector('[aria-label="Compatibilidade de modelos por hardware"] summary').click()`);
+  await wait(() => ui(`document.querySelector('[aria-label="Compatibilidade de modelos por hardware"]')?.innerText.includes('Sem build DirectML')`), 'tabela de compatibilidade em Desempenho');
 
   await terminateTree(child);
   await wait(() => child.exitCode !== null, 'encerramento');

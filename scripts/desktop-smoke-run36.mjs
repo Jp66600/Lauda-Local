@@ -10,7 +10,7 @@ async function openSection(ui, label) {
     await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === ${JSON.stringify(section)}).click()`);
   } else if (label === 'Arquivos') {
     await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Configurações').click()`);
-    await ui(`[...document.querySelectorAll('summary')].find(b => b.textContent === 'Manutenção e Dados').click()`);
+    await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === 'Manutenção e Dados').click()`);
   } else await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === ${JSON.stringify(label === 'Log' ? 'Logs' : label)}).click()`);
 }
 import assert from 'node:assert/strict';

@@ -10,7 +10,6 @@ export const VoiceProfilesPanel: React.FC = () => {
   const [personId, setPersonId] = useState(''), [personName, setPersonName] = useState('');
   const [presetId, setPresetId] = useState(''), [presetName, setPresetName] = useState('');
   const [members, setMembers] = useState<string[]>([]);
-  const [message, setMessage] = useState('');
   const [pending, setPending] = useState<{ operation: string; id: string; name: string; source_path?: string } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   // Mesmo critério do processo principal: operações de manutenção só com a fila ociosa ou pausada.
@@ -21,7 +20,7 @@ export const VoiceProfilesPanel: React.FC = () => {
     const result = await desktop.runTask('voice-profiles', payload);
     if (!result.ok) return false;
     setLibrary(result.library as VoiceLibrary);
-    setMessage(String(result.message || 'Banco de voz atualizado.'));
+    desktop.notify(String(result.message || 'Banco de voz atualizado.'));
     return true;
   }
   async function importSample() {
@@ -57,7 +56,6 @@ export const VoiceProfilesPanel: React.FC = () => {
         <div className="flex flex-wrap gap-2"><button className={primaryClass} disabled={busy || !members.length}>Salvar preset</button><button type="button" className={buttonClass} disabled={busy || !presetId} onClick={() => setPending({ operation: 'delete-preset', id: presetId, name: presetName })}>Excluir preset</button></div>
       </form>
     </div>
-    <p role="status" className="text-xs">{message}</p>
     <dialog ref={dialog} aria-labelledby="voice-confirm-title" onCancel={() => setPending(null)} onClose={() => setPending(null)} className="max-w-lg rounded-xl border border-lauda-line bg-lauda-paper p-6 text-lauda-ink backdrop:bg-black/50">
       <h3 id="voice-confirm-title" className="font-bold">{pending?.operation === 'learn-sample' ? 'Confirmar amostra revisada' : `Excluir ${pending?.name || ''}?`}</h3>
       <p className="my-4 text-sm">{pending?.operation === 'learn-sample' ? `Confirme que ouviu os primeiros 30 segundos e que há somente a voz limpa de ${pending.name}, sem sobreposição. O aprendizado usa pesos ECAPA já instalados e guarda apenas o vetor.` : 'A exclusão remove referências nos presets; presets vazios também são removidos. Itens já capturados na fila e resultados anteriores são preservados.'}</p>

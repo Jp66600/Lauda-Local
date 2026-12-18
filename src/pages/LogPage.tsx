@@ -1,4 +1,6 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { FileText } from 'lucide-react';
+import { CopyButton, OpenFolderButton } from '../components/ActionButtons';
 import type { LogCursor } from '../types';
 import { api, useDesktop, buttonClass, fieldClass, cardClass } from '../desktop';
 
@@ -22,7 +24,6 @@ export const LogPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [live, setLive] = useState(true);
-  const [message, setMessage] = useState('');
   const [pageOffsetFromEnd, setPageOffsetFromEnd] = useState(0);
 
   async function refresh(incremental = true) {
@@ -85,8 +86,8 @@ export const LogPage: React.FC = () => {
             Atualizar ao vivo
           </label>
           <button type="button" className={buttonClass} onClick={() => void refresh(false)}>Atualizar</button>
-          <button type="button" className={buttonClass} onClick={() => { void api().copyText(lines.join('\n')).then(() => setMessage('Registro copiado.')).catch(desktop.error); }}>Copiar registro</button>
-          <button type="button" className={buttonClass} onClick={() => { void api().openLogsFolder().catch(desktop.error); }}>Abrir pasta dos logs</button>
+          <CopyButton label="Copiar registro" text={lines.join('\n')} />
+          <OpenFolderButton label="Abrir pasta dos logs" open={() => api().openLogsFolder()} />
         </div>
       </div>
       <div className="flex flex-wrap gap-3">
@@ -111,8 +112,11 @@ export const LogPage: React.FC = () => {
           </div>
         </nav>
       )}
-      <pre tabIndex={0} aria-label="Conteúdo do registro" className="max-h-[65vh] min-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-lauda-surface p-4 font-mono text-xs leading-relaxed select-text">{visibleSlice.join('\n') || 'Ainda não há linhas para este filtro.'}</pre>
-      {message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}
+      <div className="rounded-lg bg-lauda-surface p-4">
+        {!visibleSlice.some(Boolean) && <FileText aria-hidden="true" className="mx-auto mt-4 text-lauda-accent" />}
+        <pre tabIndex={0} aria-label="Conteúdo do registro" className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-words p-2 font-mono text-xs leading-relaxed select-text empty:min-h-12">{visibleSlice.join('\n') || 'Ainda não há linhas para este filtro.'}</pre>
+        {!lines.some(Boolean) && (search || level !== 'all') && <button type="button" className={buttonClass} onClick={() => { setSearch(''); setLevel('all'); }}>Limpar filtros</button>}
+      </div>
     </div>
   );
 };

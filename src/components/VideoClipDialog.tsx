@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { api, buttonClass, cardClass, fieldClass, primaryClass } from '../desktop';
 import { formatMediaClock } from './mediaSyncModel';
+import { OpenFolderButton } from './ActionButtons';
 
 export interface VideoClipOptions {
   name: string;
@@ -59,7 +60,10 @@ export function VideoClipDialog({ start, end, duration, onExport }: {
           <p className="break-all text-xs">{folder || 'Destino padrão · Clipes/ na pasta do trabalho'}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={buttonClass} onClick={() => void chooseFolder()}>Escolher pasta</button>
-            {folder && <button type="button" className={buttonClass} onClick={() => setFolder(undefined)}>Usar pasta padrão</button>}
+            {folder && <>
+              <OpenFolderButton path={folder} onError={value => setError(value instanceof Error ? value.message : String(value))} />
+              <button type="button" className={buttonClass} onClick={() => setFolder(undefined)}>Usar pasta padrão</button>
+            </>}
           </div>
         </div>
         {error && <p role="alert">{error}</p>}

@@ -26,6 +26,8 @@ export const App: React.FC = () => {
   const [reconciliation, setReconciliation] = useState<ScheduleReconciliation | null>(null);
   const [task, setTask] = useState<TaskProgress | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState<{ id: number; message: string } | null>(null);
+  const noticeId = useRef(0);
   const [systemDark, setSystemDark] = useState(() => (typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)').matches : false));
   const [closeReq, setCloseReq] = useState<CloseConfirmationRequest | null>(null);
   const [lastFinishedItem, setLastFinishedItem] = useState<QueueItem | null>(null);
@@ -35,16 +37,19 @@ export const App: React.FC = () => {
   const closeDialogRef = useRef<HTMLDialogElement | null>(null);
   const closeDialogTitleId = useId();
   const editorDirty = useRef(false);
-  const editorExitDialog = useRef<HTMLDialogElement>(null);
+  const settingsDirty = useRef(false);
+  const exitDialog = useRef<HTMLDialogElement>(null);
+  const [exitSource, setExitSource] = useState<'video' | 'settings' | null>(null);
   const deferredNavigation = useRef<(() => void) | null>(null);
   const onEditorDirty = useCallback((dirty: boolean) => {
     editorDirty.current = dirty;
     void window.laudaAPI?.setVideoEditorDirty?.(dirty).catch(reportError);
   }, []);
+  const onSettingsDirty = useCallback((dirty: boolean) => { settingsDirty.current = dirty; }, []);
   const guardNavigation = useCallback((action: () => void) => {
-    if (!editorDirty.current) { action(); return; }
+    if (!editorDirty.current && !settingsDirty.current) { action(); return; }
     deferredNavigation.current = action;
-    editorExitDialog.current?.showModal();
+    setExitSource(editorDirty.current ? 'video' : 'settings');
   }, []);
   const navigate = useCallback((next: PageKey) => {
     if (page !== next) guardNavigation(() => setPage(next));
@@ -52,6 +57,13 @@ export const App: React.FC = () => {
   const darkMode = prefs.theme === 'escuro' || (prefs.theme === 'auto' && systemDark);
 
   function reportError(value: unknown) { setError(value instanceof Error ? value.message : String(value)); }
+  const notify = useCallback((message: string) => { setNotice({ id: ++noticeId.current, message }); }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const openResult = useCallback((target: OpenJobResultTarget) => guardNavigation(() => {
     const targetPage = target.page || 'transcript';
@@ -68,6 +80,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     syncModalDialog(closeDialogRef.current, Boolean(closeReq));
   }, [closeReq]);
+  useEffect(() => { syncModalDialog(exitDialog.current, Boolean(exitSource)); }, [exitSource]);
 
   useEffect(() => {
     const prev = prevQueueRef.current;
@@ -139,12 +152,12 @@ export const App: React.FC = () => {
       case 'log': return <LogPage />;
       case 'files': return <FilesPage />;
       case 'limits': return <LimitsPage />;
-      case 'settings': return <SettingsPage />;
+      case 'settings': return <SettingsPage onDirtyChange={onSettingsDirty} />;
       case 'help': return <HelpPage />;
     }
   };
 
-  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, runTask, reconcileSchedule, navigate, openResult, requestedResult, focusQueueToken, requestFocusQueue }}>
+  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, notify, runTask, reconcileSchedule, navigate, openResult, requestedResult, focusQueueToken, requestFocusQueue }}>
     <a href="#main-content" className="skip-link visually-hidden">Pular para o conteúdo principal</a>
     <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
       <Sidebar queueCount={queue.items.filter(item => ['pending', 'running', 'paused'].includes(item.status)).length} currentPage={page} onPageChange={navigate} />
@@ -159,17 +172,29 @@ export const App: React.FC = () => {
           onOpenResult={item => openResult(pickResultTarget(item))}
           onDismissFinished={() => setLastFinishedItem(null)}
         />
+        {error && <div role="alert" className="mx-6 mt-2 flex max-h-32 shrink-0 items-start justify-between gap-4 overflow-auto rounded-xl border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-sm"><span className="min-w-0 break-words select-text">{error}</span><button type="button" className={iconButtonClass} aria-label="Fechar aviso" onClick={() => setError('')}><span aria-hidden="true">✕</span></button></div>}
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-auto p-6">
-          {error && <div role="alert" className="mb-4 flex items-start justify-between gap-4 rounded-xl border border-lauda-danger/40 bg-lauda-danger/10 p-4 text-sm"><span className="select-text">{error}</span><button type="button" className={iconButtonClass} aria-label="Fechar aviso" onClick={() => setError('')}><span aria-hidden="true">✕</span></button></div>}
           {task && <div className="mb-4 rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 p-4 text-sm"><div className="flex items-center justify-between gap-4"><p role="status">{task.message}</p>{['pull-model','benchmark','plan-migration','export-video-clip'].includes(task.action) && <button type="button" className="text-xs font-semibold" onClick={() => { void api().cancelTask().catch(reportError); }}>Cancelar operação</button>}</div>{task.fraction !== null && <progress aria-label="Progresso da operação" aria-valuetext={`${Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%`} className="mt-2 h-2 w-full" max={1} value={task.fraction} />}</div>}
           {content()}
         </main>
       </div>
     </div>
 
-    <dialog ref={editorExitDialog} aria-label="Alterações não salvas no editor de vídeo" className={`${cardClass} text-lauda-ink`}>
-      <p>Há alterações não salvas nas legendas. Descartar e sair do editor?</p>
-      <div className="flex gap-2"><button autoFocus className={buttonClass} onClick={() => editorExitDialog.current?.close()}>Continuar editando</button><button className={primaryClass} onClick={() => { editorExitDialog.current?.close(); editorDirty.current = false; deferredNavigation.current?.(); deferredNavigation.current = null; }}>Descartar e continuar</button></div>
+    <div role="status" aria-atomic="true" className="pointer-events-none fixed bottom-4 right-4 z-40 max-w-[min(24rem,calc(100vw-2rem))]">
+      {notice && <p key={notice.id} className="break-words rounded-lg border border-lauda-accent/50 bg-lauda-paper px-4 py-3 text-sm font-semibold text-lauda-ink shadow-lg">{notice.message}</p>}
+    </div>
+    <dialog ref={exitDialog} aria-label={exitSource === 'settings' ? 'Alterações não salvas nas configurações' : 'Alterações não salvas no editor de vídeo'} className={`${cardClass} text-lauda-ink`} onClose={() => { deferredNavigation.current = null; setExitSource(null); }}>
+      <p>{exitSource === 'settings' ? 'Descartar as alterações feitas nas configurações?' : 'Há alterações não salvas nas legendas. Descartar e sair do editor?'}</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" data-dialog-initial-focus className={buttonClass} onClick={() => exitDialog.current?.close()}>Continuar editando</button>
+        <button type="button" className={primaryClass} onClick={() => {
+          if (exitSource === 'settings') settingsDirty.current = false;
+          else editorDirty.current = false;
+          const next = deferredNavigation.current;
+          exitDialog.current?.close();
+          next?.();
+        }}>Descartar e continuar</button>
+      </div>
     </dialog>
     <dialog
       ref={closeDialogRef}

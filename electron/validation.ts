@@ -189,7 +189,7 @@ function parseProgressMeta(value: unknown): ProgressMeta {
   return out;
 }
 
-export function parseOptions(value: unknown, partial = false): JobOptions {
+export function parseOptions(value: unknown, partial = false, { allowOllamaHostReset = false } = {}): JobOptions {
   const data = object(value, 'Opções inválidas.');
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Opções excedem o tamanho permitido.');
   assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
@@ -242,7 +242,7 @@ export function parseOptions(value: unknown, partial = false): JobOptions {
   for (const [key, choices] of Object.entries(OPTION_ENUMS)) {
     if (data[key] !== undefined && !choices.includes(data[key])) throw new Error(`Opção inválida: ${key}`);
   }
-  if (data.ollama_host !== undefined) {
+  if (data.ollama_host !== undefined && !(allowOllamaHostReset && data.ollama_host === '')) {
     let url: URL;
     try { url = new URL(data.ollama_host); }
     catch { throw new Error('Endpoint Ollama inválido.'); }
@@ -265,14 +265,14 @@ export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false }
   if (data.notify_on_complete !== undefined) parseBoolean(data.notify_on_complete, 'notify_on_complete');
   if (data.history_max_entries !== undefined) normalizeHistoryRetention(data.history_max_entries);
   if (data.meeting_preset_id !== undefined) string(data.meeting_preset_id, 'meeting_preset_id', 128, { singleLine: true });
-  if (data.options !== undefined) parseOptions(data.options, true);
+  const options = data.options === undefined ? undefined : parseOptions(data.options, true, { allowOllamaHostReset: !allowLegacyDiskKeys });
   if (allowLegacyDiskKeys) {
     if (data.job !== undefined) object(data.job, 'Preferências legadas (job) inválidas.');
     if (data.gpu_bench !== undefined) object(data.gpu_bench, 'Medição de GPU (gpu_bench) inválida.');
   }
   parseOptions(Object.fromEntries(Object.entries(data).filter(([k]) => ['limits', 'ollama_model', 'ollama_think'].includes(k))), true);
   const clean = cloneDefined(data);
-  if (clean.options !== undefined) clean.options = parseOptions(clean.options, true);
+  if (options !== undefined) clean.options = options;
   return clean as Preferences;
 }
 

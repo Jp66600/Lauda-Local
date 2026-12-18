@@ -3,6 +3,7 @@ import { checkRun46 } from './desktop-smoke-run46.mjs';
 import { checkRun37 } from './desktop-smoke-run37.mjs';
 import { checkRun38 } from './desktop-smoke-run38.mjs';
 import { checkRun39 } from './desktop-smoke-run39.mjs';
+import { checkRun41 } from './desktop-smoke-run41.mjs';
 import { checkRun42 } from './desktop-smoke-run42.mjs';
 
 async function openSection(ui, label) {
@@ -16,8 +17,11 @@ async function openSection(ui, label) {
     await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === ${JSON.stringify(section)}).click()`);
   } else if (label === 'Arquivos') {
     await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Configurações').click()`);
-    await ui(`[...document.querySelectorAll('summary')].find(b => b.textContent === 'Manutenção e Dados').click()`);
+    await openSettingsTab(ui, 'Manutenção e Dados');
   } else await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label === 'Log' ? 'Logs' : label)}).click()`);
+}
+async function openSettingsTab(ui, label) {
+  await ui(`[...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
 }
 // Real renderer -> preload -> IPC -> supervisor -> Python pipeline, no models.
 import fs from 'node:fs';
@@ -77,9 +81,10 @@ const run37 = process.argv.includes('--run37');
 const run36 = process.argv.includes('--run36');
 const run38 = process.argv.includes('--run38');
 const run39 = process.argv.includes('--run39');
+const run41 = process.argv.includes('--run41');
 const run42 = process.argv.includes('--run42');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36 || run38 || run39;
+const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41;
 const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -198,6 +203,7 @@ try {
   if (state.items.filter(item => item.status === 'done').length !== 2 || state.items.find(item => item.id === errorId)?.status !== 'error') throw new Error(JSON.stringify(state));
   if (fs.readFileSync(path.join(gate, 'entered.jsonl'), 'utf8').trim().split('\n').length !== 1) throw new Error('Retomada reiniciou o worker.');
   for (const item of state.items.filter(item => item.status === 'done')) if (!item.outputs?.['data.json'] || !fs.existsSync(item.outputs['data.json'])) throw new Error('JSON ausente.');
+  if (run11) await a(`window.laudaAPI.savePrefs({ollama_think:'medium',options:{ollama_allow_fallback:false,ollama_num_ctx:4096}})`);
   const profileChild = children[0]; await terminateTree(profileChild); await until(() => profileChild.exitCode !== null);
   fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
   const reopenedChild = launch(profile);
@@ -213,6 +219,7 @@ try {
   if (process.argv.includes('--run40')) report.run40 = await checkRun40({ temporary, launch, connect, terminateTree, until, python });
   if (process.argv.includes('--run46')) report.run46 = await checkRun46({ temporary, launch, connect, terminateTree, until, python });
   if (run39) report.run39 = await checkRun39({ temporary, launch, connect, connectSocket, terminateTree, until });
+  if (run41) report.run41 = await checkRun41({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run42) report.run42 = await checkRun42({ temporary, launch, connect, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
@@ -403,11 +410,12 @@ try {
     await new Promise(resolve => diagnosticServer.listen(0, '127.0.0.1', resolve));
     await reopened(`window.laudaAPI.savePrefs({options:{ollama_host:'http://127.0.0.1:${diagnosticServer.address().port}',ollama_model:'chosen:1',ollama_allow_fallback:false}})`);
     await reopened(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    await openSettingsTab(reopened, 'Resumo e IA (Ollama)');
     const states = [];
     for (const [bytes, expected] of [[50,'misto'],[0,'cpu'],[100,'gpu'],[null,'desconhecido']]) {
       vram = bytes;
       await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Verificar').click()`);
-      await until(() => reopened(`document.querySelector('[aria-label="Diagnóstico Ollama"]')?.textContent.includes('chosen:1: ${expected};')`), `RUN-15 alocação ${expected}`);
+      await until(() => reopened(`document.querySelector('[aria-label="Diagnóstico Ollama"]')?.textContent.includes('chosen:1 · ${expected} · VRAM')`), `RUN-15 alocação ${expected}`);
       const text = await reopened(`document.querySelector('[aria-label="Diagnóstico Ollama"]').textContent`);
       if (!text.includes('Inferência nesta consulta: não testada') || !text.includes('fabricante: não verificável') || !text.includes('contexto: 2048')) throw new Error('RUN-15 confunde alocação, fabricante ou inferência.');
       states.push(expected);
@@ -421,11 +429,12 @@ try {
     report.run15 = {allocationStates:states,unrelatedModelNotReady:true,serverAbsentUnknown:true,inferenceNotClaimed:true,scope:'HTTP sintético pelo renderer/preload/IPC/Python; inferência real registrada separadamente.'};
   }
   if (run13) {
-    await reopened(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    await openSection(reopened, 'Desempenho');
+    await reopened(`[...document.querySelectorAll('summary')].find(s => s.textContent === 'Ajuste fino do motor').click()`);
     const label = 'Janelas ASR para retomada (0 = contínuo)';
     await until(() => reopened(`Boolean(document.querySelector('[aria-label=${JSON.stringify(label)}]'))`));
     await reopened(`(() => { const input = document.querySelector('[aria-label=${JSON.stringify(label)}]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'30'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
-    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Salvar configurações').click()`);
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Salvar limites').click()`);
     await until(async () => (await reopened('window.laudaAPI.getPrefs()')).options.asr_chunk_seconds === 30);
     if (!await reopened(`window.laudaAPI.savePrefs({options:{asr_chunk_seconds:15}}).then(()=>false,()=>true)`)) throw new Error('IPC aceitou janela menor que 30s.');
     await reopened(`window.laudaAPI.enqueueJobs([${JSON.stringify(options[0])}])`);
@@ -583,11 +592,12 @@ try {
     const reserve = process.env.LAUDA_OLLAMA_TEST_MODEL || 'fixture:1';
     const preferred = 'lauda-run11-inexistente:fixture';
     await reopened(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    await openSettingsTab(reopened, 'Resumo e IA (Ollama)');
+    await reopened(`[...document.querySelectorAll('summary')].find(s => s.textContent.startsWith('Parâmetros avançados')).click()`);
     await until(() => reopened(`!!document.querySelector('[aria-label="Modelo preferido"]')`));
-    const fields = {'Modelo preferido':preferred,'Modelo de reserva':reserve,'Contexto (tokens; 0 = automático)':'2048','Prazo total do resumo (s; 0 = automático)':'120','Prazo do título (s)':'60','Repetições por modelo (0 a 2)':'0','Threads por motor (0 = limite de CPU)':'4'};
+    const fields = {'Modelo preferido':preferred,'Modelo de reserva':reserve,'Contexto (tokens; 0 = automático)':'2048','Prazo total do resumo (s; 0 = automático)':'120','Prazo do título (s)':'60','Repetições por modelo (0 a 2)':'0'};
     for (const [label,value] of Object.entries(fields)) await reopened(`(() => {const input = document.querySelector('[aria-label=${JSON.stringify(label)}]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)}); input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-    await reopened(`(() => {const select = document.querySelector('[aria-label="Raciocínio do resumo"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'off'); select.dispatchEvent(new Event('change',{bubbles:true})); const toggle = [...document.querySelectorAll('label')].find(item => item.textContent.startsWith('Permitir troca para a reserva instalada'))?.querySelector('input'); if (!toggle) throw new Error('Política de reserva ausente'); if (toggle.checked) toggle.click();})()`);
-    await reopened(`[...document.querySelectorAll('label')].find(item => item.textContent.startsWith('Permitir troca para a reserva instalada')).querySelector('input').click()`);
+    await reopened(`(() => {const select = document.querySelector('[aria-label="Raciocínio do resumo"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'off'); select.dispatchEvent(new Event('change',{bubbles:true})); const toggle = [...document.querySelectorAll('label')].find(item => item.textContent.startsWith('Permitir troca para a reserva instalada')).control; if (!toggle.checked) toggle.click();})()`);
     await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Salvar configurações').click()`);
     await until(async () => (await reopened('window.laudaAPI.getPrefs()')).ollama_model === preferred, 'RUN-11 salvar pela interface');
     const saved = await reopened('window.laudaAPI.getPrefs()');
@@ -605,6 +615,11 @@ try {
       await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Verificar').click()`);
       await until(() => reopened(`document.querySelector('[aria-label=${JSON.stringify('Memória do modelo '+reserve)}]')?.textContent.includes('estimativa')`), 'RUN-11 memória visível');
     }
+    await openSection(reopened, 'Desempenho');
+    await reopened(`[...document.querySelectorAll('summary')].find(s => s.textContent === 'Ajuste fino do motor').click()`);
+    await reopened(`(() => {const input = document.querySelector('[aria-label="Threads por motor (0 = limite de CPU)"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'4'); input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await reopened(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Salvar limites').click()`);
+    await until(async () => (await reopened('window.laudaAPI.getPrefs()')).options.cpu_threads === 4, 'RUN-11 salvar threads');
     await reopened(`window.laudaAPI.enqueueJobs(${JSON.stringify(inputs.map(input_path => ({...options[0],input_path,model:asrModel,summarize:real,auto_title:real})))})`);
     const captured = (await reopened('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'pending');
     await reopened('window.laudaAPI.savePrefs({options:{ollama_num_ctx:4096}})');
@@ -640,6 +655,7 @@ try {
     const settingsChild = launch(profile);
     const settings = await connect(profile,settingsChild);
     await settings(`[...document.querySelectorAll('nav button')].find(button => button.textContent === 'Configurações').click()`);
+    await openSettingsTab(settings, 'Resumo e IA (Ollama)');
     await until(() => settings(`document.querySelector('[aria-label="Perfil de processamento"]')?.value === 'auto'`), 'RUN-10 configurações');
     await settings(`(() => { const select = document.querySelector('[aria-label="Perfil de processamento"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'cpu_only'); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
     await until(() => settings(`document.querySelector('[aria-label="Dispositivo do Ollama"]')?.disabled && document.querySelector('[aria-label="Dispositivo do Ollama"]').value === 'cpu'`), 'RUN-10 seleção CPU');
@@ -658,7 +674,7 @@ try {
     const prefs = await cpu('window.laudaAPI.getPrefs()');
     const pending = (await cpu('window.laudaAPI.getQueue()')).items.find(item => item.id === captured.id);
     if (prefs.options.processing_profile !== 'cpu_only' || prefs.options.cpu_threads !== 4 || pending?.options.cpu_threads !== 2 || pending.options.processing_profile !== 'cpu_only') throw new Error('Reabertura alterou opções capturadas pelo job.');
-    await until(() => cpu(`document.querySelector('[aria-label="Dispositivo da transcrição"]')?.disabled && document.querySelector('[aria-label="Dispositivo da transcrição"]').value === 'cpu' && document.body.textContent.includes('Perfil Somente CPU')`));
+    await until(() => cpu(`document.querySelector('[aria-label="Dispositivo da transcrição"]')?.disabled && document.querySelector('[aria-label="Dispositivo da transcrição"]').value === 'cpu' && /perfil Somente CPU/i.test(document.body.textContent)`), 'RUN-10 dispositivo bloqueado pelo perfil CPU');
     await cpu('window.laudaAPI.startQueue()');
     const done = await until(async () => {
       const queue = await cpu('window.laudaAPI.getQueue()');
@@ -1700,9 +1716,10 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
     await wait19(() => ui19(`document.body.innerText.includes('Opções capturadas:') && document.body.innerText.includes('modelo tiny')`), 'captured options');
     await ui19(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Configurações').click()`);
     await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Configurações'`), 'open settings');
+    await ui19(`[...document.querySelectorAll('label')].find(b => b.textContent === 'Criar ZIP das entregas por padrão').control.click()`);
     await ui19(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Salvar configurações').click()`);
-    await wait19(() => ui19(`document.body.innerText.includes('novos arquivos adicionados') && document.body.innerText.includes('mantêm suas opções capturadas')`), 'settings message');
-    await ui19(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Novo trabalho').click()`);
+    await wait19(() => ui19(`document.body.innerText.includes('Configurações salvas.') && document.body.innerText.includes('novos arquivos adicionados') && document.body.innerText.includes('mantêm as opções capturadas ao entrar')`), 'settings message');
+    await openSection(ui19, 'Novo trabalho');
     await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Novo trabalho'`), 'back to job');
 
     // 2) Pausa confirmada em memória -> Retomada recusada -> Retomado -> Concluído.
@@ -2277,8 +2294,11 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     await sendKey('ArrowRight', 'ArrowRight', 39);
     const secondTabFocused = await ui24(`document.activeElement?.closest('[aria-label="Arquivos de resultado disponíveis"]') !== null`);
     if (!secondTabFocused) throw new Error('Navegação por setas entre abas de resultado falhou.');
+    const main24 = await connectSocket(await until(() => child24.inspector, 'inspetor RUN-24'));
+    await main24(`(() => { const clipboard = process.getBuiltinModule('module').createRequire(process.cwd() + '/package.json')('electron').clipboard; clipboard.writeText = text => { globalThis.run24Copied = text; }; })()`);
     await ui24(`[...document.querySelectorAll('[role="tabpanel"]:not([hidden]) button')].find(b => b.textContent.includes('Copiar')).click()`);
-    await wait24(() => ui24(`[...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('Texto copiado'))`), 'feedback de cópia ausente');
+    await wait24(() => ui24(`[...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('Copiado para a área de transferência.'))`), 'feedback de cópia ausente');
+    assert.ok(await main24(`Boolean(globalThis.run24Copied)`));
 
     // 5) Arquivos: setas na tabela, diálogo nativo foca botão seguro Cancelar e Esc devolve foco ao disparador.
     console.error('[run24] step 5: files table + dialog');
@@ -2300,8 +2320,9 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
 
     // 6) Auditoria de nomes acessíveis, tamanho mínimo de alvo (>= 24x24) e zoom 200% / viewport 960x680.
     console.error('[run24] step 6: all pages audit + zoom');
-    const auditPage = async (pageLabel) => {
+    const auditPage = async (pageLabel, settingsTab) => {
       await openSection(ui24, pageLabel);
+      if (settingsTab) await openSettingsTab(ui24, settingsTab);
       await sleep(80);
       return ui24(`(() => {
         const badButtons = [];
@@ -2332,6 +2353,11 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
         throw new Error(`Falha de acessibilidade em ${label}: ${JSON.stringify(res)}`);
       }
       pageAudits[label] = true;
+    }
+    for (const tab of ['Resumo e IA (Ollama)', 'Pessoas e Vozes', 'Manutenção e Dados']) {
+      const res = await auditPage('Configurações', tab);
+      if (res.badButtons.length || res.badInputs.length) throw new Error(`Falha de acessibilidade em ${tab}: ${JSON.stringify(res)}`);
+      pageAudits[tab] = true;
     }
 
     await ui24.cdp('Emulation.setDeviceMetricsOverride', { width: 640, height: 453, deviceScaleFactor: 2, mobile: false });
@@ -2761,6 +2787,7 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
 
     console.error('[run30] step 1: pessoas por teclado e exclusão com <dialog>');
     await nav30('Configurações', 'Configurações');
+    await openSettingsTab(ui30, 'Pessoas e Vozes');
     await wait30(() => ui30(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Atualizar pessoas e presets'); return Boolean(b && !b.disabled); })()`), 'banco de voz carregado');
     for (const name of ['Ana', 'Bia', 'Temporário']) {
       await typeInto30('input[aria-label="Nome da pessoa"]', name);
@@ -2818,6 +2845,7 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
 
     console.error('[run30] step 4: renomear no banco não altera o item capturado');
     await nav30('Configurações', 'Configurações');
+    await openSettingsTab(ui30, 'Pessoas e Vozes');
     await wait30(() => setValue30('Pessoa para editar', bia30.id), 'selecionar Bia');
     await wait30(() => setValue30('Nome da pessoa', 'Beatriz'), 'novo nome Beatriz');
     await wait30(() => clickButton30('Salvar pessoa'), 'salvar Beatriz');

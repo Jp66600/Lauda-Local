@@ -1,8 +1,9 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Copy, Check } from 'lucide-react';
+import { Copy, Check, FileText } from 'lucide-react';
 import type { JobOptions, OutputDataSummary, OutputWork } from '../types';
 import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
 import { FileTabsViewer } from '../components/FileTabsViewer';
+import { OpenFolderButton } from '../components/ActionButtons';
 import { buildMeetingMinutesMarkdown, resolveSpeakerDisplay, SUMMARY_STYLE_LABELS } from '../components/meetingMinutes';
 import { formatSpokenDuration, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 
@@ -25,7 +26,6 @@ export const ResultsPage: React.FC = () => {
   const [page, setPage] = useState(0);
   const [summary, setSummary] = useState<OutputDataSummary | null>(null);
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState('');
   const [transcriptQuery, setTranscriptQuery] = useState('');
   const [speaker, setSpeaker] = useState('');
   const [subtitleQuery, setSubtitleQuery] = useState('');
@@ -107,7 +107,7 @@ export const ResultsPage: React.FC = () => {
     try {
       await api().copyText(minutesMarkdown);
       setCopiedMinutes(true);
-      setMessage('Ata copiada em Markdown.');
+      desktop.notify('Ata copiada em Markdown.');
       if (copyTimer.current) clearTimeout(copyTimer.current);
       copyTimer.current = setTimeout(() => setCopiedMinutes(false), 2000);
     } catch (error) {
@@ -145,11 +145,8 @@ export const ResultsPage: React.FC = () => {
         use_ai: useAi,
         ...(useAi ? {} : { title: renameTitle.trim() }),
       });
-      if (!result.ok) {
-        setMessage(String(result.error || 'Não foi possível renomear o trabalho.'));
-        return;
-      }
-      setMessage(String(result.message || 'Título aplicado.'));
+      if (!result.ok) return;
+      desktop.notify(String(result.message || 'Título aplicado.'));
       await refresh();
       await reloadSummary();
     } catch (error) {
@@ -161,7 +158,8 @@ export const ResultsPage: React.FC = () => {
   async function retry(video = false) {
     if (!selected?.dataPath) return;
     await api().enqueueJobs([{ ...defaults.options, ...desktop.prefs.options, input_path: selected.dataPath, output_dir: selectedRoot, postprocess_from: selected.dataPath, retry_outputs: !video, retry_video: video, auto_title: false, move_original: false, ...(video && summary?.videoPlanEntries?.length ? { output_plan: summary.videoPlanEntries } : {}) } as JobOptions]);
-    await api().startQueue(); setMessage(video ? 'Regeração do vídeo iniciada na fila.' : 'Repetição das saídas iniciada na fila.');
+    await api().startQueue();
+    desktop.notify(video ? 'Regeração do vídeo iniciada na fila.' : 'Repetição das saídas iniciada na fila.');
   }
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-2"><input aria-label="Buscar trabalhos" placeholder="Buscar trabalhos..." className={`${fieldClass} min-w-40 flex-1`} value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Filtrar trabalhos por status" className={`${fieldClass} !w-auto`} value={status} onChange={e => setStatus(e.target.value)}><option value="all">Todos os trabalhos</option><option value="available">Disponíveis</option><option value="error">Com erro</option></select><button className={buttonClass} disabled={loading || dirty} onClick={() => void refresh()}>Atualizar trabalhos</button></div>
@@ -171,7 +169,13 @@ export const ResultsPage: React.FC = () => {
         <p className="text-xs">{filtered.length} trabalhos</p>
         {pages > 1 && <nav aria-label="Paginação de trabalhos" className="flex gap-2"><button className={buttonClass} disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>Anterior</button><span>{safePage + 1}/{pages}</span><button className={buttonClass} disabled={safePage === pages - 1} onClick={() => setPage(safePage + 1)}>Próxima</button></nav>}
         {filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE).map(work => <button key={work.id} type="button" aria-pressed={selectedId === work.id} className={`${buttonClass} !block w-full text-left ${selectedId === work.id ? '!border-lauda-accent' : ''}`} onClick={() => { if (work.id === selectedId) return; if (dirty) setPendingWork(work.id); else void chooseWork(work.id); }}><strong className="block break-words">{work.title}</strong><span className="block text-[11px] font-normal">{work.date ? new Date(work.date).toLocaleString('pt-BR') : 'Data não registrada'} · {work.status} · {work.artifacts.length} arquivos</span>{work.duration != null && <span className="text-[11px]">{formatSpokenDuration(work.duration)}</span>}</button>)}
-        {!filtered.length && <p className="text-xs">Nenhum trabalho encontrado. Escolha a pasta de saída em Novo trabalho ou processe um arquivo.</p>}
+        {!loading && !filtered.length && <div className="space-y-2 rounded-lg bg-lauda-surface p-4 text-center text-xs text-lauda-inkSoft">
+          <FileText aria-hidden="true" className="mx-auto text-lauda-accent" />
+          <p>{works.length ? 'Nenhum trabalho corresponde aos filtros.' : 'Nenhum trabalho nesta pasta de saída.'}</p>
+          {works.length > 0
+            ? <button type="button" className={buttonClass} onClick={() => { setSearch(''); setStatus('all'); }}>Limpar filtros</button>
+            : <button type="button" className={buttonClass} onClick={() => desktop.navigate?.('job')}>Abrir Novo trabalho</button>}
+        </div>}
       </section>
       {selected && <article aria-label={`Trabalho ${selected.title}`} className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -189,7 +193,7 @@ export const ResultsPage: React.FC = () => {
               {copiedMinutes ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
               {copiedMinutes ? '✓ Ata copiada' : 'Copiar Ata'}
             </button>
-            {selectedWorkFolder && <button type="button" className={buttonClass} onClick={() => act(() => api().openPath(selectedWorkFolder))}>Abrir pasta do trabalho</button>}
+            {selectedWorkFolder && <OpenFolderButton path={selectedWorkFolder} label="Abrir pasta do trabalho" />}
           </div>
         </div>
         {selected.dataPath && (
@@ -237,7 +241,7 @@ export const ResultsPage: React.FC = () => {
             <details className={cardClass}><summary className="cursor-pointer text-sm font-bold">Laudo técnico</summary><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={REPORT} emptyMessage="Laudo técnico não disponível." /></details>
           </div>}
           {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
-          {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} /><details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); setMessage(String(result.message || result.error || 'Operação concluída.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
+          {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} /><details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); if (result.ok) desktop.notify(String(result.message || 'Legendas geradas.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
           {index === 3 && <section className={cardClass}>
             <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(() => retry())}>Repetir saídas que faltaram</button><button className={buttonClass} disabled={busy || !selected.dataPath || !summary?.mediaAvailable} onClick={() => act(() => retry(true))}>Regerar vídeo</button><button className={buttonClass} disabled={!selected.dataPath || !summary?.mediaAvailable} onClick={() => desktop.openResult?.({ page: 'video', dataPath: selected.dataPath, outputDir: selectedRoot })}>Abrir no editor de vídeo</button></div>
             <ul className="divide-y divide-lauda-line">{selected.artifacts.map(file => <li key={file.path} className="flex flex-wrap items-center gap-2 py-2 text-xs"><span className="min-w-0 flex-1 break-all">{file.name}</span><button className={buttonClass} aria-label={`Abrir ${file.name}`} onClick={() => act(() => api().openPath(file.path))}>Abrir</button><button className={buttonClass} aria-label={`Mostrar ${file.name} na pasta`} onClick={() => act(() => api().revealPath(file.path))}>Mostrar na pasta</button></li>)}</ul>
@@ -247,7 +251,6 @@ export const ResultsPage: React.FC = () => {
         </section>)}
       </article>}
     </div>
-    {message && <p role="status" className="text-xs">{message}</p>}
     <dialog ref={dialog} aria-label="Alterações não salvas" onCancel={() => setPendingWork(null)} className={cardClass}><p>Há alterações não salvas. Descartar e abrir outro trabalho?</p><button data-dialog-initial-focus className={buttonClass} onClick={() => setPendingWork(null)}>Continuar editando</button><button className={primaryClass} onClick={() => { void chooseWork(pendingWork!); setPendingWork(null); setDirty(false); }}>Descartar e continuar</button></dialog>
   </div>;
 };

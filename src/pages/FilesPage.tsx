@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
+import { FileText, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import type { HistoryImportMode, HistoryImportPreview, HistoryItem } from '../types';
 import { api, useDesktop, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../accessibility';
 import { CheckpointsPanel } from '../components/CheckpointsPanel';
 import { MigrationPanel } from '../components/MigrationPanel';
+import { OpenFolderButton } from '../components/ActionButtons';
 
 const HISTORY_PAGE_SIZE = 100;
 const DEFAULT_RETENTION = 60;
@@ -29,7 +30,6 @@ export const FilesPage: React.FC = () => {
   const [retentionConfirm, setRetentionConfirm] = useState<{ nextLimit: number; willRemove: number } | null>(null);
   const [importPreview, setImportPreview] = useState<HistoryImportPreview | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const [message, setMessage] = useState('');
 
   const clearDialogRef = useRef<HTMLDialogElement | null>(null);
   const retentionDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -93,7 +93,7 @@ export const FilesPage: React.FC = () => {
       setHistory([]);
       setSelected(null);
       setClearConfirmOpen(false);
-      setMessage('Histórico limpo. Os arquivos gerados, mídias originais e checkpoints permaneceram intactos.');
+      desktop.notify('Histórico limpo. Os arquivos gerados, mídias originais e checkpoints permaneceram intactos.');
     } catch (error) {
       desktop.error(error);
     }
@@ -106,7 +106,7 @@ export const FilesPage: React.FC = () => {
       setRetentionConfirm(null);
       if (applyNow) await refresh();
       const limitLabel = result.limit === 0 ? 'sem limite' : `${result.limit} registro(s)`;
-      setMessage(
+      desktop.notify(
         result.removed > 0
           ? `Retenção atualizada para ${limitLabel}. ${result.removed} registro(s) mais antigo(s) saíram apenas do histórico.`
           : `Retenção atualizada para ${limitLabel}.`,
@@ -131,18 +131,16 @@ export const FilesPage: React.FC = () => {
   }
 
   async function handleExport() {
-    setMessage('');
     try {
       const result = await api().exportHistory();
       if (result.canceled) return;
-      setMessage(`Histórico exportado com ${result.count ?? 0} registro(s) em ${result.filePath}.`);
+      desktop.notify(`Histórico exportado com ${result.count ?? 0} registro(s) em ${result.filePath}.`);
     } catch (error) {
       desktop.error(error);
     }
   }
 
   async function handleStartImport() {
-    setMessage('');
     try {
       const result = await api().previewHistoryImport();
       if (result.canceled || !result.preview) return;
@@ -158,7 +156,7 @@ export const FilesPage: React.FC = () => {
       const result = await api().importHistory(importPreview.filePath, mode);
       setImportPreview(null);
       await refresh();
-      setMessage(
+      desktop.notify(
         `Histórico importado (${mode === 'merge' ? 'mesclagem' : 'substituição'}): ${result.added} adicionado(s), ${result.duplicates} repetido(s)` +
           (result.trimmed > 0 ? `, ${result.trimmed} cortado(s) pelo limite de retenção` : '') +
           `. Total atual: ${result.total}.`,
@@ -167,10 +165,6 @@ export const FilesPage: React.FC = () => {
       desktop.error(error);
     }
   }
-
-  const open = (targetPath: string, reveal = false) => {
-    void (reveal ? api().revealPath(targetPath) : api().openPath(targetPath)).catch(desktop.error);
-  };
 
   const retentionSummary = savedRetention === 0 ? 'sem limite' : `até ${savedRetention} registros (padrão: 60)`;
 
@@ -337,7 +331,11 @@ export const FilesPage: React.FC = () => {
               ))}
             </tbody>
           </table>
-          {!filtered.length && <p className="p-6 text-center text-xs text-lauda-inkSoft">Nenhum trabalho encontrado.</p>}
+          {!filtered.length && <div className="space-y-2 p-6 text-center text-xs text-lauda-inkSoft">
+            <FileText aria-hidden="true" className="mx-auto text-lauda-accent" />
+            <p>{history.length ? 'Nenhum trabalho encontrado para estes filtros.' : 'O histórico ainda não tem registros.'}</p>
+            {history.length > 0 && <button type="button" className={buttonClass} onClick={() => { setSearch(''); setWarnings(false); }}>Limpar filtros</button>}
+          </div>}
         </div>
 
         {selected && (
@@ -361,23 +359,13 @@ export const FilesPage: React.FC = () => {
                 </button>
               )}
               {selected.report_path && (
-                <button type="button" className={buttonClass} onClick={() => open(selected.report_path!, true)}>
+                <button type="button" className={buttonClass} onClick={() => { void api().revealPath(selected.report_path!).catch(desktop.error); }}>
                   Mostrar arquivo na pasta
                 </button>
               )}
-              {selected.output_dir && (
-                <button type="button" className={buttonClass} onClick={() => open(selected.output_dir)}>
-                  Abrir pasta de saída
-                </button>
-              )}
+              {selected.output_dir && <OpenFolderButton path={selected.output_dir} label="Abrir pasta de saída" />}
             </div>
           </section>
-        )}
-
-        {message && (
-          <p role="status" className="text-xs text-lauda-accent">
-            {message}
-          </p>
         )}
 
         <dialog
