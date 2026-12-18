@@ -49,7 +49,7 @@ const run32 = process.argv.includes('--run32');
 const run33 = process.argv.includes('--run33');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
-const deadline = Date.now() + 120000;
+const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
   while (Date.now() < deadline) { const value = await fn(); if (value) return value; await sleep(100); }
@@ -631,12 +631,31 @@ try {
     if (process.env.LAUDA_CPU_TEST_MODEL && process.env.LAUDA_CPU_TEST_MEDIA) {
       const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
       const speech = path.resolve(process.env.LAUDA_CPU_TEST_MEDIA);
+      const ollamaModel = process.env.LAUDA_OLLAMA_TEST_MODEL || '';
+      const ollamaHost = process.env.LAUDA_OLLAMA_TEST_HOST || 'http://127.0.0.1:11434';
       if (!fs.statSync(path.join(model,'model.bin')).size || !fs.statSync(speech).size) throw new Error('Modelo/fala locais incompletos; nenhum download será feito.');
       const audio = path.join(temporary,'cpu-speech.wav'); fs.copyFileSync(speech,audio);
       const video = path.join(temporary,'cpu-speech.mp4');
       execFileSync(ffmpeg,['-y','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10','-i',audio,'-shortest','-c:v','mpeg4','-c:a','aac',video],{windowsHide:true,timeout:30000});
-      const speechJobs = [audio,video].map(input_path => ({...options[0],input_path,model,device:'cuda',write_txt:true,write_transcript:true,write_json:true,write_srt:true,write_vtt:true}));
-      async function runSpeechQueue(evaluate) {
+      if (ollamaModel) {
+        await cpu(`window.laudaAPI.savePrefs(${JSON.stringify({ollama_model:ollamaModel,ollama_think:'off',options:{ollama_host:ollamaHost,ollama_allow_fallback:false,ollama_num_ctx:2048,ollama_timeout:120,ollama_title_timeout:60}})})`);
+      }
+      async function runSpeechQueue(evaluate, withOllama = false) {
+        const speechJobs = [audio,video].map(input_path => ({
+          ...options[0],
+          input_path,
+          model,
+          device:'cuda',
+          ollama_device:'auto',
+          write_txt:true,
+          write_transcript:true,
+          write_json:true,
+          write_srt:true,
+          write_vtt:true,
+          summarize:withOllama,
+          auto_title:withOllama,
+          ...(withOllama ? {ollama_model:ollamaModel,ollama_host:ollamaHost,ollama_allow_fallback:false,ollama_num_ctx:2048,ollama_think:'off',ollama_timeout:120,ollama_title_timeout:60} : {}),
+        }));
         await evaluate(`window.laudaAPI.enqueueJobs(${JSON.stringify(speechJobs)})`);
         const ids = (await evaluate('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'pending').map(item => item.id);
         if (ids.length !== 2) throw new Error('Fila de fala não capturou áudio e vídeo.');
@@ -651,15 +670,46 @@ try {
           const data = JSON.parse(fs.readFileSync(item.outputs['data.json'],'utf8'));
           if (!data.text.trim() || !data.segments.length || data.processing.device !== 'cpu' || data.processing.cpu_threads !== 4 || data.partial_failures.length) throw new Error('Inferência ASR CPU não produziu resultado íntegro: ' + JSON.stringify(data.partial_failures));
           if (data.segments.some(segment => segment.start < 0 || segment.end <= segment.start)) throw new Error('ASR real devolveu tempos inválidos.');
+          if (withOllama) {
+            if (data.processing.effective_options.processing_profile !== 'cpu_only') {
+              throw new Error('Perfil Somente CPU não prevaleceu sobre opções Ollama.');
+            }
+            if (!data.summary?.available || !(data.summary.summary || '').trim()) {
+              throw new Error('Resumo CPU real indisponível: ' + JSON.stringify(data.summary));
+            }
+            const calls = [...(data.summary.runtime?.calls || []), ...(data.processing.title_runtime?.calls || [])];
+            if (!data.summary.runtime?.calls?.length || !data.processing.title_runtime?.calls?.length) {
+              throw new Error('Evidência de chamadas Ollama CPU ausente no JSON.');
+            }
+            for (const call of calls) {
+              if (call.requested_device !== 'cpu' || call.device !== 'cpu' || call.cpu_policy !== 'confirmada' || call.vram_bytes !== 0 || !call.generation_completed) {
+                throw new Error('Chamada Ollama não comprovou CPU/zero VRAM: ' + JSON.stringify(call));
+              }
+            }
+          }
         }
       }
-      await runSpeechQueue(cpu);
+      await runSpeechQueue(cpu, false);
+      if (ollamaModel) {
+        await runSpeechQueue(cpu, true);
+      }
       await terminateTree(cpuChild); await until(() => cpuChild.exitCode !== null);
       fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
       const secondCpu = await connect(profile,launch(profile));
-      await runSpeechQueue(secondCpu);
-      report.run10.realAsr = {completed:4,audioAndVideo:true,allFormats:true,offline:true,secondRunAfterRestart:true,device:'cpu',threads:4};
-      report.run10.scope = 'inferência ASR real em CPU, duas filas de áudio/vídeo offline com reinício; resumo/título desligados, sem homologação CPU Ollama';
+      if (ollamaModel) {
+        const persisted = await secondCpu('window.laudaAPI.getPrefs()');
+        if (persisted.options.processing_profile !== 'cpu_only' || persisted.ollama_model !== ollamaModel) {
+          throw new Error('Preferências CPU/Ollama não sobreviveram ao reinício.');
+        }
+      }
+      await runSpeechQueue(secondCpu, Boolean(ollamaModel));
+      report.run10.realAsr = {completed: ollamaModel ? 6 : 4, audioAndVideo:true, allFormats:true, offline:true, secondRunAfterRestart:true, device:'cpu', threads:4};
+      if (ollamaModel) {
+        report.run10.realOllama = {completed:4, audioAndVideo:true, summaryAndTitleOnAndOff:true, secondRunAfterRestart:true, model:ollamaModel, device:'cpu', cpuPolicy:'confirmada'};
+        report.run10.scope = 'inferência ASR + Ollama (resumo/título ligados e desligados) reais em CPU, filas de áudio/vídeo offline com reinício';
+      } else {
+        report.run10.scope = 'inferência ASR real em CPU, duas filas de áudio/vídeo offline com reinício; resumo/título desligados, sem homologação CPU Ollama';
+      }
     }
   }
   if (run09) {
