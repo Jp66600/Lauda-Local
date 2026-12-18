@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
-import { normalizeVideoStyle } from './video-style.js';
+import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
 import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
@@ -79,7 +79,7 @@ const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'pull-model': new Set(['model', 'options']),
   'plan-migration': new Set(['old_root', 'new_root', 'media_dirs', 'auto_title', 'move_original', 'options']),
   'apply-migration': new Set(['planToken']),
-  'edit-transcript': new Set(['data_path', 'expected_segment_count', 'edits', 'speaker_renames', 'include_vtt', 'density']),
+  'edit-transcript': new Set(['subtitle_cues', 'expected_revision', 'data_path', 'expected_segment_count', 'edits', 'speaker_renames', 'include_vtt', 'density']),
   'rename-job': new Set(['data_path', 'title', 'use_ai', 'options']),
 };
 
@@ -618,6 +618,23 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
       throw new Error('Caminho inválido: esperado arquivo .data.json.');
     }
     const out: Record<string, unknown> = { data_path: dataPath };
+    if (payload.subtitle_cues !== undefined) {
+      const revision = string(payload.expected_revision, 'expected_revision', 64);
+      if (!/^[a-f0-9]{64}$/.test(revision)) throw new Error('Revisão inválida.');
+      if (!Array.isArray(payload.subtitle_cues) || payload.subtitle_cues.length > 50_000) throw new Error('Lista de legendas inválida.');
+      let previousEnd = 0;
+      const ids = new Set<number>();
+      out.subtitle_cues = payload.subtitle_cues.map(raw => {
+        const cue = object(raw, 'Legenda inválida.');
+        assertKnownKeys(cue, new Set(['id','start','end','text','speaker','style_override']), 'legenda');
+        if (!Number.isSafeInteger(cue.id) || cue.id < 0 || ids.has(cue.id)) throw new Error('ID de legenda inválido.');
+        if (typeof cue.start !== 'number' || typeof cue.end !== 'number' || !Number.isFinite(cue.end) || !Number.isFinite(cue.start) || cue.start < previousEnd || cue.end - cue.start < 0.019999) throw new Error('Tempos de legenda inválidos ou sobrepostos.');
+        previousEnd = cue.end;
+        ids.add(cue.id);
+        return { id: cue.id, start: cue.start, end: cue.end, text: string(cue.text, 'texto', 32768, { nonEmpty: true }), speaker: cue.speaker == null ? null : string(cue.speaker, 'falante', 128, { singleLine: true }), style_override: normalizeCueStyle(cue.style_override ?? {}) };
+      });
+      out.expected_revision = revision;
+    }
     if (payload.expected_segment_count !== undefined) {
       if (
         typeof payload.expected_segment_count !== 'number' ||
@@ -714,11 +731,12 @@ export function parseMediaStreamRequest(rawValue: unknown): string {
   return dataPath;
 }
 
-export function parseOutputSummaryOptions(rawValue: unknown): { includeWords?: boolean } | undefined {
+export function parseOutputSummaryOptions(rawValue: unknown): { includeWords?: boolean; editor?: boolean } | undefined {
   if (rawValue === undefined) return undefined;
   const data = object(rawValue, 'Opções de leitura de resumo inválidas.');
-  assertKnownKeys(data, new Set(['includeWords']), 'opções de resumo');
-  const out: { includeWords?: boolean } = {};
+  assertKnownKeys(data, new Set(['includeWords','editor']), 'opções de resumo');
+  const out: { includeWords?: boolean; editor?: boolean } = {};
+  if (data.editor !== undefined) out.editor = parseBoolean(data.editor, 'editor');
   if (data.includeWords !== undefined) {
     out.includeWords = parseBoolean(data.includeWords, 'includeWords');
   }
@@ -839,15 +857,25 @@ export function parseVideoActionPayload(raw: unknown): Record<string, unknown> {
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Pedido de vídeo excede o tamanho permitido.');
   const allowed = new Set([
     'op', 'style', 'width', 'height', 'rotation', 'sar', 'sample_text', 'sample_speaker',
-    'media_path', 'density', 'profile_id', 'output_format', 'render_frame',
+    'media_path', 'data_path', 'frame_seconds', 'cue_start', 'cue_end', 'density', 'profile_id', 'output_format', 'render_frame',
     'id', 'name', 'file_path', 'current_style',
   ]);
   assertKnownKeys(data, allowed, 'video-action');
   const op = string(data.op, 'op', 64, { nonEmpty: true, singleLine: true });
-  if (!['capabilities', 'preview', 'list-presets', 'save-preset', 'delete-preset', 'import-template'].includes(op)) {
+  if (!['editor-frame', 'capabilities', 'preview', 'list-presets', 'save-preset', 'delete-preset', 'import-template'].includes(op)) {
     throw new Error(`Operação de vídeo inválida: ${op}.`);
   }
   const out: Record<string, unknown> = { op };
+  if (op === 'editor-frame') {
+    out.data_path = parseMediaStreamRequest(data.data_path);
+    if (typeof data.frame_seconds !== 'number' || !Number.isFinite(data.frame_seconds) || data.frame_seconds < 0) throw new Error('Tempo de prévia inválido.');
+    if (typeof data.cue_start !== 'number' || typeof data.cue_end !== 'number' ||
+        !Number.isFinite(data.cue_start) || !Number.isFinite(data.cue_end) ||
+        data.cue_start < 0 || data.cue_end <= data.cue_start || data.frame_seconds < data.cue_start || data.frame_seconds >= data.cue_end) throw new Error('Quadro fora da legenda ativa.');
+    out.frame_seconds = data.frame_seconds;
+    out.cue_start = data.cue_start;
+    out.cue_end = data.cue_end;
+  }
   if (data.style !== undefined && data.style !== null) out.style = normalizeVideoStyle(data.style);
   if (data.current_style !== undefined && data.current_style !== null) out.current_style = normalizeVideoStyle(data.current_style);
   if (data.width !== undefined) {

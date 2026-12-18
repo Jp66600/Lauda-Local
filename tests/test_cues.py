@@ -53,9 +53,9 @@ def test_equilibrada_junta_trechos_curtos_seguidos():
     ]
     cues = build_cues(segmentos, "equilibrada")
 
-    assert len(cues) == 1, "três frases de 1 s viram uma legenda legível"
-    assert cues[0].text == "Bom dia. Tudo bem? Vamos começar."
-    assert (cues[0].start, cues[0].end) == (0.0, 3.6)
+    assert len(cues) == 2, "combina trechos curtos sem transformar a fala em parágrafo"
+    assert _texto(cues) == "Bom dia. Tudo bem? Vamos começar."
+    assert (cues[0].start, cues[-1].end) == (0.0, 3.6)
 
 
 def test_nao_junta_atravessando_pausa_longa():
@@ -81,13 +81,14 @@ def test_nao_junta_falantes_diferentes():
     assert [c.speaker for c in cues] == ["SPEAKER_00", "SPEAKER_01"]
 
 
-def test_longa_faz_blocos_grandes():
-    segmentos = [_seg(i, i * 3.0, i * 3.0 + 2.8, f"Frase {i}.") for i in range(10)]
+def test_leitura_calma_concede_mais_tempo_para_leitura():
+    segmentos = [_seg(0, 0, 1.0, "Primeira frase de teste"), _seg(1, 2.0, 3.0, "Segunda", speaker="Ana")]
 
     longa = build_cues(segmentos, "longa")
     equilibrada = build_cues(segmentos, "equilibrada")
 
-    assert len(longa) < len(equilibrada), "é para isso que o modo existe"
+    assert longa[0].end > equilibrada[0].end
+    assert longa[0].end <= longa[1].start
     assert max(c.duration for c in longa) <= DENSITY_TARGETS["longa"][1] + 0.01
 
 
@@ -127,13 +128,13 @@ def test_hifen_com_tres_tokens_temporizados_nao_duplica_texto():
     assert len(cues) == 1, "uma palavra indivisível pode exceder o alvo de duração"
 
 
-def test_curta_produz_legendas_de_um_a_dois_segundos():
+def test_dinamico_respeita_teto_de_quatro_e_meio_segundos():
     texto = "um dois três quatro cinco seis sete oito nove dez onze doze"
     segmento = _seg(0, 0.0, 12.0, texto, words=_palavras(texto, 0.0, 12.0))
 
     cues = build_cues([segmento], "curta")
 
-    assert len(cues) >= 6
+    assert len(cues) >= 3
     assert max(c.duration for c in cues) <= DENSITY_TARGETS["curta"][1] + 0.5
     assert _texto(cues).split() == texto.split()
 
@@ -218,11 +219,13 @@ def test_cabe_em_duas_linhas_de_legenda(densidade):
     assert all(len(c.text) <= 2 * 42 for c in cues)
 
 
-def test_modo_longo_aceita_paragrafo():
+def test_leitura_calma_divide_paragrafo_sem_perder_texto():
     texto = " ".join(f"palavra{i}" for i in range(40))
     cues = build_cues([_seg(0, 0.0, 50.0, texto)], "longa")
 
-    assert len(cues) == 1, "no modo longo o texto corrido é o objetivo"
+    assert len(cues) > 1
+    assert max(c.duration for c in cues) <= 6.0
+    assert _texto(cues) == texto
 
 
 def test_o_rotulo_do_falante_conta_no_orcamento():
@@ -370,7 +373,7 @@ def test_alinhamento_usa_limites_comuns_sem_separar_pontuacao():
     cues = build_cues([_seg(0, 0.0, 4.0, "Olá, mundo!", words=words)], "curta")
 
     assert [(c.text, c.start, c.end) for c in cues] == [
-        ("Olá,", 0.0, 0.6), ("mundo!", 3.0, 3.6),
+        ("Olá,", 0.0, 0.95), ("mundo!", 3.0, 3.6),
     ]
     assert [w for c in cues for w in c.words] == words
 
@@ -392,18 +395,18 @@ def test_token_temporizado_com_varias_palavras_nao_e_reutilizado():
         [WordInfo(-1.0, 1.0, "um"), WordInfo(3.0, 4.0, "dois")],
         [WordInfo(0.0, 0.0, "um"), WordInfo(3.0, 4.0, "dois")],
         [WordInfo(0.0, 2.0, "um"), WordInfo(1.0, 4.0, "dois")],
-        [WordInfo(0.0, 1.0, "um"), WordInfo(3.0, 5.0, "dois")],
+        [WordInfo(0.0, 1.0, "um"), WordInfo(3.0, 9.0, "dois")],
         [WordInfo(float("nan"), 1.0, "um"), WordInfo(3.0, 4.0, "dois")],
         [WordInfo(0.0, 1.0, "um"), WordInfo(3.0, float("inf"), "dois")],
         [WordInfo(0.0, 0.0001, "um"), WordInfo(3.0, 4.0, "dois")],
     ],
 )
 def test_sem_alinhamento_seguro_usa_texto_original_e_tempos_estimados(words):
-    segment = _seg(0, 0.0, 4.0, "um dois", words=words)
+    segment = _seg(0, 0.0, 8.0, "um dois", words=words)
     cues = build_cues([segment], "curta")
 
     assert [(c.text, c.start, c.end) for c in cues] == [
-        ("um", 0.0, 2.0), ("dois", 2.0, 4.0),
+        ("um", 0.0, 4.0), ("dois", 4.0, 8.0),
     ]
     assert all(not c.words for c in cues), "estimativa não deve sugerir alinhamento real"
 

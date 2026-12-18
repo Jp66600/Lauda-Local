@@ -59,6 +59,7 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
         },
         "text": result.text,
         "asr_reviews": list(result.asr_reviews),
+        **({"subtitle_edit_version": result.subtitle_edit_version} if result.subtitle_edit_version else {}),
         "segments": [
             {
                 "id": segment.id,
@@ -71,6 +72,8 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
                 "no_speech_prob": segment.no_speech_prob,
                 "compression_ratio": segment.compression_ratio,
                 "temperature": segment.temperature,
+                **({"subtitle_locked": True} if segment.subtitle_locked else {}),
+                **({"style_override": segment.style_override} if segment.style_override else {}),
             }
             for segment in result.segments
         ],
@@ -267,6 +270,7 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         partial_failures=list(partial_failures),
         outputs=dict(outputs),
         asr_reviews=_expect_list(payload.get("asr_reviews"), "asr_reviews"),
+        subtitle_edit_version=payload.get("subtitle_edit_version"),
         deliveries=[dict(item) for item in deliveries],
         subject=subject,
         file_stem=file_stem,

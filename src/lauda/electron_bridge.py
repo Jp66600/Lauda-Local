@@ -177,6 +177,9 @@ def _handle_video_info(payload: dict) -> dict:
             profile_id=str(payload.get("profile_id", "auto")),
             output_format=str(payload.get("output_format", "mp4")),
             render_frame=bool(payload.get("render_frame", False)),
+            frame_seconds=payload.get("frame_seconds"),
+            cue_start=payload.get("cue_start"),
+            cue_end=payload.get("cue_end"),
         )
     if op == "list-presets":
         return {"ok": True, **load_presets()}

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseVoiceMatches } from './voices.js';
@@ -137,7 +139,7 @@ async function existingRegularFile(candidate: unknown): Promise<string | null> {
 
 export async function readOutputSummaryAsync(
   dataPath: string,
-  options: { includeWords?: boolean } = {},
+  options: { includeWords?: boolean; editor?: boolean } = {},
 ): Promise<OutputDataSummary | null> {
   const includeWords = Boolean(options.includeWords);
   try {
@@ -177,6 +179,7 @@ export async function readOutputSummaryAsync(
               text: seg.text,
               ...(typeof seg.speaker === 'string' || seg.speaker === null ? { speaker: seg.speaker } : {}),
               ...(words.length > 0 ? { words } : {}),
+              ...(seg.style_override ? { style_override: normalizeCueStyle(seg.style_override) } : {}),
             };
           })
       : [];
@@ -186,6 +189,14 @@ export async function readOutputSummaryAsync(
       (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
     );
     const summary: OutputDataSummary = diarization ? { segments, zip, diarization } : { segments, zip };
+    if (options.editor) {
+      const effective = data.processing?.effective_options;
+      summary.revision = createHash('sha256').update(raw).digest('hex');
+      summary.videoStyle = normalizeVideoStyle(effective?.video_style);
+      summary.isVideo = Boolean(data.probe?.has_video || (Array.isArray(data.probe?.video) && data.probe.video.some((stream: { nb_frames?: number }) => stream?.nb_frames !== 1)));
+      const density = effective?.subtitle_density;
+      if (density === 'curta' || density === 'equilibrada' || density === 'longa') summary.subtitleDensity = density;
+    }
     const voiceMatches = parseVoiceMatches(data.diarization?.voice_matches);
     if (voiceMatches.length) summary.voiceMatches = voiceMatches;
     if (Array.isArray(data.asr_reviews)) summary.asrReviews = data.asr_reviews.filter((item: any) =>

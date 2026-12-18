@@ -1,3 +1,4 @@
+import { checkRun40 } from './desktop-smoke-run40.mjs';
 import { checkRun37 } from './desktop-smoke-run37.mjs';
 import { checkRun38 } from './desktop-smoke-run38.mjs';
 import { checkRun39 } from './desktop-smoke-run39.mjs';
@@ -208,6 +209,7 @@ try {
   if (run37) report.run37 = await checkRun37({ temporary, media, launch, connect, terminateTree, until });
   if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run38) report.run38 = await checkRun38({ temporary, launch, connect, connectSocket, terminateTree, until });
+  if (process.argv.includes('--run40')) report.run40 = await checkRun40({ temporary, launch, connect, terminateTree, until, python });
   if (run39) report.run39 = await checkRun39({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run42) report.run42 = await checkRun42({ temporary, launch, connect, terminateTree, until });
   if (run16) {

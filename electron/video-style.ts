@@ -63,6 +63,19 @@ function checkColor(value: unknown, name: string): string {
   return value.trim().toUpperCase();
 }
 
+const CUE_STYLE_FIELDS = new Set([
+  'position', 'alignment', 'font_family', 'font_size', 'bold', 'italic', 'text_color',
+  'bg_color', 'bg_opacity', 'outline_color', 'outline_width', 'show_speaker',
+]);
+
+export function normalizeCueStyle(raw: unknown): Partial<VideoSubtitleStyle> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Personalização inválida.');
+  const keys = Object.keys(raw);
+  if (keys.some(key => !CUE_STYLE_FIELDS.has(key))) throw new Error('Campo de personalização inválido.');
+  const style = normalizeVideoStyle({ min_font_size: 10, ...raw });
+  return Object.fromEntries(keys.map(key => [key, style[key as keyof VideoSubtitleStyle]]));
+}
+
 export function normalizeVideoStyle(raw: unknown): VideoSubtitleStyle {
   if (raw === undefined || raw === null) return { ...DEFAULT_VIDEO_STYLE };
   if (typeof raw !== 'object' || Array.isArray(raw)) {

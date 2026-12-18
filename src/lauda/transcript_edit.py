@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,8 @@ from .report import render_plain_transcript, render_report
 from .serialize import from_json_dict, to_json_dict
 from .subtitles import render_srt, render_vtt
 from .textstats import compute_stats
+from .types import SegmentInfo
+from .video_subtitle import normalize_cue_style
 
 _MAX_SPEAKER_CHARS = 128
 _MAX_SEGMENT_TEXT_CHARS = 32768
@@ -88,6 +93,41 @@ def _parse_edits(raw: Any) -> list[dict[str, Any]]:
     return parsed
 
 
+def _replace_subtitles(raw: Any, segments: list[SegmentInfo], duration: float | None) -> list[SegmentInfo]:
+    if not isinstance(raw, list) or len(raw) > 50_000:
+        raise ValueError("Lista de legendas inválida.")
+    previous_end = 0.0
+    used_ids: set[int] = set()
+    originals = {item.id: item for item in segments}
+    updated: list[SegmentInfo] = []
+    for cue in raw:
+        if not isinstance(cue, dict) or set(cue) - {"id", "start", "end", "text", "speaker", "style_override"}:
+            raise ValueError("Legenda inválida.")
+        cue_id, raw_start, raw_end = cue.get("id"), cue.get("start"), cue.get("end")
+        if type(cue_id) is not int or cue_id < 0 or cue_id in used_ids:
+            raise ValueError("ID de legenda inválido ou repetido.")
+        if raw_start is None or raw_end is None or type(raw_start) not in (int, float) or type(raw_end) not in (int, float):
+            raise ValueError("Tempos de legenda inválidos.")
+        start, end = float(raw_start), float(raw_end)
+        if not math.isfinite(start) or not math.isfinite(end):
+            raise ValueError("Tempos de legenda inválidos.")
+        if start < previous_end or end - start < 0.019999 or (duration and end > duration + 0.001):
+            raise ValueError("Tempos fora do vídeo, sobrepostos ou menores que 20 ms.")
+        text = _normalize_text(cue.get("text"), "Legenda")
+        if not text:
+            raise ValueError("Preencha o texto de todas as legendas antes de salvar.")
+        speaker = _normalize_speaker(cue.get("speaker"), "Falante")
+        style = normalize_cue_style(cue.get("style_override", {}))
+        old = originals.get(cue_id)
+        if old is not None and (old.start, old.end, old.text) == (start, end, text):
+            updated.append(replace(old, speaker=speaker, subtitle_locked=True, style_override=style))
+        else:
+            updated.append(SegmentInfo(cue_id, start, end, text, speaker, subtitle_locked=True, style_override=style))
+        previous_end = end
+        used_ids.add(cue_id)
+    return updated
+
+
 def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
     """Aplica edições em `*.data.json` sob lock/backup e regera TXT/SRT/VTT/ZIP."""
     if not isinstance(payload, dict):
@@ -125,6 +165,15 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw_data, dict):
             raise ValueError(f"Conteúdo inválido em {data_path}")
         result = from_json_dict(raw_data)
+        replacement = payload.get("subtitle_cues")
+        if replacement is not None:
+            # The revision is read under the writer lock, including same-length edits.
+            revision = hashlib.sha256(data_path.read_bytes()).hexdigest()
+            if payload.get("expected_revision") != revision or edits or speaker_renames:
+                raise ValueError("A transcrição mudou. Reabra o trabalho antes de salvar.")
+            result.segments = _replace_subtitles(replacement, result.segments, result.probe.duration)
+            result.subtitle_edit_version = 1
+            result.asr_reviews = []
 
         if expected_count is not None and len(result.segments) != expected_count:
             raise ValueError(
@@ -141,7 +190,7 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
                 )
 
         original_speakers = [segment.speaker for segment in result.segments]
-        changed_indices: set[int] = set()
+        changed_indices: set[int] = set(range(len(result.segments))) if replacement is not None else set()
         if speaker_renames:
             for idx, segment in enumerate(result.segments):
                 if segment.speaker is not None and segment.speaker in speaker_renames:
@@ -215,12 +264,12 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
             or paths.transcript_txt.is_file()
             or bool(eff.get("write_transcript", True))
         )
-        do_srt = bool(result.segments) and (
+        do_srt = (bool(result.segments) or replacement is not None) and (
             "srt" in result.outputs
             or paths.srt.is_file()
             or bool(eff.get("write_srt", True))
         )
-        do_vtt = bool(result.segments) and (
+        do_vtt = (bool(result.segments) or replacement is not None) and (
             include_vtt
             or "vtt" in result.outputs
             or paths.vtt.is_file()

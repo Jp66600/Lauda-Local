@@ -247,3 +247,19 @@ def test_edit_transcript_recusa_lock_ocupado_concorrencia_e_payloads_invalidos(t
         else:
             with pytest.raises(ValueError, match="Links simbólicos"):
                 run_task("edit-transcript", {"data_path": str(link), "edits": []})
+
+
+def test_editor_recusa_revisao_obsoleta_e_intervalos_sobrepostos(tmp_path):
+    data_path, _, _ = _seed_job_outputs(tmp_path)
+    old_bytes = data_path.read_bytes()
+    revision = hashlib.sha256(old_bytes).hexdigest()
+    cues = [{"id": 0, "start": 0, "end": 2, "text": "Primeira fala"},
+            {"id": 1, "start": 1, "end": 3, "text": "Segunda fala"}]
+    with pytest.raises(ValueError, match="sobrepostos"):
+        run_task("edit-transcript", {"data_path": str(data_path), "subtitle_cues": cues, "expected_revision": revision})
+    assert data_path.read_bytes() == old_bytes
+    cues[1]["start"] = 2
+    data_path.write_bytes(old_bytes + b"\n")
+    with pytest.raises(ValueError, match="transcrição mudou"):
+        run_task("edit-transcript", {"data_path": str(data_path), "subtitle_cues": cues, "expected_revision": revision})
+    assert data_path.read_bytes() == old_bytes + b"\n"

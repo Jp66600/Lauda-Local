@@ -88,6 +88,7 @@ if (!ownInstance) {
 
 function startPrimaryInstance() {
 let mainWindow: BrowserWindow | null = null;
+let videoEditorDirty = false;
 let storageIssueCursor = 0;
 function reportMainError(label: string, error: unknown) {
   logMainError(MAIN_LOG_PATH, label, error);
@@ -533,6 +534,7 @@ async function info(action: string, overrides: Record<string, any> = {}) {
 async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>): Promise<TaskResult> {
   const { action, payload: validatedPayload } = parseTaskPayload(rawAction, rawPayload);
   idle();
+  if (action === 'edit-transcript' && validatedPayload.subtitle_cues && !isKnownWorkDataPath(String(validatedPayload.data_path), collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
   let payload = validatedPayload;
   maintenance = true;
   let result: TaskResult = { ok: false, error: 'A operação encerrou sem resultado.' };
@@ -616,12 +618,12 @@ function createWindow() {
       if (queue.busy) event.preventDefault();
       return;
     }
-    if (maintenance || schedulingEdit || queue.busy) {
+    if (maintenance || schedulingEdit || queue.busy || (videoEditorDirty && !mainWindow!.webContents.isCrashed())) {
       event.preventDefault();
       if (!mainWindow!.webContents.isCrashed()) {
         const snap = queue.snapshot();
         const activeName = snap.items.find(item => item.id === snap.activeId)?.name || null;
-        send('confirm-close-request', { queueBusy: queue.busy, maintenance, schedulingEdit, activeName });
+        send('confirm-close-request', { queueBusy: queue.busy, maintenance, schedulingEdit, activeName, editorDirty: videoEditorDirty });
         return;
       }
       if (maintenance || schedulingEdit) { dialog.showMessageBoxSync(mainWindow!, { type: 'info', message: 'Aguarde a operação em andamento antes de fechar o Lauda.' }); return; }
@@ -629,7 +631,7 @@ function createWindow() {
       if (answer === 1) { quitAfterWork = true; queue.shutdown(); }
     }
   });
-  mainWindow.on('closed', () => { cancelAllOutputScans(); mainWindow = null; });
+  mainWindow.on('closed', () => { cancelAllOutputScans(); videoEditorDirty = false; mainWindow = null; });
   if (DEV_URL) void mainWindow.loadURL(DEV_URL); else void mainWindow.loadFile(path.join(APP_ROOT, 'dist/renderer/index.html'));
 }
 app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
@@ -901,9 +903,11 @@ handle('update-job-speakers', (id, patch) => {
   const parsed = parseUpdateSpeakersPayload(id, patch);
   return queue.updateSpeakers(parsed.id, parsed.patch);
 });
+handle('video-editor-dirty', dirty => { videoEditorDirty = parseBoolean(dirty, 'dirty'); });
 handle('confirm-close', allowClose => {
   if (!parseBoolean(allowClose, 'allowClose')) return;
   if (maintenance || schedulingEdit) return;
+  videoEditorDirty = false;
   if (queue.busy) {
     quitAfterWork = true;
     queue.shutdown();
@@ -913,7 +917,15 @@ handle('confirm-close', allowClose => {
 });
 handle('run-task', task);
 handle('get-voice-profiles', async () => (await info('voices')).library);
-handle('video-action', raw => info('video', parseVideoActionPayload(raw)));
+handle('video-action', async raw => {
+  const payload = parseVideoActionPayload(raw);
+  if (payload.op !== 'editor-frame') return info('video', payload);
+  const dataPath = String(payload.data_path);
+  if (!isKnownWorkDataPath(dataPath, collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
+  const mediaPath = await resolveMediaSourceForData(dataPath);
+  if (!mediaPath) throw new Error('Vídeo original indisponível.');
+  return info('video', { ...payload, op: 'preview', media_path: mediaPath, render_frame: true });
+});
 handle('cancel-task', () => {
   if (!taskWorker || !['pull-model', 'benchmark', 'plan-migration'].includes(taskWorker.action)) return false;
   taskWorker.cancelled = true;

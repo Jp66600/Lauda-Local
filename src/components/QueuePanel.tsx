@@ -42,12 +42,13 @@ interface QueueRowProps {
   onDrop(beforeId: string, draggedId: string): void;
   onAction(fn: () => Promise<unknown>): void;
   onOpenResult(item: QueueItem): void;
+  onOpenVideo(item: QueueItem): void;
   listRef: React.RefObject<HTMLUListElement | null>;
 }
 
 const QueueRow = memo<QueueRowProps>(({
   item, pendingIndex, pendingCount, saving, taskBusy, draggingId, prefs,
-  voiceLibrary, onRefreshVoices, onDragStart, onDragEnd, onMove, onDrop, onAction, onOpenResult, listRef,
+  voiceLibrary, onRefreshVoices, onDragStart, onDragEnd, onMove, onDrop, onAction, onOpenResult, onOpenVideo, listRef,
 }) => {
   const movable = pendingIndex >= 0;
   const capturedSummary = useMemo(() => formatCapturedOptions(item.options), [item.options]);
@@ -160,6 +161,10 @@ const QueueRow = memo<QueueRowProps>(({
               <ExternalLink aria-hidden="true" size={13} />
               Abrir resultado
             </button>
+          )}
+
+          {item.status === 'done' && item.outputs?.['data.json'] && (item.outputs['video.mp4'] || item.outputs['video.mkv'] || /\.(mp4|mkv|mov|avi|webm|m4v|wmv|mpeg|mpg|ts|mts|3gp|flv)$/i.test(item.options.input_path)) && (
+            <button type="button" className={buttonClass} onClick={() => onOpenVideo(item)}>Abrir no editor de vídeo</button>
           )}
 
           {['error', 'cancelled'].includes(item.status) && (
@@ -550,6 +555,7 @@ export const QueuePanel: React.FC = () => {
               onDrop={drop}
               onAction={action}
               onOpenResult={openResult}
+              onOpenVideo={item => desktop.openResult?.({ ...pickResultTarget(item), page: 'video' })}
               listRef={listRef}
             />
           ))}

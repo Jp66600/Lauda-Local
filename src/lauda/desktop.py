@@ -37,7 +37,7 @@ from typing import Any, ClassVar, Literal
 from . import APP_NAME, APP_VERSION, history, onnx_engine
 from . import dialogs as messagebox
 from .config import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, JobOptions
-from .cues import DENSITY_LABELS
+from .cues import DENSITY_LABELS, LEGACY_DENSITY_LABELS
 from .errors import LaudaError
 from .ffmpeg_tools import resolve_tools, run
 from .files_page import FilesPage
@@ -180,9 +180,9 @@ MODEL_DISPLAY: dict[str, tuple[str, str]] = {
 #: Dica de cada tamanho de legenda, na ordem de DENSITY_LABELS. Hífen simples:
 #: a fonte bitmap do Tk no Linux não tem "–" nem "—".
 DENSITY_HINTS = (
-    "Curta (1-2 s) - ideal com tempo das palavras ligado.",
-    "Equilibrada (5-8 s) - padrão para .srt e .vtt.",
-    "Longa (até 1 min) - menos quebras de linha na tela.",
+    "Dinâmico / Redes (19 CPS) - até 4,5 segundos por legenda.",
+    "Padrão Vídeo (16 CPS) - até 5,5 segundos por legenda.",
+    "Leitura Calma (13 CPS) - até 6 segundos por legenda.",
 )
 
 DEFAULT_OLLAMA_MODEL = JobOptions(
@@ -899,6 +899,14 @@ class LaudaApp:
             # combobox mostrando texto que não existe mais na lista.
             if isinstance(valor, str) and valor in validos:
                 self._prefs_vars[chave].set(valor)
+
+        density = guardado.get("subtitle_density")
+        if isinstance(density, str):
+            density = LEGACY_DENSITY_LABELS.get(density, density)
+            for label, value in DENSITY_LABELS:
+                if density in (label, value):
+                    self.density_var.set(label)
+                    break
 
         pasta = guardado.get("output_dir")
         if isinstance(pasta, str) and pasta.strip():

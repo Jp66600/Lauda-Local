@@ -45,6 +45,7 @@ const api: LaudaAPI = {
   cancelJob: () => ipcRenderer.invoke('cancel-job'), stopQueue: () => ipcRenderer.invoke('stop-queue'),
   removeJob: id => ipcRenderer.invoke('remove-job', id), clearFinished: () => ipcRenderer.invoke('clear-finished'),
   updateJobSpeakers: (id, patch) => ipcRenderer.invoke('update-job-speakers', id, patch),
+  setVideoEditorDirty: dirty => ipcRenderer.invoke('video-editor-dirty', dirty),
   confirmClose: allowClose => ipcRenderer.invoke('confirm-close', allowClose),
   onConfirmCloseRequest: callback => subscribe('confirm-close-request', callback),
   onOpenJobResult: callback => subscribe('open-job-result', callback),

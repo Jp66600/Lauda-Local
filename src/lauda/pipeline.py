@@ -757,10 +757,19 @@ def retry_postprocess(
         options = replace(options, video_style=saved_options["video_style"])
     result.processing.effective_options = options.to_dict()
     if options.retry_video:
-        plan = options.output_plan or output_plan.plan_of_effective_options(saved_options)
-        if not any(entry.get("content") == "video" for entry in plan):
-            plan = output_plan.normalize_plan([*plan, {"content": "video", "format": "mp4", "options": {"density": options.subtitle_density, "profile": "auto"}}])
-        todo = {output_plan.entry_id(e) for e in plan if e.get("content") == "video"}
+        previous_plan = output_plan.plan_of_effective_options(saved_options)
+        requested_plan = options.output_plan or previous_plan
+        video_entries = [entry for entry in requested_plan if entry["content"] == "video"]
+        if not video_entries:
+            video_entries = [{"content": "video", "format": "mp4", "options": {"density": options.subtitle_density, "profile": "auto"}}]
+        todo = {output_plan.entry_id(entry) for entry in video_entries}
+        plan = output_plan.normalize_plan([
+            *[entry for entry in previous_plan if output_plan.entry_id(entry) not in todo],
+            *video_entries,
+        ])
+        result.processing.effective_options = {**saved_options, "output_plan": plan}
+        if options.video_style is not None:
+            result.processing.effective_options["video_style"] = options.video_style
         emit_rich_retry("video", scale.map_fraction("video", 0.05), "Regerando somente o vídeo legendado...", substage="video", indeterminate=False)
         stem = saved.name.removesuffix(".data.json")
         paths = locate_job(saved.parent, stem)

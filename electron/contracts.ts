@@ -213,7 +213,8 @@ export interface OutputWork {
 }
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
 export interface OutputSpeechWord { start: number; end: number; word: string; probability?: number | null }
-export interface OutputSpeechSegment { id?: number; start: number; end: number; text: string; speaker?: string | null; words?: OutputSpeechWord[] }
+export interface EditableSubtitle { id: number; start: number; end: number; text: string; speaker: string | null; style_override: Partial<VideoSubtitleStyle> }
+export interface OutputSpeechSegment { style_override?: Partial<VideoSubtitleStyle>; id?: number; start: number; end: number; text: string; speaker?: string | null; words?: OutputSpeechWord[] }
 export interface OutputDiarizationSummary {
   available: boolean;
   speaker_count: number | null;
@@ -227,6 +228,10 @@ export interface OutputDiarizationSummary {
   divergence_reason: string | null;
 }
 export interface OutputDataSummary {
+  revision?: string;
+  videoStyle?: VideoSubtitleStyle;
+  isVideo?: boolean;
+  subtitleDensity?: Density;
   title?: string;
   file_stem?: string;
   duration?: number;
@@ -426,13 +431,14 @@ export interface CloseConfirmationRequest {
   maintenance: boolean;
   schedulingEdit: boolean;
   activeName: string | null;
+  editorDirty?: boolean;
 }
 export interface OpenJobResultTarget {
   itemId?: string;
   dataPath?: string;
   filePath?: string;
   outputDir?: string;
-  page?: 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help';
+  page?: 'video' | 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help';
   seekSeconds?: number;
 }
 export type ScheduleRecurrence = 'once' | 'daily' | 'weekly';
@@ -510,7 +516,7 @@ export interface LaudaAPI {
   getOutputWorks(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputWork[]>;
   getOutputFiles(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputFileEntry[]>;
   cancelOutputFiles?(scanKey?: string): Promise<void>;
-  readOutputSummary?(dataPath: string, options?: { includeWords?: boolean }): Promise<OutputDataSummary | null>;
+  readOutputSummary?(dataPath: string, options?: { includeWords?: boolean; editor?: boolean }): Promise<OutputDataSummary | null>;
   readAudioClip?(dataPath: string, start: number, end: number): Promise<AudioClipResult>;
   openMediaStream?(dataPath: string): Promise<MediaStreamResult>;
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
@@ -524,6 +530,7 @@ export interface LaudaAPI {
   pauseJob(paused: boolean): Promise<boolean>; cancelJob(): Promise<boolean>; stopQueue(): Promise<QueueState>;
   removeJob(id: string): Promise<QueueState>; clearFinished(): Promise<QueueState>;
   updateJobSpeakers?(id: string, patch: { speaker_hints?: string[] | null; meeting_preset?: MeetingPreset | null }): Promise<QueueState>;
+  setVideoEditorDirty?(dirty: boolean): Promise<void>;
   confirmClose?(allowClose: boolean): Promise<void>;
   onConfirmCloseRequest?(callback: (req: CloseConfirmationRequest) => void): () => void;
   onOpenJobResult?(callback: (target: OpenJobResultTarget) => void): () => void;

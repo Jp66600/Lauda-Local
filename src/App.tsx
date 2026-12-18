@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { CloseConfirmationRequest, OpenJobResultTarget, PageKey, Preferences, QueueItem, QueueState, ScheduleReconcileAction, ScheduleReconciliation, TaskProgress, TaskAction, TaskResult } from './types';
-import { Desktop, defaults, api, buttonClass, iconButtonClass, primaryClass } from './desktop';
+import { Desktop, defaults, api, buttonClass, cardClass, iconButtonClass, primaryClass } from './desktop';
 import { syncModalDialog } from './accessibility';
 import { pickResultTarget } from '../electron/taskbar-progress';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { JobPage } from './pages/JobPage';
+import { VideoEditorPage } from './pages/VideoEditorPage';
 import { ResultsPage } from './pages/ResultsPage';
 import { ReportPage } from './pages/ReportPage';
 import { LogPage } from './pages/LogPage';
@@ -33,21 +34,36 @@ export const App: React.FC = () => {
   const prevQueueRef = useRef<QueueState | null>(null);
   const closeDialogRef = useRef<HTMLDialogElement | null>(null);
   const closeDialogTitleId = useId();
+  const editorDirty = useRef(false);
+  const editorExitDialog = useRef<HTMLDialogElement>(null);
+  const deferredNavigation = useRef<(() => void) | null>(null);
+  const onEditorDirty = useCallback((dirty: boolean) => {
+    editorDirty.current = dirty;
+    void window.laudaAPI?.setVideoEditorDirty?.(dirty).catch(reportError);
+  }, []);
+  const guardNavigation = useCallback((action: () => void) => {
+    if (!editorDirty.current) { action(); return; }
+    deferredNavigation.current = action;
+    editorExitDialog.current?.showModal();
+  }, []);
+  const navigate = useCallback((next: PageKey) => {
+    if (page !== next) guardNavigation(() => setPage(next));
+  }, [page, guardNavigation]);
   const darkMode = prefs.theme === 'escuro' || (prefs.theme === 'auto' && systemDark);
 
   function reportError(value: unknown) { setError(value instanceof Error ? value.message : String(value)); }
 
-  const openResult = useCallback((target: OpenJobResultTarget) => {
+  const openResult = useCallback((target: OpenJobResultTarget) => guardNavigation(() => {
     const targetPage = target.page || 'transcript';
     setRequestedResult({ ...target, token: Date.now() + Math.random() });
     setPage(['report', 'transcript', 'subtitles', 'files'].includes(targetPage) ? 'results' : targetPage);
     setLastFinishedItem(null);
-  }, []);
+  }), [guardNavigation]);
 
-  const requestFocusQueue = useCallback(() => {
+  const requestFocusQueue = useCallback(() => guardNavigation(() => {
     setPage('job');
     setFocusQueueToken(token => token + 1);
-  }, []);
+  }), [guardNavigation]);
 
   useEffect(() => {
     syncModalDialog(closeDialogRef.current, Boolean(closeReq));
@@ -115,7 +131,7 @@ export const App: React.FC = () => {
   const content = () => {
     switch (page) {
       case 'results': return <ResultsPage />;
-      case 'video': return <div className={buttonClass}>Selecione um trabalho em Resultados para visualizar ou regerar o vídeo. O editor de timing e estilo será entregue na RUN-40.<button className={primaryClass} onClick={() => setPage('results')}>Abrir Resultados</button></div>;
+      case 'video': return <VideoEditorPage key={requestedResult?.page === 'video' ? requestedResult.token : 'editor'} onDirtyChange={onEditorDirty} />;
       case 'job': return <JobPage />;
       case 'report': return <ReportPage outputDir={outputDir} />;
       case 'transcript': return <TranscriptPage outputDir={outputDir} />;
@@ -128,10 +144,10 @@ export const App: React.FC = () => {
     }
   };
 
-  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, runTask, reconcileSchedule, navigate: setPage, openResult, requestedResult, focusQueueToken, requestFocusQueue }}>
+  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, runTask, reconcileSchedule, navigate, openResult, requestedResult, focusQueueToken, requestFocusQueue }}>
     <a href="#main-content" className="skip-link visually-hidden">Pular para o conteúdo principal</a>
     <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
-      <Sidebar queueCount={queue.items.filter(item => ['pending', 'running', 'paused'].includes(item.status)).length} currentPage={page} onPageChange={setPage} />
+      <Sidebar queueCount={queue.items.filter(item => ['pending', 'running', 'paused'].includes(item.status)).length} currentPage={page} onPageChange={navigate} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Header
           title={titles[page]}
@@ -151,6 +167,10 @@ export const App: React.FC = () => {
       </div>
     </div>
 
+    <dialog ref={editorExitDialog} aria-label="Alterações não salvas no editor de vídeo" className={`${cardClass} text-lauda-ink`}>
+      <p>Há alterações não salvas nas legendas. Descartar e sair do editor?</p>
+      <div className="flex gap-2"><button autoFocus className={buttonClass} onClick={() => editorExitDialog.current?.close()}>Continuar editando</button><button className={primaryClass} onClick={() => { editorExitDialog.current?.close(); editorDirty.current = false; deferredNavigation.current?.(); deferredNavigation.current = null; }}>Descartar e continuar</button></div>
+    </dialog>
     <dialog
       ref={closeDialogRef}
       aria-labelledby={closeDialogTitleId}
@@ -166,12 +186,14 @@ export const App: React.FC = () => {
     >
       <div className="space-y-3 text-xs">
         <h3 id={closeDialogTitleId} className="text-sm font-bold">
-          {closeReq?.maintenance || closeReq?.schedulingEdit ? 'Operação em andamento' : 'Há um processamento ativo'}
+          {closeReq?.maintenance || closeReq?.schedulingEdit ? 'Operação em andamento' : closeReq?.editorDirty ? 'Há legendas com alterações não salvas' : 'Há um processamento ativo'}
         </h3>
         <p className="text-lauda-inkSoft">
           {closeReq?.maintenance || closeReq?.schedulingEdit
             ? 'Aguarde a conclusão da operação de manutenção ou agendamento antes de fechar o Lauda Local.'
-            : `O arquivo ${closeReq?.activeName || 'atual'} está sendo processado. Fechar cancela o arquivo atual; a fila restante e os pontos de retomada salvos em disco serão preservados.`}
+            : closeReq?.editorDirty
+              ? 'Fechar descarta as alterações feitas desde o último salvamento.'
+              : `O arquivo ${closeReq?.activeName || 'atual'} está sendo processado. Fechar cancela o arquivo atual; a fila restante e os pontos de retomada salvos em disco serão preservados.`}
         </p>
         <div className="flex justify-end gap-2 pt-2">
           <button
@@ -194,7 +216,7 @@ export const App: React.FC = () => {
                 void api().confirmClose?.(true);
               }}
             >
-              Cancelar e fechar
+              {closeReq.editorDirty ? 'Descartar e fechar' : 'Cancelar e fechar'}
             </button>
           )}
         </div>

@@ -224,6 +224,19 @@ def normalize_video_style(raw: Any) -> dict[str, Any]:
     }
 
 
+CUE_STYLE_FIELDS = {
+    "text_color", "font_family", "font_size", "bold", "italic", "bg_color",
+    "bg_opacity", "outline_color", "outline_width", "position", "alignment", "show_speaker",
+}
+
+
+def normalize_cue_style(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict) or set(raw) - CUE_STYLE_FIELDS:
+        raise ValueError("Personalização de legenda inválida.")
+    clean = normalize_video_style({"min_font_size": 10, **raw})
+    return {key: clean[key] for key in raw}
+
+
 def _parse_ratio(raw: str | None) -> float:
     if not raw or ":" not in raw:
         return 1.0
@@ -820,7 +833,7 @@ def _escape_ass_text(text: str) -> str:
     )
 
 
-def render_ass_script(comp: CompositionResult) -> str:
+def render_ass_script(comp: CompositionResult, style_id: str = "") -> str:
     """Gera script ASS com camada 0 de caixa e camada 1 linha a linha exata."""
     style = comp.style
     dw, dh = comp.geometry.display_width, comp.geometry.display_height
@@ -842,13 +855,13 @@ def render_ass_script(comp: CompositionResult) -> str:
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         (
-            f"Style: Default,{comp.resolved_font_family},{comp.effective_font_size_px:.2f},"
+            f"Style: Default{style_id},{comp.resolved_font_family},{comp.effective_font_size_px:.2f},"
             f"{primary},&H000000FF,{outline_c},{shadow_c},"
             f"{bold_flag},{italic_flag},0,0,100,100,{comp.letter_spacing_px:.2f},0,1,"
             f"{comp.outline_px:.2f},{comp.shadow_px:.2f},{top_an},0,0,0,1"
         ),
         (
-            f"Style: Box,{comp.resolved_font_family},{comp.effective_font_size_px:.2f},"
+            f"Style: Box{style_id},{comp.resolved_font_family},{comp.effective_font_size_px:.2f},"
             "&H00FFFFFF,&H000000FF,&H00000000,&H00000000,"
             "0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1"
         ),
@@ -867,7 +880,7 @@ def render_ass_script(comp: CompositionResult) -> str:
             iw = max(1, round(bw))
             ih = max(1, round(bh))
             lines.append(
-                f"Dialogue: 0,{t0},{t1},Box,,0,0,0,,"
+                f"Dialogue: 0,{t0},{t1},Box{style_id},,0,0,0,,"
                 f"{{\\an7\\pos({bx:.2f},{by:.2f})\\1c{bg_bgr}\\1a{bg_alpha}\\p1}}"
                 f"m 0 0 l {iw} 0 l {iw} {ih} l 0 {ih}{{\\p0}}"
             )
@@ -875,10 +888,44 @@ def render_ass_script(comp: CompositionResult) -> str:
         for text_line, (lx, ly) in zip(cue.lines, cue.line_positions, strict=True):
             safe_txt = _escape_ass_text(text_line)
             lines.append(
-                f"Dialogue: 1,{t0},{t1},Default,,0,0,0,,"
+                f"Dialogue: 1,{t0},{t1},Default{style_id},,0,0,0,,"
                 f"{{\\an{top_an}\\pos({lx:.2f},{ly:.2f}){fs_override}}}{safe_txt}"
             )
     return "\n".join(lines) + "\n"
+
+
+def compose_styled_subtitles(
+    segments: list[SegmentInfo], geometry: DisplayGeometry,
+    raw_style: dict[str, Any] | None, density: str | None = None,
+) -> list[CompositionResult]:
+    base = normalize_video_style(raw_style)
+    groups: dict[tuple[tuple[str, Any], ...], list[SegmentInfo]] = {}
+    for segment in segments:
+        override = normalize_cue_style(segment.style_override)
+        groups.setdefault(tuple(sorted(override.items())), []).append(segment)
+    compositions = []
+    for key, group in groups.items():
+        style = {**base, **dict(key)}
+        style["min_font_size"] = min(style["min_font_size"], style["font_size"])
+        compositions.append(compose_video_subtitles(group, geometry, style, density=density))
+    return compositions
+
+
+def render_styled_ass(compositions: list[CompositionResult]) -> str:
+    if not compositions:
+        raise ValueError("Nenhuma composição para gravar no vídeo.")
+    header = event_format = ""
+    styles: list[str] = []
+    events: list[str] = []
+    for index, comp in enumerate(compositions):
+        before, after = render_ass_script(comp, str(index)).split("[Events]\n", 1)
+        lines = before.strip().splitlines()
+        if index == 0:
+            header = "\n".join(lines[:-2])
+            event_format = after.splitlines()[0]
+        styles.extend(lines[-2:])
+        events.extend(after.splitlines()[1:])
+    return "\n".join([header, *styles, "", "[Events]", event_format, *events, ""])
 
 
 def _escape_filter_path(path: Path) -> str:
@@ -1037,6 +1084,9 @@ def preview_video_subtitles(
     profile_id: str = "auto",
     output_format: str = "mp4",
     render_frame: bool = False,
+    frame_seconds: float | None = None,
+    cue_start: float | None = None,
+    cue_end: float | None = None,
 ) -> dict[str, Any]:
     """Calcula a prévia com as mesmas regras do render final (e PNG real do libass)."""
     style = normalize_video_style(raw_style)
@@ -1065,9 +1115,11 @@ def preview_video_subtitles(
 
     text = (sample_text or "Exemplo de legenda com acentuação: reunião confirmada para amanhã às 09h30.").strip()
     duration = max(4.0, (probe.duration if probe and probe.duration else 8.0))
+    span = cue_end - cue_start if cue_start is not None and cue_end is not None else None
+    sample_elapsed = frame_seconds - cue_start if frame_seconds is not None and cue_start is not None else None
     seg = SegmentInfo(
-        id=0, start=0.0, end=min(duration, 6.0),
-        text=text, speaker=sample_speaker or None,
+        id=0, start=0.0, end=span if span is not None else min(duration, 6.0),
+        text=text, speaker=sample_speaker or None, subtitle_locked=span is not None,
     )
     comp = compose_video_subtitles([seg], geom, style, density=density)
 
@@ -1085,7 +1137,10 @@ def preview_video_subtitles(
 
     preview_png_b64: str | None = None
     if render_frame and comp.fits and caps["has_ass_filter"]:
-        preview_png_b64 = _render_preview_png(comp, media_file=media_file, duration=probe.duration if probe else None)
+        preview_png_b64 = _render_preview_png(
+            comp, media_file=media_file, duration=probe.duration if probe else None,
+            frame_seconds=frame_seconds, subtitle_elapsed=sample_elapsed,
+        )
 
     return {
         "ok": comp.fits and profile_error is None,
@@ -1133,6 +1188,8 @@ def _render_preview_png(
     *,
     media_file: Path | None = None,
     duration: float | None = None,
+    frame_seconds: float | None = None,
+    subtitle_elapsed: float | None = None,
 ) -> str | None:
     tools = resolve_tools()
     ass_text = render_ass_script(comp)
@@ -1143,12 +1200,13 @@ def _render_preview_png(
         ass_path = tmp / "preview.ass"
         ass_path.write_text(ass_text, encoding="utf-8")
         out_png = tmp / "frame.png"
+        prefix = f"setpts=PTS-STARTPTS+{subtitle_elapsed:.6f}/TB," if subtitle_elapsed is not None else ""
         vf = (
-            f"ass='{_escape_filter_path(ass_path)}':fontsdir='{_escape_filter_path(fdir)}',"
+            f"{prefix}ass='{_escape_filter_path(ass_path)}':fontsdir='{_escape_filter_path(fdir)}',"
             "scale='min(960,iw)':-2"
         )
         if media_file is not None:
-            seek = max(0.0, min(1.0, (duration or 2.0) * 0.25))
+            seek = max(0.0, min(frame_seconds, (duration or frame_seconds + 1) - 0.04)) if frame_seconds is not None else max(0.0, min(1.0, (duration or 2.0) * 0.25))
             cmd = [
                 tools.ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-y",
                 "-ss", f"{seek:.3f}", "-i", str(media_file),
@@ -1206,11 +1264,12 @@ def render_subtitled_video(
         )
     fmt = target_path.suffix.lstrip(".").lower() or "mp4"
     profile = resolve_video_profile(fmt, profile_id)
-    comp = compose_video_subtitles(result.segments, geom, raw_style, density=density)
-    if not comp.fits:
-        raise VideoSubtitleError(comp.reason)
-    for warn in comp.warnings:
-        log.info("Vídeo legendado: %s", warn)
+    compositions = compose_styled_subtitles(result.segments, geom, raw_style, density)
+    for comp in compositions:
+        if not comp.fits:
+            raise VideoSubtitleError(comp.reason)
+        for warn in comp.warnings:
+            log.info("Vídeo legendado: %s", warn)
 
     target_path.parent.mkdir(parents=True, exist_ok=True)
     est_bytes = estimate_output_bytes(probe, profile)
@@ -1223,12 +1282,13 @@ def render_subtitled_video(
 
     tools = resolve_tools()
     tmp_out = target_path.with_name(f".{target_path.stem}.tmp.{os.getpid()}{target_path.suffix}")
-    ass_text = render_ass_script(comp)
+    ass_text = render_styled_ass(compositions)
 
     with tempfile.TemporaryDirectory(prefix="lauda-video-") as td:
         work = Path(td)
         fdir = work / "fonts"
-        _populate_fonts_dir(fdir, comp.font_path, comp.symbol_path)
+        for comp in compositions:
+            _populate_fonts_dir(fdir, comp.font_path, comp.symbol_path)
         ass_path = work / "subtitles.ass"
         ass_path.write_text(ass_text, encoding="utf-8")
 

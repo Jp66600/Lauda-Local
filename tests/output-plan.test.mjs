@@ -147,7 +147,7 @@ test('UI: catálogo com planejados indisponíveis, resumo "O que será gerado" e
   assert.match(html, /Saídas esperadas/);
   assert.match(html, /O que será gerado \(3 entregas\)/);
   assert.match(html, /Laudo técnico \(TXT\)/);
-  assert.match(html, /Legendas \(SRT\) — legendas curtas/);
+  assert.match(html, /Legendas \(SRT\) — dinâmico/);
   assert.match(html, /aria-label="Tamanho das legendas VTT"/);
   assert.match(html, /aria-label="Falas com horários e falantes em PDF"/);
   assert.match(html, /aria-label="Vídeo com legenda gravada em MP4"/);

@@ -171,6 +171,8 @@ class SegmentInfo:
     no_speech_prob: float | None = None
     compression_ratio: float | None = None
     temperature: float | None = None
+    subtitle_locked: bool = False
+    style_override: dict[str, Any] = field(default_factory=dict)
 
     @property
     def duration(self) -> float:
@@ -312,6 +314,7 @@ class JobResult:
     partial_failures: list[str] = field(default_factory=list)
     outputs: dict[str, str] = field(default_factory=dict)
     asr_reviews: list[dict[str, Any]] = field(default_factory=list)
+    subtitle_edit_version: int | None = None
     #: Estado de cada entrega escolhida no plano de saídas (ver outputs.py).
     deliveries: list[dict[str, Any]] = field(default_factory=list)
     #: Assunto/título legível do trabalho e nome-base dos arquivos visíveis.

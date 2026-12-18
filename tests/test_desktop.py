@@ -1651,7 +1651,7 @@ def test_o_modo_escuro_repinta_os_presets(app):
 def test_o_tamanho_da_legenda_chega_ao_processamento(app, silent_video: Path):
     opcoes: list[object] = []
     app._accept_file(silent_video)
-    app.density_var.set("Legendas curtas (1–2 s)")
+    app.density_var.set("Dinâmico / Redes (19 CPS)")
     app._work = lambda options: opcoes.append(options)  # type: ignore[method-assign]
 
     app.start()
@@ -1669,11 +1669,11 @@ def test_o_tamanho_da_legenda_comeca_no_equilibrado(app):
 def test_o_tamanho_da_legenda_fica_guardado(app, tmp_path: Path):
     import json
 
-    app.density_var.set("Blocos longos (até 1 min)")
+    app.density_var.set("Leitura Calma (13 CPS)")
     app._save_prefs()
 
     salvo = json.loads((tmp_path / "ui.json").read_text(encoding="utf-8"))
-    assert salvo["job"]["subtitle_density"] == "Blocos longos (até 1 min)"
+    assert salvo["job"]["subtitle_density"] == "Leitura Calma (13 CPS)"
 
 
 # ------------------------------------------- página Transcrição (abas) ----
@@ -2662,9 +2662,9 @@ def test_teclado_foca_e_alterna(app, qual):
 
 # ------------------------------ tamanho das legendas (segmentado) + Ollama
 DICAS_TAMANHO = [
-    "Curta (1-2 s) - ideal com tempo das palavras ligado.",
-    "Equilibrada (5-8 s) - padrão para .srt e .vtt.",
-    "Longa (até 1 min) - menos quebras de linha na tela.",
+    "Dinâmico / Redes (19 CPS) - até 4,5 segundos por legenda.",
+    "Padrão Vídeo (16 CPS) - até 5,5 segundos por legenda.",
+    "Leitura Calma (13 CPS) - até 6 segundos por legenda.",
 ]
 
 

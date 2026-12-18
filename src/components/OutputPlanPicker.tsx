@@ -3,7 +3,7 @@ import type { Density, JobOptions, OutputDelivery, OutputPlanEntry, SpeechGroupi
 import { DENSITIES, entryId, entryLabel, legacyFlags, normalizeOutputPlan, OUTPUT_CATALOG, PLAN_ORDER, planFromLegacy, planWarnings } from '../../electron/output-plan';
 import { fieldClass, Toggle } from '../desktop';
 
-const DENSITY_LABELS: Record<Density, string> = { curta: 'Curtas (1–2 s)', equilibrada: 'Equilibradas (5–8 s)', longa: 'Blocos longos' };
+const DENSITY_LABELS: Record<Density, string> = { curta: 'Dinâmico / Redes (19 CPS)', equilibrada: 'Padrão Vídeo (16 CPS)', longa: 'Leitura Calma (13 CPS)' };
 const ORDER = PLAN_ORDER;
 
 const FALLBACK_VIDEO_PROFILES: VideoProfileInfo[] = [
@@ -32,7 +32,7 @@ export function withPlan<T extends Partial<JobOptions>>(form: T, plan: OutputPla
 }
 
 export function describeEntry(entry: OutputPlanEntry): string {
-  const density = entry.options.density ? ` — legendas ${DENSITY_LABELS[entry.options.density].toLowerCase()}` : '';
+  const density = entry.options.density ? ` — ${DENSITY_LABELS[entry.options.density].toLowerCase()}` : '';
   const profile = entry.content === 'video' && entry.options.profile && entry.options.profile !== 'auto'
     ? ` (${entry.options.profile})`
     : '';
