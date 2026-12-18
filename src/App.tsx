@@ -71,7 +71,7 @@ export const App: React.FC = () => {
       case 'help': return <HelpPage />;
     }
   };
-  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, runTask, reconcileSchedule }}>
+  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, runTask, reconcileSchedule, navigate: setPage }}>
     <a href="#main-content" className="skip-link visually-hidden">Pular para o conteúdo principal</a>
     <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
       <Sidebar currentPage={page} onPageChange={setPage} />

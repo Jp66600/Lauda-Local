@@ -10,6 +10,7 @@ import ctypes
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import gpus as gpus_mod
 from .ffmpeg_tools import resolve_tools
@@ -50,6 +51,17 @@ DIARIZE_RAM_GB = 1.5
 #: orçamento, mas sai da memória da máquina — e é o que faz o computador
 #: engasgar em quem tem 8 GB.
 OLLAMA_RAM_GB = 9.0
+
+#: Ordem canônica de exibição dos modelos ASR na UI e matriz de compatibilidade.
+ASR_MODELS_ORDER: tuple[str, ...] = (
+    "tiny",
+    "base",
+    "small",
+    "medium",
+    "large-v3-turbo",
+    "large-v3",
+    "distil-large-v3",
+)
 
 #: Ordem de rebaixamento quando falta memória.
 DOWNGRADE_ORDER: tuple[str, ...] = (
@@ -643,6 +655,273 @@ def cpu_fallback(
         device_name=cpu_name(),
         notes=[*choice.notes, f"Fallback para CPU: {reason}"],
     )
+
+
+def short_gpu_label(name: str | None) -> str:
+    """Nome curto da GPU para badges inline (ex.: 'Radeon RX 580 Series' -> 'RX 580')."""
+    if not name:
+        return ""
+    cleaned = re.sub(r"\((?:TM|R|C)\)", "", name, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:AMD|NVIDIA|Intel|Radeon|GeForce|Series|Graphics)\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -/")
+    if not cleaned:
+        cleaned = re.sub(r"\s+", " ", name).strip()
+    return cleaned[:24]
+
+
+def inspect_asr_model_local(
+    model: str, models_dir: Path, *, engine: str = "ctranslate2"
+) -> tuple[bool, Path, list[str], str | None]:
+    """Verifica sem rede se os pesos locais do modelo ASR existem e não estão vazios."""
+    folder = Path(model)
+    names = ["model.bin", "config.json", "tokenizer.json"]
+    try:
+        if engine == "onnx":
+            from .onnx_engine import model_dir_for
+
+            folder = model_dir_for(models_dir, model)
+            names = [
+                "config.json",
+                "tokenizer.json",
+                "preprocessor_config.json",
+                "onnx/encoder_model.onnx",
+                "onnx/decoder_model_merged.onnx",
+            ]
+        elif not folder.is_dir():
+            from faster_whisper.utils import _MODELS
+            from huggingface_hub import try_to_load_from_cache
+
+            repo = model if "/" in model else _MODELS[model]
+            cached = try_to_load_from_cache(repo, "model.bin", cache_dir=str(models_dir))
+            folder = (
+                Path(cached).parent
+                if isinstance(cached, str)
+                else models_dir / ("models--" + repo.replace("/", "--"))
+            )
+        missing = [
+            name
+            for name in names
+            if not (folder / name).is_file() or (folder / name).stat().st_size == 0
+        ]
+        return not missing, folder, missing, None
+    except (OSError, ValueError, ImportError, KeyError) as exc:
+        return False, folder, names, str(exc)
+
+
+def _directml_vram_budget(placa: Gpu, limits: ResourceLimits | None) -> float | None:
+    if placa.vram_gb is None or placa.vram_gb < 1.0:
+        return None
+    usable = placa.vram_gb - _VRAM_RESERVE_GB
+    if limits is not None:
+        usable = min(usable, placa.vram_gb * limits.vram_percent / 100)
+    return usable
+
+
+def asr_compatibility_matrix(
+    hardware: HardwareInfo | None = None,
+    *,
+    requested_device: str = "auto",
+    limits: ResourceLimits | None = None,
+    models_dir: Path | None = None,
+    directml_available: bool | None = None,
+    directml_reason: str | None = None,
+) -> dict[str, Any]:
+    """Matriz estruturada de compatibilidade ASR para cada modelo no hardware atual."""
+    from . import gpu_bench, onnx_engine
+
+    hw = hardware or detect_hardware()
+    resolved_models_dir = Path(models_dir) if models_dir is not None else Path("./models")
+    if directml_available is None:
+        dml_ok, dml_msg = onnx_engine.available()
+    else:
+        dml_ok, dml_msg = bool(directml_available), directml_reason or ""
+
+    gpu = hw.graphics
+    is_nvidia = hw.has_cuda
+    is_non_nvidia = (not is_nvidia) and (gpu is not None) and (not gpu.accelerates_transcription)
+    cuda_broken = (not is_nvidia) and (gpu is not None) and gpu.accelerates_transcription
+    gpu_disabled_by_limits = limits is not None and not limits.use_gpu
+    cpu_forced = requested_device == "cpu" or gpu_disabled_by_limits
+
+    cuda_budget = memory_budget_gb(hw, "cuda", limits) if is_nvidia else None
+    cpu_budget = memory_budget_gb(hw, "cpu", limits)
+    dml_budget = _directml_vram_budget(gpu, limits) if (is_non_nvidia and gpu is not None) else None
+    short_gpu = short_gpu_label(gpu.name if gpu else None)
+
+    entries: list[dict[str, Any]] = []
+    won_onnx_models: list[str] = []
+
+    for model in ASR_MODELS_ORDER:
+        est_ram = round(MODEL_MEMORY_GB.get(model, 3.6), 1)
+        est_vram = round(est_ram + _VRAM_RESERVE_GB, 1)
+        has_onnx_build = onnx_engine.supported_model(model) is not None
+        ram_ok = _fits(model, cpu_budget)
+        vram_ok = True
+        directml_capable = False
+        gpu_compatible = False
+        expected_device = "cpu"
+        engine = "ctranslate2"
+        reason_code = "cpu_only"
+        reason = ""
+
+        if cpu_forced:
+            reason_code = "gpu_disabled" if gpu_disabled_by_limits else "cpu_forced"
+            reason = (
+                "GPU desativada nos limites de uso — executará na CPU"
+                if gpu_disabled_by_limits
+                else "Modo Somente CPU selecionado — executará na CPU"
+            )
+        elif is_nvidia:
+            if cuda_budget is not None and not _fits(model, cuda_budget):
+                vram_ok = False
+                downgraded = _downgrade(model, cuda_budget)
+                reason_code = "insufficient_vram"
+                reason = (
+                    f"VRAM insuficiente para esta placa (pede ~{est_vram:.1f} GB; "
+                    f"utilizável {cuda_budget:.1f} GB — rebaixaria para {downgraded})"
+                )
+            else:
+                expected_device = "cuda"
+                gpu_compatible = True
+                reason_code = "cuda_ready"
+                reason = f"Acelerado na {hw.gpu_name or 'GPU NVIDIA'} via CUDA"
+        elif cuda_broken:
+            reason_code = "cuda_broken"
+            reason = "Driver NVIDIA desatualizado ou cuDNN ausente — executará na CPU"
+        elif is_non_nvidia and gpu is not None:
+            if not has_onnx_build:
+                reason_code = "no_directml_build"
+                reason = "Sem build DirectML para placa AMD/Intel — executará na CPU"
+            elif dml_budget is not None and not _fits(model, dml_budget):
+                vram_ok = False
+                reason_code = "insufficient_vram"
+                reason = "VRAM insuficiente para esta placa"
+            elif not dml_ok:
+                directml_capable = True
+                reason_code = "directml_not_installed"
+                reason = "Motor DirectML opcional (requirements-amd.txt) não instalado"
+            else:
+                directml_capable = True
+                gpu_compatible = True
+                bench = gpu_bench.load(gpu.name, model)
+                if bench is None:
+                    reason_code = "awaiting_benchmark"
+                    reason = "Aguardando medição CPU vs DirectML em Desempenho"
+                elif bench.winner != "onnx":
+                    reason_code = "cpu_faster"
+                    reason = (
+                        f"Medição favoreceu a CPU ({bench.ctranslate2_speed:.1f}× vs "
+                        f"{bench.onnx_speed:.1f}× DirectML) — executará na CPU"
+                    )
+                else:
+                    expected_device = "directml"
+                    engine = "onnx"
+                    won_onnx_models.append(model)
+                    reason_code = "directml_ready"
+                    reason = (
+                        f"Acelerado na {gpu.name} via DirectML ({bench.onnx_speed:.1f}× vs "
+                        f"{bench.ctranslate2_speed:.1f}× CPU)"
+                    )
+        else:
+            reason_code = "no_gpu"
+            reason = "Nenhuma GPU compatível detectada — executará na CPU"
+
+        if expected_device == "cpu" and not ram_ok:
+            reason += " (RAM limitada: pode ser rebaixado automaticamente)"
+
+        installed, _, _, _ = inspect_asr_model_local(model, resolved_models_dir, engine=engine)
+        if expected_device == "cuda":
+            device_badge = "GPU CUDA"
+        elif expected_device == "directml":
+            device_badge = f"GPU {short_gpu}" if short_gpu else "GPU DirectML"
+        else:
+            device_badge = "Somente CPU"
+
+        entries.append({
+            "model": model,
+            "expected_device": expected_device,
+            "engine": engine,
+            "device_badge": device_badge,
+            "gpu_compatible": gpu_compatible,
+            "directml_capable": directml_capable,
+            "has_onnx_build": has_onnx_build,
+            "est_ram_gb": est_ram,
+            "est_vram_gb": est_vram,
+            "ram_sufficient": ram_ok,
+            "vram_sufficient": vram_ok,
+            "installed": installed,
+            "local_state": "instalado" if installed else "download necessário",
+            "reason_code": reason_code,
+            "reason": reason,
+        })
+
+    # Escolha do modelo recomendado para o hardware atual.
+    gpu_recommended_model: str | None = None
+    recommended_model = "small"
+    recommended_reason = "Equilibrado para processamento na CPU."
+
+    if not cpu_forced and is_nvidia:
+        for candidate in ("large-v3-turbo", "small", "base", "tiny"):
+            if _fits(candidate, cuda_budget):
+                recommended_model = candidate
+                break
+        else:
+            recommended_model = "tiny"
+        gpu_recommended_model = recommended_model
+        recommended_reason = f"Compatível com a VRAM disponível na {hw.gpu_name or 'GPU NVIDIA'} via CUDA."
+    elif not cpu_forced and is_non_nvidia and gpu is not None:
+        dml_candidates = [
+            m for m in ("large-v3-turbo", "small", "base", "tiny")
+            if onnx_engine.supported_model(m) is not None and (dml_budget is None or _fits(m, dml_budget))
+        ]
+        if dml_candidates:
+            for candidate in ("large-v3-turbo", "small", "base", "tiny"):
+                if candidate in won_onnx_models:
+                    gpu_recommended_model = candidate
+                    break
+            if gpu_recommended_model is None:
+                gpu_recommended_model = dml_candidates[0]
+        if dml_ok and gpu_recommended_model is not None:
+            recommended_model = gpu_recommended_model
+            recommended_reason = (
+                f"Compatível com DirectML na {gpu.name} (sem falsas promessas: "
+                "requer medição favorável em Desempenho para ativar GPU)."
+                if recommended_model not in won_onnx_models
+                else f"Aceleração DirectML confirmada na medição para {gpu.name}."
+            )
+        else:
+            for candidate in ("small", "base", "tiny"):
+                if _fits(candidate, cpu_budget):
+                    recommended_model = candidate
+                    break
+            else:
+                recommended_model = "tiny"
+            recommended_reason = (
+                f"Equilibrado na CPU agora e com build DirectML disponível ({gpu_recommended_model or recommended_model})."
+                if gpu_recommended_model
+                else "Recomendado para a memória disponível na CPU."
+            )
+    else:
+        for candidate in ("small", "base", "tiny"):
+            if _fits(candidate, cpu_budget):
+                recommended_model = candidate
+                break
+        else:
+            recommended_model = "tiny"
+        recommended_reason = "Equilibrado para processamento na CPU e memória disponível."
+
+    return {
+        "recommended_model": recommended_model,
+        "recommended_reason": recommended_reason,
+        "gpu_recommended_model": gpu_recommended_model,
+        "gpu_label": gpu.name if gpu else (hw.gpu_name or None),
+        "gpu_vendor": gpu.vendor if gpu else ("nvidia" if is_nvidia else None),
+        "gpu_vram_gb": round(gpu.vram_gb, 1) if (gpu and gpu.vram_gb is not None) else (round(hw.gpu_vram_gb, 1) if hw.gpu_vram_gb is not None else None),
+        "has_cuda": is_nvidia,
+        "directml_available": dml_ok,
+        "directml_reason": dml_msg,
+        "models": entries,
+    }
 
 
 # --------------------------------------------------------------------------- #

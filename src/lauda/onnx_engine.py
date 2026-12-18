@@ -106,8 +106,13 @@ def available() -> tuple[bool, str]:
     return True, ""
 
 
+def model_dir_for(models_dir: Path, model: str) -> Path:
+    """Pasta local esperada para um modelo ONNX dentro de `models_dir`."""
+    return models_dir / "onnx" / model
+
+
 def model_dir(options: JobOptions, model: str) -> Path:
-    return options.models_dir / "onnx" / model
+    return model_dir_for(options.models_dir, model)
 
 
 def ensure_model(options: JobOptions, model: str) -> Path:

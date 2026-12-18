@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from 'react';
-import type { EnvironmentReport, JobOptions } from '../types';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { EnvironmentReport, HardwareInfo, JobOptions } from '../types';
 import { api, buttonClass, cardClass } from '../desktop';
 
 export function EnvironmentSummary({ report }: { report: EnvironmentReport }) {
@@ -16,13 +16,15 @@ export function EnvironmentSummary({ report }: { report: EnvironmentReport }) {
   </div>;
 }
 
-export function EnvironmentPanel({ options, compact = false }: { options: Partial<JobOptions>; compact?: boolean }) {
+export function EnvironmentPanel({ options, compact = false, onHardwareInfo }: { options: Partial<JobOptions>; compact?: boolean; onHardwareInfo?: (info: HardwareInfo) => void }) {
   const [report, setReport] = useState<EnvironmentReport | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
+  const onHardwareInfoRef = useRef(onHardwareInfo);
+  onHardwareInfoRef.current = onHardwareInfo;
   const key = JSON.stringify(options);
   useEffect(() => {
     let current = true;
@@ -32,6 +34,7 @@ export function EnvironmentPanel({ options, compact = false }: { options: Partia
         if (current) {
           if (!info.environment) throw new Error('O motor não retornou a verificação do ambiente.');
           setReport(info.environment);
+          onHardwareInfoRef.current?.(info);
         }
       }).catch(value => { if (current) setError(String(value)); }).finally(() => { if (current) setLoading(false); });
     }, 400);

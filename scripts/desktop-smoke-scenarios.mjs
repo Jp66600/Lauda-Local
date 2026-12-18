@@ -11,6 +11,7 @@ import { profileHash, resolveProfileUserDataDir } from '../dist/electron/profile
 import { WindowsQueueScheduler, taskName } from '../dist/electron/windows-scheduler.js';
 import { packageElectronApp } from './package-electron.mjs';
 import { checkRun34 } from './desktop-smoke-run34.mjs';
+import { checkRun35 } from './desktop-smoke-run35.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = process.env.LAUDA_SMOKE_ROOT;
 if (!temporary || path.dirname(path.resolve(temporary)) !== path.resolve(os.tmpdir()) || !path.basename(temporary).startsWith('lauda-smoke-')) {
@@ -49,8 +50,9 @@ const run31 = process.argv.includes('--run31');
 const run32 = process.argv.includes('--run32');
 const run33 = process.argv.includes('--run33');
 const run34 = process.argv.includes('--run34');
+const run35 = process.argv.includes('--run35');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run34;
+const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35;
 const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -177,6 +179,7 @@ try {
   if (duplicate.exitCode !== 0) throw new Error('Instância duplicada terminou com erro.');
   const report = {status:'aprovado',scope:'IPC Electron/Python com vídeo sintético sem áudio; pausa com gate no ffprobe; sem inferência/homologação AMD',completed:2,isolatedErrors:1,profiles:2,invalidPayloadRejected:rejected,duplicateExit:duplicate.exitCode,reopened:true,pages:9,keyboardReorder:true,buttonReorder:true,scheduledStart:true,workerSuspended:true,resumedSameWorker:true};
   if (run34) report.run34 = await checkRun34({ temporary, media, launch, connect, connectSocket, terminateTree, until });
+  if (run35) report.run35 = await checkRun35({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
     const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);

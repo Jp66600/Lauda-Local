@@ -10,7 +10,13 @@ from pathlib import Path
 
 from .config import JobOptions
 from .ffmpeg_tools import resolve_tools
-from .hardware import HardwareInfo, RuntimeChoice, detect_hardware, select_runtime
+from .hardware import (
+    HardwareInfo,
+    RuntimeChoice,
+    detect_hardware,
+    inspect_asr_model_local,
+    select_runtime,
+)
 from .ollama_runtime import diagnose
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -39,28 +45,15 @@ def _disk(item: str, target: Path) -> dict:
 
 
 def _asr_weights(options: JobOptions, selected: RuntimeChoice) -> dict:
-    folder = Path(selected.model)
-    names = ["model.bin", "config.json", "tokenizer.json"]
-    try:
-        if selected.engine == "onnx":
-            from .onnx_engine import model_dir
-
-            folder = model_dir(options, selected.model)
-            names = ["config.json", "tokenizer.json", "preprocessor_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx"]
-        elif not folder.is_dir():
-            # Match the loader's current revision, rather than any stale snapshot.
-            from faster_whisper.utils import _MODELS
-            from huggingface_hub import try_to_load_from_cache
-
-            # Reuse the installed loader's aliases, including turbo and distil.
-            repo = selected.model if "/" in selected.model else _MODELS[selected.model]
-            cached = try_to_load_from_cache(repo, "model.bin", cache_dir=str(options.models_dir))
-            folder = Path(cached).parent if isinstance(cached, str) else options.models_dir / ("models--" + repo.replace("/", "--"))
-        missing = [name for name in names if not (folder / name).is_file() or (folder / name).stat().st_size == 0]
-        reason = "Ausentes ou vazios: " + ", ".join(missing) if missing else "Arquivos presentes; existência não substitui teste de carga."
-        ok = not missing
-    except (OSError, ValueError, ImportError, KeyError) as exc:
-        ok, reason = False, str(exc)
+    ok, folder, missing, err = inspect_asr_model_local(
+        selected.model, options.models_dir, engine=selected.engine
+    )
+    if err is not None:
+        ok, reason = False, err
+    elif missing:
+        reason = "Ausentes ou vazios: " + ", ".join(missing)
+    else:
+        reason = "Arquivos presentes; existência não substitui teste de carga."
     return {
         "item": "Pesos ASR", "required": True, "ok": ok, "path": str(folder),
         "reason": f"Motor {selected.engine}; modelo efetivo {selected.model}. {reason}",

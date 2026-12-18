@@ -136,6 +136,58 @@ export interface EnvironmentCheck {
 export interface EnvironmentReport {
   ready: boolean; checks: EnvironmentCheck[]; ollama?: Record<string, any>;
 }
+export interface AsrModelCompatibility {
+  model: string;
+  expected_device: 'cuda' | 'directml' | 'cpu';
+  engine: 'ctranslate2' | 'onnx';
+  device_badge: string;
+  gpu_compatible: boolean;
+  directml_capable: boolean;
+  has_onnx_build: boolean;
+  est_ram_gb: number;
+  est_vram_gb: number;
+  ram_sufficient: boolean;
+  vram_sufficient: boolean;
+  installed: boolean;
+  local_state: 'instalado' | 'download necessário';
+  reason_code: string;
+  reason: string;
+}
+export interface AsrCompatibilityReport {
+  recommended_model: string;
+  recommended_reason: string;
+  gpu_recommended_model: string | null;
+  gpu_label: string | null;
+  gpu_vendor: string | null;
+  gpu_vram_gb: number | null;
+  has_cuda: boolean;
+  directml_available: boolean;
+  directml_reason?: string;
+  models: AsrModelCompatibility[];
+}
+export interface OllamaCatalogEntry {
+  model: string;
+  size_gb: number;
+  runtime_gb: number;
+  fit: 'Cabe na VRAM' | 'Misto GPU+RAM' | 'CPU';
+  recommended: boolean;
+  primary_recommended: boolean;
+  installed: boolean;
+  summary: string;
+  warning: string;
+}
+export interface OllamaRecommendations {
+  recommended_model: string;
+  gpu_name: string | null;
+  vram_gb: number | null;
+  ram_gb: number | null;
+  cpu_only: boolean;
+  endpoint_local: boolean;
+  current_model: string;
+  current_fit: string;
+  current_warning: string;
+  catalog: OllamaCatalogEntry[];
+}
 export interface HardwareInfo {
   cpu_count: number; ram_gb: number | null; primary_gpu: string | null;
   gpus: { name: string; vram_gb: number | null; vendor: string }[];
@@ -144,6 +196,8 @@ export interface HardwareInfo {
   presets: { key: string; label: string; blurb: string; limits: ResourceLimits }[];
   environment?: EnvironmentReport;
   directml_available: boolean; bench: Record<string, unknown>; error?: string;
+  asr_compatibility?: AsrCompatibilityReport;
+  ollama_recommendations?: OllamaRecommendations;
 }
 export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string }
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }

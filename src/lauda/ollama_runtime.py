@@ -7,14 +7,19 @@ import ipaddress
 import json
 import os
 import platform
+import re
 import sys
 import urllib.request
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from .config import JobOptions
+
+if TYPE_CHECKING:
+    from .hardware import HardwareInfo
 
 
 def endpoint(host: str) -> dict[str, Any]:
@@ -312,9 +317,197 @@ def diagnose(options: JobOptions) -> dict:
         assess_model(options, model, installed=info.get("installed", {}), running=info.get("running", {}))
         for model in dict.fromkeys(selected) if model
     ]
+    info["recommendations"] = recommend_ollama_models(
+        installed_models=info["models"],
+        current_model=options.ollama_model,
+        ollama_device=options.effective_ollama_device,
+        processing_profile=options.processing_profile,
+        endpoint_local=info["endpoint"]["local"],
+    )
     # Client hardware is explicitly separate, including for external servers.
     info["client"] = {"python": sys.version.split()[0], "os": platform.platform()}
     return info
+
+
+OLLAMA_RECOMMENDED_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "model": "qwen3:0.6b",
+        "size_gb": 0.5,
+        "runtime_gb": 1.0,
+        "summary": "Ultraleve; cabe em praticamente qualquer CPU ou GPU.",
+    },
+    {
+        "model": "qwen3:1.7b",
+        "size_gb": 1.4,
+        "runtime_gb": 2.2,
+        "summary": "Leve e rápido para CPUs ou GPUs de entrada.",
+    },
+    {
+        "model": "qwen3:4b",
+        "size_gb": 2.6,
+        "runtime_gb": 3.8,
+        "summary": "Equilibrado para GPUs de 4–6 GB ou 8+ GB de RAM.",
+    },
+    {
+        "model": "qwen3:8b",
+        "size_gb": 5.2,
+        "runtime_gb": 6.5,
+        "summary": "Alta qualidade para GPUs de 8 GB (ex.: RX 580) ou 16+ GB de RAM.",
+    },
+    {
+        "model": "qwen3:14b",
+        "size_gb": 9.3,
+        "runtime_gb": 11.0,
+        "summary": "Mais pesado; pede > 10 GB de VRAM para evitar divisão com RAM.",
+    },
+)
+
+_SIZE_TAG_RE = re.compile(r":(\d+(?:\.\d+)?)b\b", re.IGNORECASE)
+
+
+def _estimate_ollama_runtime_gb(model: str) -> tuple[float, float] | None:
+    normalized = model.strip().lower()
+    for item in OLLAMA_RECOMMENDED_CATALOG:
+        if item["model"] == normalized:
+            return float(item["size_gb"]), float(item["runtime_gb"])
+    match = _SIZE_TAG_RE.search(normalized)
+    if not match:
+        return None
+    billions = float(match.group(1))
+    # Estimativa conservadora Q4_K_M (~0.66 GB/B) + overhead de runtime/contexto.
+    size_gb = round(max(0.4, billions * 0.66), 1)
+    runtime_gb = round(size_gb + max(0.5, billions * 0.12), 1)
+    return size_gb, runtime_gb
+
+
+def _model_fit(
+    runtime_gb: float,
+    size_gb: float,
+    *,
+    vram_gb: float | None,
+    ram_gb: float | None,
+    cpu_only: bool,
+) -> tuple[str, str]:
+    if cpu_only or vram_gb is None:
+        warning = ""
+        if ram_gb is not None and runtime_gb > ram_gb * 0.65:
+            warning = (
+                f"Pesado para {ram_gb:.1f} GB de RAM na CPU (~{size_gb:.1f} GB em disco; "
+                f"~{runtime_gb:.1f} GB em uso) — pode ficar lento ou pressionar a memória."
+            )
+        return "CPU", warning
+    if runtime_gb <= vram_gb - 0.5:
+        return "Cabe na VRAM", ""
+    warning = (
+        f"Excede os {vram_gb:.1f} GB de VRAM detectados (~{size_gb:.1f} GB pesos / "
+        f"~{runtime_gb:.1f} GB com contexto) e vai dividir carga com CPU/RAM ou ficar lento."
+    )
+    if ram_gb is not None and runtime_gb > vram_gb + ram_gb * 0.55:
+        warning += f" Também pressiona os {ram_gb:.1f} GB de RAM."
+    return "Misto GPU+RAM", warning
+
+
+def recommend_ollama_models(
+    hardware: HardwareInfo | None = None,
+    *,
+    installed_models: Iterable[str] = (),
+    current_model: str | None = None,
+    ollama_device: str = "auto",
+    processing_profile: str = "auto",
+    endpoint_local: bool = True,
+) -> dict[str, Any]:
+    """Catálogo curado de modelos Ollama e análise de encaixe na VRAM/RAM local."""
+    from .hardware import detect_hardware
+
+    hw = hardware or detect_hardware()
+    installed_set = {m.strip() for m in installed_models if isinstance(m, str) and m.strip()}
+    ram_gb = round(hw.ram_gb, 1) if hw.ram_gb is not None else None
+    dedicated_vram = max(
+        (g.vram_gb for g in hw.gpus if g.vram_gb is not None and g.vram_gb >= 1.0),
+        default=None,
+    )
+    if dedicated_vram is None and hw.gpu_vram_gb is not None and hw.gpu_vram_gb >= 1.0:
+        dedicated_vram = hw.gpu_vram_gb
+    vram_gb = round(dedicated_vram, 1) if dedicated_vram is not None else None
+    gpu_name = (
+        hw.graphics.name
+        if hw.graphics and hw.graphics.vram_gb and hw.graphics.vram_gb >= 1.0
+        else hw.gpu_name
+    )
+    cpu_only = (processing_profile == "cpu_only") or (ollama_device == "cpu") or (vram_gb is None)
+
+    if cpu_only or vram_gb is None:
+        if ram_gb is None or ram_gb >= 12.0:
+            primary = "qwen3:4b"
+            recommended_set = {"qwen3:4b", "qwen3:1.7b", "qwen3:0.6b"}
+        elif ram_gb >= 6.0:
+            primary = "qwen3:1.7b"
+            recommended_set = {"qwen3:1.7b", "qwen3:0.6b"}
+        else:
+            primary = "qwen3:0.6b"
+            recommended_set = {"qwen3:0.6b"}
+    elif vram_gb >= 12.0:
+        primary = "qwen3:8b"
+        recommended_set = {"qwen3:8b", "qwen3:4b", "qwen3:14b"} if vram_gb >= 13.0 else {"qwen3:8b", "qwen3:4b"}
+    elif vram_gb >= 7.0:
+        primary = "qwen3:8b"
+        recommended_set = {"qwen3:8b", "qwen3:4b"}
+    elif vram_gb >= 4.0:
+        primary = "qwen3:4b"
+        recommended_set = {"qwen3:4b", "qwen3:1.7b"}
+    else:
+        primary = "qwen3:1.7b"
+        recommended_set = {"qwen3:1.7b", "qwen3:0.6b"}
+
+    catalog: list[dict[str, Any]] = []
+    for item in OLLAMA_RECOMMENDED_CATALOG:
+        model_name = str(item["model"])
+        size_gb = float(item["size_gb"])
+        runtime_gb = float(item["runtime_gb"])
+        fit, warning = _model_fit(
+            runtime_gb, size_gb, vram_gb=vram_gb, ram_gb=ram_gb, cpu_only=cpu_only
+        )
+        catalog.append({
+            "model": model_name,
+            "size_gb": size_gb,
+            "runtime_gb": runtime_gb,
+            "fit": fit,
+            "recommended": model_name in recommended_set,
+            "primary_recommended": model_name == primary,
+            "installed": model_name in installed_set or f"{model_name}:latest" in installed_set,
+            "summary": item["summary"],
+            "warning": warning,
+        })
+
+    selected_model = (current_model or "").strip() or "qwen3:14b"
+    current_entry = next((c for c in catalog if c["model"] == selected_model.lower()), None)
+    if current_entry is not None:
+        current_fit = current_entry["fit"]
+        current_warning = current_entry["warning"]
+    else:
+        est = _estimate_ollama_runtime_gb(selected_model)
+        if est is None:
+            current_fit = "CPU" if cpu_only else "Não estimável"
+            current_warning = ""
+        else:
+            current_fit, current_warning = _model_fit(
+                est[1], est[0], vram_gb=vram_gb, ram_gb=ram_gb, cpu_only=cpu_only
+            )
+    if not endpoint_local:
+        current_warning = ""
+
+    return {
+        "recommended_model": primary,
+        "gpu_name": gpu_name,
+        "vram_gb": vram_gb,
+        "ram_gb": ram_gb,
+        "cpu_only": cpu_only,
+        "endpoint_local": endpoint_local,
+        "current_model": selected_model,
+        "current_fit": current_fit,
+        "current_warning": current_warning,
+        "catalog": catalog,
+    }
 
 
 def unload(options: JobOptions, model: str) -> tuple[bool, str]:

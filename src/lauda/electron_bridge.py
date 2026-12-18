@@ -60,20 +60,33 @@ def _start_parent_watchdog(cancel_event: threading.Event | None = None, *, grace
 def hardware_info(options: JobOptions | None = None) -> dict:
     from dataclasses import asdict
 
-    from . import theme
-    from .hardware import assess_machine, detect_hardware
+    from . import onnx_engine, theme
+    from .hardware import asr_compatibility_matrix, assess_machine, detect_hardware
     from .limits import PRESETS
+    from .ollama_runtime import recommend_ollama_models
 
+    resolved_options = options or JobOptions(input_path=Path("."), output_dir=Path("."))
     hw = detect_hardware()
     assessment = assess_machine(hw)
-    try:
-        import onnxruntime
-
-        directml = "DmlExecutionProvider" in onnxruntime.get_available_providers()
-    except ImportError:
-        directml = False
+    directml, directml_reason = onnx_engine.available()
     from .environment_check import check_environment
-    environment = check_environment(options or JobOptions(input_path=Path("."), output_dir=Path(".")), hardware=hw)
+
+    environment = check_environment(resolved_options, hardware=hw)
+    asr_compat = asr_compatibility_matrix(
+        hw,
+        requested_device=resolved_options.effective_device,
+        limits=resolved_options.limits,
+        models_dir=resolved_options.models_dir,
+        directml_available=directml,
+        directml_reason=directml_reason,
+    )
+    ollama_recs = (environment.get("ollama") or {}).get("recommendations") or recommend_ollama_models(
+        hw,
+        installed_models=(environment.get("ollama") or {}).get("models", []),
+        current_model=resolved_options.ollama_model,
+        ollama_device=resolved_options.effective_ollama_device,
+        processing_profile=resolved_options.processing_profile,
+    )
     return {
         "environment": environment,
         "cpu_count": hw.cores,
@@ -86,6 +99,8 @@ def hardware_info(options: JobOptions | None = None) -> dict:
         "presets": [asdict(preset) for preset in PRESETS],
         "directml_available": directml,
         "bench": theme.load_value("gpu_bench", {}),
+        "asr_compatibility": asr_compat,
+        "ollama_recommendations": ollama_recs,
     }
 
 

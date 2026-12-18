@@ -6,6 +6,7 @@ export interface DesktopContext {
   save(patch: Partial<Preferences>): Promise<void>; error(error: unknown): void;
   runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult>;
   reconcileSchedule(action?: ScheduleReconcileAction): Promise<ScheduleReconciliation>;
+  navigate?: (page: 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help') => void;
 }
 export const Desktop = createContext<DesktopContext>(null!);
 export const useDesktop = () => useContext(Desktop);
