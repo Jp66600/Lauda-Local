@@ -85,6 +85,46 @@ def check_environment(options: JobOptions, *, hardware: HardwareInfo | None = No
     except Exception as exc:
         checks.append({"item": "ffmpeg/ffprobe", "required": True, "ok": False, "reason": str(exc), "fix": "Instale ffmpeg e ffprobe no PATH ou configure LAUDA_FFMPEG e LAUDA_FFPROBE no .env."})
 
+    wants_video = any(entry.get("content") == "video" for entry in (options.output_plan or []))
+    try:
+        from .fonts import resolve_font_family
+        from .video_subtitle import DEFAULT_VIDEO_STYLE, inspect_video_capabilities
+
+        vcaps = inspect_video_capabilities()
+        req_font = (options.video_style or {}).get("font_family") or DEFAULT_VIDEO_STYLE["font_family"]
+        bold = bool((options.video_style or {}).get("bold", False))
+        italic = bool((options.video_style or {}).get("italic", False))
+        font_note = ""
+        font_ok = bool(vcaps["has_fonts"])
+        if font_ok:
+            resolved = resolve_font_family(req_font, bold=bold, italic=italic)
+            font_note = (
+                f"Fonte '{resolved.requested_family}' ausente; substituta '{resolved.resolved_family}' ativa."
+                if resolved.substituted
+                else f"Fonte '{resolved.resolved_family}' disponível ({resolved.font_path.name})."
+            )
+        else:
+            font_note = "Nenhuma fonte TrueType (.ttf) encontrada."
+        avail_profiles = [p["id"] for p in vcaps["profiles"] if p["available"]]
+        video_ok = bool(vcaps["ready"] and font_ok)
+        checks.append({
+            "item": "Vídeo legendado (libass/fontes)",
+            "required": wants_video,
+            "ok": video_ok,
+            "path": vcaps.get("ffmpeg"),
+            "version": vcaps.get("version"),
+            "reason": f"Filtro ass={'sim' if vcaps['has_ass_filter'] else 'não'}; perfis={', '.join(avail_profiles) or 'nenhum'}. {font_note}",
+            "fix": "Instale um build do ffmpeg com libass/libx264 e garanta ao menos uma fonte .ttf no sistema.",
+        })
+    except Exception as exc:
+        checks.append({
+            "item": "Vídeo legendado (libass/fontes)",
+            "required": wants_video,
+            "ok": False,
+            "reason": str(exc),
+            "fix": "Instale ffmpeg com suporte a libass e fontes TrueType.",
+        })
+
     app_root = _app_root()
     files = [app_root / "dist" / name for name in ("renderer/index.html", "electron/main.js", "electron/preload.cjs")]
     ui_ok = (app_root.is_file() and app_root.suffix == ".asar") or all(file.is_file() for file in files)

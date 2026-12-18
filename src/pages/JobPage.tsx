@@ -1,12 +1,14 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Play, Plus, FolderOpen, FileAudio, X } from 'lucide-react';
-import type { JobOptions } from '../types';
+import type { JobOptions, VideoCapabilities, VideoPreset } from '../types';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, iconButtonClass, primaryClass } from '../desktop';
 import { handleLinearKeyNavigation } from '../accessibility';
 import { QueuePanel } from '../components/QueuePanel';
 import { EnvironmentPanel } from '../components/EnvironmentPanel';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 import { formPlan, OutputPlanPicker, withPlan } from '../components/OutputPlanPicker';
+import { VideoSubtitleStylePanel } from '../components/VideoSubtitleStylePanel';
+import { DEFAULT_VIDEO_STYLE } from '../../electron/video-style';
 
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
 
@@ -18,6 +20,10 @@ export const JobPage: React.FC = () => {
   const [form, setForm] = useState<JobOptions>(() => { const initial: JobOptions = { ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' }; return withPlan(initial, formPlan(initial)); });
   const [drag, setDrag] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [videoCaps, setVideoCaps] = useState<VideoCapabilities | null>(null);
+  const [videoPresets, setVideoPresets] = useState<VideoPreset[]>([]);
+  const [videoLayoutValid, setVideoLayoutValid] = useState(true);
+  const [videoLayoutError, setVideoLayoutError] = useState('');
   const hydrated = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const selectedListRef = useRef<HTMLUListElement | null>(null);
@@ -33,6 +39,17 @@ export const JobPage: React.FC = () => {
     setPresetId(desktop.prefs.meeting_preset_id || legacyPreset?.id || '');
     hydrated.current = true;
   }, [desktop.prefs, desktop.outputDir]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.laudaAPI?.videoAction) return;
+    let active = true;
+    void api().videoAction({ op: 'capabilities' }).then(res => {
+      if (!active) return;
+      if (res.capabilities) setVideoCaps(res.capabilities as VideoCapabilities);
+      if (Array.isArray(res.presets)) setVideoPresets(res.presets as VideoPreset[]);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => setForm(old => ({ ...old, [key]: value }));
   async function addPaths(paths: string[]) {
     try { const found = await api().mediaFromPaths(paths); setFiles(old => [...new Set([...old, ...found])]); if (!found.length && paths.length) desktop.error('Nenhum arquivo de áudio ou vídeo encontrado na pasta.'); }
@@ -42,9 +59,15 @@ export const JobPage: React.FC = () => {
   async function selectFolder() { try { const folder = await api().selectFolder(); if (folder) await addPaths([folder]); } catch (error) { desktop.error(error); } }
   async function chooseOutput() { try { const folder = await api().selectFolder(); if (folder) update('output_dir', folder); } catch (error) { desktop.error(error); } }
   const plan = formPlan(form);
+  const videoEntry = plan.find(entry => entry.content === 'video');
+  const wantsVideo = Boolean(videoEntry);
   async function enqueue(start: boolean) {
     if (!files.length || !formRef.current?.reportValidity()) return;
     if (!plan.length) { desktop.error('Escolha ao menos uma saída para processar.'); return; }
+    if (wantsVideo && !videoLayoutValid) {
+      desktop.error(videoLayoutError || 'Ajuste o estilo do vídeo legendado antes de iniciar.');
+      return;
+    }
     setAdding(true);
     try {
       const meeting_preset = presetId ? captureMeeting(await voices.refresh(), presetId) : null;
@@ -55,7 +78,7 @@ export const JobPage: React.FC = () => {
     } catch (error) { desktop.error(error); }
     finally { setAdding(false); }
   }
-  const disabled = Boolean(desktop.task) || adding;
+  const disabled = Boolean(desktop.task) || adding || (wantsVideo && !videoLayoutValid);
   return <div className="mx-auto max-w-6xl space-y-5">
     <QueuePanel />
     {form.processing_profile === 'cpu_only' && <p role="status" className="text-xs text-lauda-inkSoft">Perfil Somente CPU: transcrição e diarização usarão o processador. Resumo e título solicitarão CPU ao Ollama; confira o dispositivo observado no laudo e no JSON. As opções serão capturadas ao adicionar os arquivos à fila.</p>}
@@ -83,7 +106,24 @@ export const JobPage: React.FC = () => {
         <Toggle label="Marcar tempo de cada palavra" checked={!!form.word_timestamps} onChange={value => update('word_timestamps', value)} hint="O motor DirectML avisa quando não suporta esse recurso." />
       </div>
       <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Cada trabalho terá sua pasta e seu ZIP. O original só é movido se a opção acima estiver marcada."><div className="flex gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={fieldClass} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button></div></Field>
-      <OutputPlanPicker form={form} onChange={next => setForm(old => withPlan(old, next))} />
+      <OutputPlanPicker form={form} onChange={next => setForm(old => withPlan(old, next))} videoProfiles={videoCaps?.profiles} selectedFiles={files} />
+      {wantsVideo && (
+        <VideoSubtitleStylePanel
+          style={form.video_style ?? DEFAULT_VIDEO_STYLE}
+          onChange={nextStyle => update('video_style', nextStyle)}
+          selectedFiles={files}
+          density={videoEntry?.options.density ?? form.subtitle_density}
+          profileId={videoEntry?.options.profile ?? 'auto'}
+          outputFormat={(videoEntry?.format === 'mkv' ? 'mkv' : 'mp4')}
+          capabilities={videoCaps}
+          presets={videoPresets}
+          onPresetsChange={setVideoPresets}
+          onLayoutValidityChange={(valid, reason) => {
+            setVideoLayoutValid(valid);
+            setVideoLayoutError(reason);
+          }}
+        />
+      )}
       <details className="rounded-lg border border-lauda-line p-4"><summary className="cursor-pointer text-xs font-semibold">Opções avançadas e identificação de falantes</summary><div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <div className="space-y-2"><Field label="Preset de reunião" hint="Crie pessoas e presets em Configurações. Nomes e perfis são capturados ao enfileirar; identificar vozes requer diarização e ECAPA instalado."><select className={fieldClass} value={presetId} onChange={e => setPresetId(e.target.value)}><option value="">Sem preset</option>{presetId && !voices.library.presets.some(p => p.id === presetId) && <option value={presetId}>Preset indisponível — atualize a lista</option>}{voices.library.presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><button type="button" className={buttonClass} disabled={voices.loading} onClick={() => void voices.refresh().catch(desktop.error)}>Atualizar presets</button>{voices.error && <p role="alert" className="text-xs">{voices.error}</p>}</div>
         <Field label="Dispositivo" hint={form.processing_profile === 'cpu_only' ? 'Definido pelo perfil Somente CPU salvo em Configurações.' : undefined}><select aria-label="Dispositivo da transcrição" className={fieldClass} disabled={form.processing_profile === 'cpu_only'} value={form.processing_profile === 'cpu_only' ? 'cpu' : form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option></select></Field>

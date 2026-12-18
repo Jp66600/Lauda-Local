@@ -171,6 +171,18 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
     if (typeof data.outputs?.vtt === 'string' && data.outputs.vtt.trim().length > 0) {
       summary.hasVtt = true;
     }
+    const planEntries = Array.isArray(data.processing?.effective_options?.output_plan)
+      ? data.processing.effective_options.output_plan.filter((entry: any) => entry && entry.content === 'video')
+      : [];
+    if (planEntries.length) {
+      summary.videoPlanEntries = planEntries;
+    }
+    if (
+      planEntries.length > 0 ||
+      (data.outputs && Object.keys(data.outputs).some(k => k.startsWith('video.')))
+    ) {
+      summary.hasVideoOutput = true;
+    }
     return summary;
   } catch {
     return null;

@@ -1,7 +1,7 @@
-// Plano de saídas esperadas (RUN-31 / GI-35). Espelha src/lauda/outputs.py:
-// o mesmo catálogo, as mesmas regras de validação e a mesma migração dos
-// campos antigos write_*. O Python continua sendo a validação final.
+// Plano de saídas esperadas (RUN-31 / GI-35 + RUN-32 / GI-36 + RUN-33 / GI-37).
+// Espelha src/lauda/outputs.py: mesmo catálogo, validação e migração.
 import type { Density, DeliveryState, JobOptions, OutputContent, OutputDelivery, OutputPlanEntry } from './contracts.js';
+import { AUDIO_ONLY_EXTENSIONS, KNOWN_VIDEO_PROFILE_IDS } from './video-style.js';
 
 export interface OutputCatalogItem {
   content: OutputContent;
@@ -9,7 +9,7 @@ export interface OutputCatalogItem {
   description: string;
   formats: string[];
   /** Opções próprias desta entrega. */
-  options: ('density' | 'times' | 'speakers')[];
+  options: ('density' | 'times' | 'speakers' | 'profile')[];
   /** `speech`: precisa de fala transcrita; `video`: precisa de vídeo na entrada. */
   requires: ('speech' | 'video')[];
   available: boolean;
@@ -24,12 +24,21 @@ export const OUTPUT_CATALOG: OutputCatalogItem[] = [
   { content: 'subtitles', label: 'Legendas', description: 'Legenda sincronizada para players (SRT) ou páginas web (VTT).', formats: ['srt', 'vtt'], options: ['density'], requires: ['speech'], available: true },
   { content: 'data', label: 'Dados estruturados', description: 'Resultado completo em JSON, para outras ferramentas.', formats: ['json'], options: [], requires: [], available: true },
   { content: 'speech', label: 'Falas com horários e falantes', description: 'Reunião fala a fala: horário, falante e texto de cada trecho (sem inventar identidades).', formats: ['txt', 'md', 'json', 'csv', 'docx', 'pdf'], options: ['times', 'speakers'], requires: ['speech'], available: true },
-  { content: 'video', label: 'Vídeo com legenda gravada', description: 'Planejado para a RUN-33 (GI-37); ainda não disponível.', formats: ['mp4'], options: [], requires: ['video'], available: false, reason: 'Planejado para a RUN-33 (GI-37); ainda não disponível.' },
+  { content: 'video', label: 'Vídeo com legenda gravada', description: 'Cópia do vídeo original com legendas gravadas na imagem, preservando áudio, proporção e o original.', formats: ['mp4', 'mkv'], options: ['density', 'profile'], requires: ['speech', 'video'], available: true },
 ];
 
 export const DENSITIES: Density[] = ['curta', 'equilibrada', 'longa'];
 export const SPEECH_FORMATS = ['txt', 'md', 'json', 'csv', 'docx', 'pdf'];
-export const PLAN_ORDER = ['report.txt', 'transcript.txt', ...SPEECH_FORMATS.map(format => `speech.${format}`), 'subtitles.srt', 'subtitles.vtt', 'data.json'];
+export const VIDEO_FORMATS = ['mp4', 'mkv'];
+export const PLAN_ORDER = [
+  'report.txt',
+  'transcript.txt',
+  ...SPEECH_FORMATS.map(format => `speech.${format}`),
+  'subtitles.srt',
+  'subtitles.vtt',
+  ...VIDEO_FORMATS.map(format => `video.${format}`),
+  'data.json',
+];
 const LEGACY_FLAGS: Record<string, 'write_txt' | 'write_transcript' | 'write_json' | 'write_srt' | 'write_vtt'> = {
   'report.txt': 'write_txt', 'transcript.txt': 'write_transcript', 'data.json': 'write_json',
   'subtitles.srt': 'write_srt', 'subtitles.vtt': 'write_vtt',
@@ -75,8 +84,20 @@ export function normalizeOutputPlan(raw: unknown, defaultDensity: Density = 'equ
     const options: OutputPlanEntry['options'] = {};
     if (meta.options.includes('density')) {
       const density = (rawOptions as Record<string, unknown>).density ?? defaultDensity;
-      if (!DENSITIES.includes(density as Density)) throw new Error(`Densidade de legenda inválida em ${entryLabel(id)}.`);
+      if (!DENSITIES.includes(density as Density)) throw new Error(`Densidade de legenda inválida em ${labelWithId(id)}.`);
       options.density = density as Density;
+    }
+    if (meta.options.includes('profile')) {
+      const rawProfile = (rawOptions as Record<string, unknown>).profile ?? 'auto';
+      if (typeof rawProfile !== 'string' || !rawProfile.trim()) {
+        throw new Error(`Perfil de vídeo inválido em ${entryLabel(id)}.`);
+      }
+      const cleanProfile = rawProfile.trim();
+      const validPrefix = cleanProfile === 'auto' || cleanProfile.startsWith(`${format}_`);
+      if (!validPrefix || (!(KNOWN_VIDEO_PROFILE_IDS as readonly string[]).includes(cleanProfile) && !cleanProfile.startsWith(`${format}_h264_`))) {
+        throw new Error(`Perfil de vídeo inválido ou incompatível com ${format.toUpperCase()}: ${cleanProfile}.`);
+      }
+      options.profile = cleanProfile;
     }
     for (const flag of ['times', 'speakers'] as const) {
       if (!meta.options.includes(flag)) continue;
@@ -89,12 +110,16 @@ export function normalizeOutputPlan(raw: unknown, defaultDensity: Density = 'equ
   return plan.sort((a, b) => PLAN_ORDER.indexOf(entryId(a)) - PLAN_ORDER.indexOf(entryId(b)));
 }
 
+function labelWithId(id: string): string {
+  return entryLabel(id);
+}
+
 /** Plano equivalente aos campos write_* (mesmos padrões do Python). */
 export function planFromLegacy(options: Partial<JobOptions>): OutputPlanEntry[] {
   const density = DENSITIES.includes(options.subtitle_density as Density) ? options.subtitle_density as Density : 'equilibrada';
   return PLAN_ORDER.filter(id => {
     const flag = LEGACY_FLAGS[id];
-    return (options[flag] ?? LEGACY_DEFAULTS[flag]) === true;
+    return flag ? (options[flag] ?? LEGACY_DEFAULTS[flag]) === true : false;
   }).map(id => {
     const [content, format] = id.split('.') as [OutputContent, string];
     return { content, format, options: content === 'subtitles' ? { density } : {} };
@@ -121,11 +146,21 @@ export function captureOutputPlan<T extends Partial<JobOptions>>(options: T): T 
 }
 
 /** Avisos de compatibilidade de cada entrega com as opções atuais (não impedem). */
-export function planWarnings(plan: OutputPlanEntry[], options: Partial<JobOptions>): string[] {
+export function planWarnings(plan: OutputPlanEntry[], options: Partial<JobOptions>, selectedFiles: string[] = []): string[] {
   const warnings: string[] = [];
   if (plan.some(entry => entry.content === 'subtitles')) {
     warnings.push('Legendas só saem quando houver fala transcrita; sem fala, a entrega fica como "sem conteúdo".');
     if (!options.diarize) warnings.push('Sem diarização, as legendas não indicam quem fala.');
+  }
+  if (plan.some(entry => entry.content === 'video')) {
+    warnings.push('Vídeo com legenda gravada exige recodificação da imagem e entrada com faixa de vídeo (arquivos apenas de áudio são pulados com explicação, sem gerar vídeo).');
+    const audioFiles = selectedFiles.filter(file => {
+      const dot = file.lastIndexOf('.');
+      return dot >= 0 && AUDIO_ONLY_EXTENSIONS.has(file.slice(dot).toLowerCase());
+    });
+    if (audioFiles.length > 0) {
+      warnings.push(`Atenção: ${audioFiles.length} arquivo(s) selecionado(s) parecem ser apenas de áudio e não gerarão vídeo legendado.`);
+    }
   }
   return warnings;
 }

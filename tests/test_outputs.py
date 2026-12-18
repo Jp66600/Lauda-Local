@@ -47,7 +47,8 @@ def test_uma_saida_e_varias_saidas_validas():
         ({"content": "report"}, "lista"),
         ([{"content": "report", "format": "txt"}, {"content": "report", "format": "txt"}], "repetida"),
         ([{"content": "speech", "format": "rtf"}], "formato"),
-        ([{"content": "video", "format": "mp4"}], "RUN-33"),
+        ([{"content": "video", "format": "avi"}], "formato"),
+        ([{"content": "video", "format": "mp4", "options": {"profile": "mkv_h264"}}], "incompatível"),
         ([{"content": "nada", "format": "txt"}], "desconhecido"),
         ([{"content": "subtitles", "format": "txt"}], "formato"),
         ([{"content": "report", "format": "txt", "options": {"density": "curta"}}], "Opções"),
@@ -103,9 +104,10 @@ def test_legado_sem_nenhuma_saida_e_recusado_antes_de_processar(tmp_path: Path):
 
 def test_catalogo_marca_planejados_como_indisponiveis():
     itens = {item["content"]: item for item in plan_mod.catalog()}
-    assert all(itens[c]["available"] for c in ("report", "transcript", "subtitles", "data"))
-    assert itens["speech"]["available"] and "pdf" in itens["speech"]["formats"] and not itens["speech"]["planned_formats"]
-    assert not itens["video"]["available"] and "RUN-33" in itens["video"]["reason"]
+    assert all(itens[c]["available"] for c in ("report", "transcript", "subtitles", "data", "speech", "video"))
+    assert "pdf" in itens["speech"]["formats"] and not itens["speech"]["planned_formats"]
+    assert itens["video"]["formats"] == ["mp4", "mkv"]
+    assert set(itens["video"]["options"]) == {"density", "profile"}
     assert itens["subtitles"]["requires"] == ["speech"]
 
 

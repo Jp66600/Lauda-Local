@@ -1,7 +1,7 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Copy, RefreshCw, FolderOpen, FileText, AlertTriangle, Pencil } from 'lucide-react';
-import type { OutputFileEntry, Density, OutputSpeechSegment, OutputDiarizationSummary, OutputDataSummary, TaskResult } from '../types';
-import { api, useDesktop, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
+import type { JobOptions, OutputFileEntry, Density, OutputSpeechSegment, OutputDiarizationSummary, OutputDataSummary, OutputPlanEntry, TaskResult } from '../types';
+import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
 import { formatSpokenClockRange, formatSpokenSubtitleRange, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { TranscriptEditor } from './TranscriptEditor';
 import { computeSegmentEdits, createDraftSegments, type DraftSegment } from './transcriptEditorModel';
@@ -73,6 +73,8 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [diarization, setDiarization] = useState<OutputDiarizationSummary | null>(null);
   const [mediaAvailable, setMediaAvailable] = useState<boolean | undefined>(undefined);
   const [hasVtt, setHasVtt] = useState(false);
+  const [hasVideoOutput, setHasVideoOutput] = useState(false);
+  const [videoPlanEntries, setVideoPlanEntries] = useState<OutputPlanEntry[]>([]);
   const [reviews, setReviews] = useState<NonNullable<OutputDataSummary['asrReviews']>>([]);
   const [voiceMatches, setVoiceMatches] = useState<NonNullable<OutputDataSummary['voiceMatches']>>([]);
   const [zip, setZip] = useState('');
@@ -127,6 +129,8 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     setDiarization(null);
     setMediaAvailable(undefined);
     setHasVtt(false);
+    setHasVideoOutput(false);
+    setVideoPlanEntries([]);
     setReviews([]);
     setVoiceMatches([]);
     setZip('');
@@ -159,6 +163,8 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           setDiarization(summary.diarization ?? null);
           setMediaAvailable(summary.mediaAvailable);
           setHasVtt(Boolean(summary.hasVtt));
+          setHasVideoOutput(Boolean(summary.hasVideoOutput));
+          setVideoPlanEntries(summary.videoPlanEntries || []);
           setReviews(summary.asrReviews || []);
           setVoiceMatches(summary.voiceMatches || []);
           setZip(summary.zip || '');
@@ -265,7 +271,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     <PageControls page={safeFilePage} totalItems={visible.length} pageSize={FILE_PAGE_SIZE} unit="arquivos" onChange={setFilePage} />
     <div ref={fileListRef} role="group" aria-label="Arquivos de resultado disponíveis" className="flex max-h-40 flex-wrap gap-2 overflow-auto p-0.5">{pagedFiles.map(file => <button type="button" key={file.path} aria-pressed={file.path === current} onKeyDown={event => handleLinearKeyNavigation(event, fileListRef.current, 'button', 'both')} className={`${buttonClass} max-w-sm truncate ${file.path === current ? '!border-lauda-accent !text-lauda-accent' : ''}`} title={file.path} onClick={() => runWithUnsavedGuard(() => { setMode('structured'); setCurrent(file.path); })}>{file.relativePath?.split(/[\\/]/).filter(part => part !== '.arquivos').join(' / ') || file.name}</button>)}</div>
     {!selected ? <div className={`${cardClass} py-12 text-center text-xs text-lauda-inkSoft`}><FileText aria-hidden="true" className="mx-auto mb-3" />{loading ? <span role="status">Lendo a pasta...</span> : emptyMessage}</div> : <>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong className="break-all">{selected.name}</strong><div className="flex flex-wrap gap-2">{(isSubtitle || isTranscript) && <button type="button" className={buttonClass} onClick={() => runWithUnsavedGuard(() => setMode(value => value === 'text' ? 'structured' : 'text'))}>{mode === 'text' ? 'Ver blocos' : 'Ver texto'}</button>}{canEdit && <button type="button" className={`${buttonClass} ${mode === 'edit' ? '!border-lauda-accent !text-lauda-accent' : ''}`} aria-pressed={mode === 'edit'} onClick={() => { if (mode === 'edit') runWithUnsavedGuard(() => setMode('structured')); else setMode('edit'); }}><Pencil aria-hidden="true" size={13} />Editar</button>}<button type="button" className={buttonClass} disabled={!content} onClick={() => act(async () => { await api().copyText(content); setMessage('Texto copiado.'); })}><Copy aria-hidden="true" size={13} />Copiar</button><button type="button" className={buttonClass} onClick={() => act(() => api().openPath(current))}>Abrir arquivo</button><button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(current))}><FolderOpen aria-hidden="true" size={13} />Mostrar na pasta</button>{zip && <button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(zip))}>Mostrar ZIP</button>}</div></div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong className="break-all">{selected.name}</strong><div className="flex flex-wrap gap-2">{(isSubtitle || isTranscript) && <button type="button" className={buttonClass} onClick={() => runWithUnsavedGuard(() => setMode(value => value === 'text' ? 'structured' : 'text'))}>{mode === 'text' ? 'Ver blocos' : 'Ver texto'}</button>}{canEdit && <button type="button" className={`${buttonClass} ${mode === 'edit' ? '!border-lauda-accent !text-lauda-accent' : ''}`} aria-pressed={mode === 'edit'} onClick={() => { if (mode === 'edit') runWithUnsavedGuard(() => setMode('structured')); else setMode('edit'); }}><Pencil aria-hidden="true" size={13} />Editar</button>}{hasVideoOutput && mediaAvailable && currentDataPath.endsWith('.data.json') && <button type="button" className={buttonClass} disabled={Boolean(desktop.task || desktop.queue.activeId || desktop.queue.running)} title="Regenera somente o vídeo legendado a partir do texto e estilo atuais, sem refazer transcrição." onClick={() => act(async () => { const outputDirTarget = desktop.outputDir || desktop.prefs.options.output_dir || ''; await api().enqueueJobs([{ model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada', ...defaults.options, ...desktop.prefs.options, input_path: currentDataPath, output_dir: outputDirTarget, postprocess_from: currentDataPath, retry_video: true, retry_outputs: false, auto_title: false, move_original: false, ...(videoPlanEntries.length ? { output_plan: videoPlanEntries } : {}) } as JobOptions]); await api().startQueue(); setMessage('Re-renderização do vídeo legendado iniciada na fila.'); })}>Regerar vídeo legendado</button>}<button type="button" className={buttonClass} disabled={!content} onClick={() => act(async () => { await api().copyText(content); setMessage('Texto copiado.'); })}><Copy aria-hidden="true" size={13} />Copiar</button><button type="button" className={buttonClass} onClick={() => act(() => api().openPath(current))}>Abrir arquivo</button><button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(current))}><FolderOpen aria-hidden="true" size={13} />Mostrar na pasta</button>{zip && <button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(zip))}>Mostrar ZIP</button>}</div></div>
       {!allowBackfill && message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}
       {diarization?.divergence_detected && (
         <section role="status" aria-label="Divergência de falantes" className="rounded-lg border border-lauda-accentWarm bg-lauda-accentWarm/10 p-3 text-xs space-y-1">

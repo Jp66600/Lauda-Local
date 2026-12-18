@@ -46,6 +46,7 @@ const run27 = process.argv.includes('--run27') || run28;
 const run30 = process.argv.includes('--run30');
 const run31 = process.argv.includes('--run31');
 const run32 = process.argv.includes('--run32');
+const run33 = process.argv.includes('--run33');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -2909,7 +2910,7 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
     assert.equal(await ui31(`document.querySelector('select[aria-label="Tamanho das legendas VTT"]').value`), 'longa');
     assert.deepEqual(await box31('Falas com horários e falantes em PDF'), { checked: false, disabled: false });
     assert.deepEqual(await box31('Falas com horários e falantes em DOCX'), { checked: false, disabled: false });
-    assert.deepEqual(await box31('Vídeo com legenda gravada em MP4 (planejado, indisponível)'), { checked: false, disabled: true });
+    assert.deepEqual(await box31('Vídeo com legenda gravada em MP4'), { checked: false, disabled: false });
 
     console.error('[run31] step 2: zero saídas bloqueia; várias saídas por mouse/teclado');
     const drop31 = await ui31(`(() => { const area = document.querySelector('section[aria-label="Selecionar arquivos para a fila"]'); area.scrollIntoView({ block: 'center' }); const r = area.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
@@ -2945,7 +2946,7 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
     assert.equal((await ui31('window.laudaAPI.getQueue()')).items.find(i => i.id === item31.id).options.output_plan.length, 5);
     const before31 = JSON.stringify((await ui31('window.laudaAPI.getQueue()')).items);
     const base31 = { output_dir: outDir31, model: 'tiny', device: 'cpu', compute_type: 'int8', language: 'pt', beam_size: 1, temperature: 0, diarize: false, summarize: false, auto_title: false, visual: false, subtitle_density: 'equilibrada', models_dir: models31 };
-    for (const bad of [{ output_plan: [] }, { output_plan: [{ content: 'video', format: 'mp4' }] }, { output_plan: null, write_txt: false, write_transcript: false, write_json: false, write_srt: false, write_vtt: false }]) {
+    for (const bad of [{ output_plan: [] }, { output_plan: [{ content: 'video', format: 'avi' }] }, { output_plan: null, write_txt: false, write_transcript: false, write_json: false, write_srt: false, write_vtt: false }]) {
       const refused = await ui31(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...base31, ...bad, input_path: single31 })}]).then(() => '', e => String(e.message || e))`);
       assert.ok(refused, `IPC aceitou plano inválido: ${JSON.stringify(bad)}`);
     }
@@ -3149,6 +3150,153 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
       realAsr: { model: 'tiny', device: 'cpu', segments: texts32.length },
       realDiarizeSpeakers: data32.diarization.speaker_count,
       matchesCanonical: true, noInventedSpeakers: true, reexportViaEditorUi: true,
+    };
+  }
+  if (run33) {
+    console.error('[run33] vídeo legendado: estilo/prévia na UI, presets, proteção de área segura, áudio-only, edição e re-render');
+    const wait33 = async (fn, label, ms = 30000) => {
+      const limit = Date.now() + ms;
+      while (Date.now() < limit) { const value = await fn(); if (value) return value; await sleep(150); }
+      throw new Error(`Timeout RUN-33 (${label})`);
+    };
+    const models33 = path.resolve(process.env.LAUDA_MODELS_SOURCE || path.join(root, 'models'));
+    const voices33 = path.resolve(process.env.LAUDA_VOICE_FIXTURES || path.join(root, 'build', 'run29-media'));
+    const speech33 = path.join(voices33, 'voice-0-0.wav');
+    if (!fs.existsSync(path.join(models33, 'models--Systran--faster-whisper-tiny')) || !fs.existsSync(speech33)) {
+      throw new Error('RUN-33 exige faster-whisper tiny local (LAUDA_MODELS_SOURCE) e falas de scripts/voice-test-fixtures.ps1.');
+    }
+    const profile33 = path.join(temporary, 'profile-run33');
+    const outDir33 = path.join(temporary, 'out-run33');
+    fs.mkdirSync(profile33, { recursive: true });
+    fs.writeFileSync(path.join(profile33, 'ui.json'), JSON.stringify({
+      options: {
+        output_dir: outDir33, processing_profile: 'cpu_only', model: 'tiny', device: 'cpu', compute_type: 'int8',
+        language: 'en', beam_size: 1, models_dir: models33,
+        output_plan: [{ content: 'report', format: 'txt' }],
+      },
+    }, null, 2), 'utf8');
+    const ffmpeg33 = execFileSync(python, ['-c', 'from lauda.ffmpeg_tools import resolve_tools; print(resolve_tools().ffmpeg)'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, PYTHONPATH: path.join(root, 'src') } }).trim();
+    const video33 = path.join(temporary, 'reuniao33.mp4');
+    const audio33 = path.join(temporary, 'soaudio33.wav');
+    execFileSync(ffmpeg33, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x101820:s=640x360:d=4.5:r=24', '-i', speech33, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', video33], { windowsHide: true });
+    fs.copyFileSync(speech33, audio33);
+    const sha33 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const videoShaBefore33 = sha33(video33);
+
+    const child33 = launch(profile33);
+    const ui33 = await connect(profile33, child33);
+    const mouse33 = async selector => {
+      const point = await ui33(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      if (!point) return false;
+      for (const type of ['mousePressed', 'mouseReleased']) await ui33.cdp('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      return true;
+    };
+
+    await wait33(() => ui33(`document.body.innerText.includes('Saídas esperadas')`), 'seletor RUN-33');
+    await mouse33('input[aria-label="Vídeo com legenda gravada em MP4"]');
+    await wait33(() => ui33(`document.body.innerText.includes('Estilo e prévia do vídeo legendado')`), 'painel de estilo visível');
+    await wait33(() => ui33(`Boolean(document.querySelector('img[alt*="Prévia real"]'))`), 'prévia PNG real renderizada', 30000);
+
+    // Salva preset reutilizável pela UI.
+    await ui33(`(() => {
+      const lbl = [...document.querySelectorAll('label')].find(l => l.textContent.includes('Salvar estilo atual como preset'));
+      const inp = document.getElementById(lbl.htmlFor);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, 'PresetSmoke33');
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await ui33(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Salvar preset').click()`);
+    await wait33(() => ui33(`document.body.innerText.includes('PresetSmoke33')`), 'preset salvo visível');
+    assert.ok(fs.existsSync(path.join(profile33, 'video_presets.json')), 'video_presets.json deve existir');
+
+    // Configura combinação impossível na prévia (320x240 + margem 45% + min 100 + 1 linha) e verifica recusa.
+    await ui33(`(() => {
+      const setInp = (labelText, val) => {
+        const lbl = [...document.querySelectorAll('label')].find(l => l.textContent.includes(labelText));
+        const el = document.getElementById(lbl.htmlFor);
+        const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      setInp('Quadro da prévia', 'low_res');
+      setInp('Margem horizontal', 45);
+      setInp('Máximo de linhas', 1);
+      setInp('Tamanho (1080p)', 120);
+      setInp('Mínimo legível', 100);
+    })()`);
+    await wait33(() => ui33(`document.body.innerText.includes('Configuração recusada na prévia')`), 'recusa na prévia');
+
+    // Restaura padrão e solta vídeo + processa junto com Laudo TXT e Texto corrido TXT.
+    await ui33(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Restaurar padrão').click()`);
+    await wait33(() => ui33(`!document.body.innerText.includes('Configuração recusada na prévia')`), 'prévia válida restaurada');
+    await mouse33('input[aria-label="Texto corrido em TXT"]');
+    const drop33 = await ui33(`(() => { const area = document.querySelector('section[aria-label="Selecionar arquivos para a fila"]'); area.scrollIntoView({ block: 'center' }); const r = area.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await ui33.cdp('Input.dispatchDragEvent', { type, x: drop33.x, y: drop33.y, data: { items: [], files: [video33], dragOperationsMask: 1 } });
+    await wait33(() => ui33(`document.body.innerText.includes('1 arquivo(s) selecionado(s)')`), 'vídeo solto');
+    await wait33(() => ui33(`document.body.innerText.includes('Espaço estimado')`), 'estimativa de espaço visível');
+    await wait33(() => ui33(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Processar seleção'); if (!b || b.disabled) return false; b.click(); return true; })()`), 'processar RUN-33');
+
+    const item33 = await wait33(async () => { const q = await ui33('window.laudaAPI.getQueue()'); const i = q.items.find(x => x.options.input_path === video33); return i && ['done', 'error', 'cancelled'].includes(i.status) ? i : null; }, 'vídeo legendado concluído', 240000);
+    assert.equal(item33.status, 'done', item33.message);
+    const del33 = Object.fromEntries(item33.deliveries.map(d => [d.id, d]));
+    assert.equal(del33['report.txt']?.status, 'done');
+    assert.equal(del33['transcript.txt']?.status, 'done');
+    assert.equal(del33['video.mp4']?.status, 'done');
+    const outMp4 = del33['video.mp4'].path;
+    assert.ok(fs.existsSync(outMp4) && fs.statSync(outMp4).size > 1000, 'MP4 legendado deve existir');
+    assert.equal(sha33(video33), videoShaBefore33, 'original deve permanecer intacto');
+    const reportMtimeBefore = fs.statSync(del33['report.txt'].path).mtimeMs;
+    const mp4MtimeBefore = fs.statSync(outMp4).mtimeMs;
+
+    // Edita fala na UI e regera somente o vídeo legendado.
+    await ui33(`[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Transcrição')).click()`);
+    await wait33(() => ui33(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar'))`), 'Editar na Transcrição');
+    await ui33(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar').click()`);
+    await wait33(() => ui33(`Boolean([...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Fala do trecho 1'))`), 'campo fala 1');
+    await ui33(`(() => {
+      const lbl = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Fala do trecho 1');
+      const el = document.getElementById(lbl.htmlFor);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'Legenda revisada na UI 33 — ação!');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await ui33(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Salvar e regerar saídas')).click()`);
+    await wait33(() => ui33(`document.body.innerText.includes('Transcrição salva')`), 'salvo no editor', 60000);
+    const reportMtimeAfterEdit = fs.statSync(del33['report.txt'].path).mtimeMs;
+    await wait33(() => ui33(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Regerar vídeo legendado'); if (!b || b.disabled) return false; b.click(); return true; })()`), 'Regerar vídeo legendado');
+    const retryVid33 = await wait33(async () => { const q = await ui33('window.laudaAPI.getQueue()'); const r = q.items.filter(x => x.options.retry_video); return r.length && r.every(x => ['done', 'error'].includes(x.status)) ? r[0] : null; }, 're-render de vídeo concluído', 120000);
+    assert.equal(retryVid33.status, 'done', retryVid33.message);
+    assert.ok(fs.statSync(outMp4).mtimeMs > mp4MtimeBefore, 'vídeo legendado deve ter sido atualizado');
+    assert.equal(fs.statSync(del33['report.txt'].path).mtimeMs, reportMtimeAfterEdit, 'report.txt não deve ser refeito em retry_video');
+    assert.ok(reportMtimeBefore <= reportMtimeAfterEdit);
+
+    // Áudio puro com video.mp4 no plano: pula video.mp4 com explicação clara sem criar arquivo.
+    await ui33(`window.laudaAPI.enqueueJobs([${JSON.stringify({
+      input_path: audio33, output_dir: outDir33, processing_profile: 'cpu_only', model: 'tiny', device: 'cpu', compute_type: 'int8',
+      language: 'en', beam_size: 1, models_dir: models33, summarize: false, auto_title: false, visual: false,
+      output_plan: [{ content: 'transcript', format: 'txt' }, { content: 'video', format: 'mp4', options: { density: 'equilibrada', profile: 'auto' } }],
+    })}])`);
+    await ui33('window.laudaAPI.startQueue()');
+    const audioItem33 = await wait33(async () => { const q = await ui33('window.laudaAPI.getQueue()'); const i = q.items.find(x => x.options.input_path === audio33); return i && ['done', 'error'].includes(i.status) ? i : null; }, 'áudio puro processado', 120000);
+    assert.equal(audioItem33.status, 'done', audioItem33.message);
+    const audioDel33 = Object.fromEntries(audioItem33.deliveries.map(d => [d.id, d]));
+    assert.equal(audioDel33['transcript.txt']?.status, 'done');
+    assert.equal(audioDel33['video.mp4']?.status, 'skipped');
+    assert.match(audioDel33['video.mp4']?.error || '', /apenas de áudio/);
+
+    await terminateTree(child33);
+    await wait33(() => child33.exitCode !== null, 'encerrar RUN-33');
+    report.run33 = {
+      status: 'aprovado',
+      styleAndRealPreviewInUi: true,
+      presetSaved: true,
+      impossibleConfigRefusedInUi: true,
+      simultaneousTextAndVideo: true,
+      reencodeAndSpaceEstimateShown: true,
+      originalUntouched: true,
+      rerenderOnlyVideoAfterEdit: true,
+      audioOnlyExplainedAndSkipped: true,
     };
   }
   console.log(JSON.stringify(report));

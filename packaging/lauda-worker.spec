@@ -64,6 +64,9 @@ ocultos += [
     "lauda.summarize",
     "lauda.onnx_engine",
     "lauda.gpu_bench",
+    "lauda.fonts",
+    "lauda.video_subtitle",
+    "lauda.video_presets",
 ]
 
 analise = Analysis(

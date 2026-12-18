@@ -20,11 +20,101 @@ export interface JobOptions {
   meeting_preset?: MeetingPreset | null;
   /** RUN-31: 1 a N entregas; sem ele, o plano nasce dos write_* (migração). */
   output_plan?: OutputPlanEntry[] | null;
-  /** Com postprocess_from: regrava só as entregas que faltaram, sem ASR. */
+  /** RUN-33: estilo das legendas gravadas em vídeo. */
+  video_style?: VideoSubtitleStyle | null;
+  /** Com postprocess_from: regrava só as entregas do plano que faltaram. */
   retry_outputs?: boolean;
+  /** Com postprocess_from: regrava somente a saída de vídeo legendado. */
+  retry_video?: boolean;
 }
 export type OutputContent = 'report' | 'transcript' | 'subtitles' | 'data' | 'speech' | 'video';
-export interface OutputPlanEntry { content: OutputContent; format: string; options: { density?: Density; times?: boolean; speakers?: boolean } }
+export interface OutputPlanEntry { content: OutputContent; format: string; options: { density?: Density; times?: boolean; speakers?: boolean; profile?: string } }
+export interface VideoSubtitleStyle {
+  position: 'bottom' | 'middle' | 'top';
+  alignment: 'left' | 'center' | 'right';
+  margin_x_pct: number;
+  margin_y_pct: number;
+  font_family: string;
+  bold: boolean;
+  italic: boolean;
+  font_size: number;
+  min_font_size: number;
+  text_color: string;
+  outline_color: string;
+  outline_width: number;
+  shadow_color: string;
+  shadow_depth: number;
+  bg_color: string;
+  bg_opacity: number;
+  box_padding: number;
+  line_spacing: number;
+  letter_spacing: number;
+  max_lines: number;
+  show_speaker: boolean;
+}
+export interface VideoProfileInfo {
+  id: string;
+  format: string;
+  label: string;
+  description: string;
+  video_codec: string;
+  audio_codec: string;
+  hardware: boolean;
+  available: boolean;
+  reason: string;
+}
+export interface VideoPreset {
+  id: string;
+  name: string;
+  builtin?: boolean;
+  style: VideoSubtitleStyle;
+}
+export interface VideoCapabilities {
+  ffmpeg?: string;
+  version?: string | null;
+  has_ass_filter: boolean;
+  has_subtitles_filter?: boolean;
+  fonts: string[];
+  has_fonts: boolean;
+  ready: boolean;
+  profiles: VideoProfileInfo[];
+}
+export interface VideoPreviewResult {
+  ok: boolean;
+  fits: boolean;
+  error: string;
+  audio_only: boolean;
+  needs_reencode: boolean;
+  estimated_bytes: number | null;
+  geometry: {
+    display_width: number;
+    display_height: number;
+    coded_width: number;
+    coded_height: number;
+    rotation: number;
+    sar: number;
+  };
+  safe_rect: [number, number, number, number];
+  requested_font_family: string;
+  resolved_font_family: string;
+  font_substituted: boolean;
+  requested_font_size_px: number;
+  min_legible_font_size_px: number;
+  effective_font_size_px: number;
+  warnings: string[];
+  cues: {
+    start: number;
+    end: number;
+    lines: string[];
+    line_widths: number[];
+    font_size_px: number;
+    line_positions: [number, number][];
+    box_rect: [number, number, number, number];
+  }[];
+  preview_png?: string | null;
+  capabilities?: VideoCapabilities;
+  profile?: VideoProfileInfo | null;
+}
 export type DeliveryState = 'done' | 'failed' | 'skipped' | 'pending' | 'cancelled';
 export interface OutputDelivery { id: string; content?: string; format?: string; label?: string; status: DeliveryState; path?: string; error?: string }
 export interface VoicePerson { id: string; name: string; embedding: number[] | null; samples: number; model: string }
@@ -77,6 +167,8 @@ export interface OutputDataSummary {
   mediaPath?: string;
   mediaAvailable?: boolean;
   hasVtt?: boolean;
+  hasVideoOutput?: boolean;
+  videoPlanEntries?: OutputPlanEntry[];
   asrReviews?: AsrReview[];
   voiceMatches?: VoiceMatch[];
 }
@@ -269,6 +361,7 @@ export interface TaskProgress { action: TaskAction; fraction: number | null; mes
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface LaudaAPI {
   getVoiceProfiles(): Promise<VoiceLibrary>;
+  videoAction(payload: Record<string, unknown>): Promise<Record<string, any>>;
   getPathForFile(file: File): string;
   selectFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
   selectFiles(): Promise<string[]>; selectFolder(): Promise<string | null>; mediaFromPaths(paths: string[]): Promise<string[]>;

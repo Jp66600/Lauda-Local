@@ -123,8 +123,12 @@ class JobOptions:
     #: Plano de 1 a N entregas (ver outputs.py). None = derivado dos `write_*`;
     #: com plano, os `write_*` passam a espelhá-lo.
     output_plan: list[dict] | None = None
+    #: Estilo de legendas gravadas em vídeo (RUN-33 / GI-37).
+    video_style: dict | None = None
     #: Com `postprocess_from`: regrava só as entregas do plano que faltaram.
     retry_outputs: bool = False
+    #: Com `postprocess_from`: regrava somente o vídeo legendado sem refazer ASR/texto.
+    retry_video: bool = False
 
     # Diversos
     top_words: int = 25
@@ -175,6 +179,10 @@ class JobOptions:
             from .voice_profiles import validate_snapshot
 
             self.meeting_preset = validate_snapshot(self.meeting_preset)
+        if self.video_style is not None:
+            from .video_subtitle import normalize_video_style
+
+            self.video_style = normalize_video_style(self.video_style)
         for attr in ("input_path", "output_dir", "models_dir"):
             raw = getattr(self, attr)
             if not isinstance(raw, (str, Path)) or "\0" in str(raw) or not str(raw).strip():
@@ -248,7 +256,7 @@ class JobOptions:
             "vad", "word_timestamps", "write_txt", "write_transcript",
             "write_json", "write_srt", "write_vtt", "condition_on_previous_text",
             "ollama_allow_fallback", "ollama_unload", "ollama_autostart",
-            "asr_second_pass", "retry_outputs",
+            "asr_second_pass", "retry_outputs", "retry_video",
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Booleano inválido: {name}")

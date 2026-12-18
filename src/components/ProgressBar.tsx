@@ -16,6 +16,7 @@ const STAGE_LABELS: Record<string, string> = {
   diarize: 'Identificando falantes',
   summarize: 'Gerando resumo (Ollama)',
   visual: 'Gerando miniaturas de vídeo',
+  video: 'Gravando vídeo legendado',
   render: 'Gerando relatórios e legendas',
 };
 

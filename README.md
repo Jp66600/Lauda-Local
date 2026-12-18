@@ -337,10 +337,14 @@ e/ou VTT, cada uma com seu tamanho de legenda), dados estruturados (JSON) e
 **falas com horários e falantes** em TXT, Markdown, JSON, CSV, DOCX e/ou PDF (com as
 opções "Incluir horários" e "Incluir falantes"). Nas falas, um nome só aparece
 quando a voz foi confirmada ou revisada no editor; sugestões saem como
-"possível" e trechos sem falante como "Sem falante atribuído". O resumo **O que
-será gerado** mostra o plano antes de enfileirar; sem nenhuma saída, o botão
-fica bloqueado. "Vídeo com legenda gravada" aparece desabilitado: está planejado
-para a próxima etapa e ainda não funciona.
+"possível" e trechos sem falante como "Sem falante atribuído". Também é possível
+marcar **vídeo com legenda gravada** (MP4 ou MKV, com perfil de codificação,
+editor visual de estilo, presets reutilizáveis, importação de modelo `.json`/`.ass`
+e prévia real com proteção contra texto fora da área segura; os arquivos de vídeo
+saem diretamente na pasta visível do trabalho, fora do ZIP, e entradas apenas de
+áudio recebem explicação e são puladas sem criar vídeo). O resumo **O que será
+gerado** mostra o plano antes de enfileirar; sem nenhuma saída, o botão fica
+bloqueado.
 
 O plano é capturado em cada item da fila. Na fila, cada entrega mostra seu
 estado (concluída, falhou, cancelada, sem conteúdo) e caminho; uma falha numa

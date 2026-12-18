@@ -51,6 +51,7 @@ import {
   parseScheduleRequest,
   parseTaskEvent,
   parseTaskPayload,
+  parseVideoActionPayload,
 } from './validation.js';
 import { JobQueue } from './jobs.js';
 import { captureOutputPlan } from './output-plan.js';
@@ -426,10 +427,13 @@ async function collectMedia(paths: string[]): Promise<string[]> {
   for (const entry of validated) await visit(entry, true);
   return [...results].sort();
 }
-async function info(action: string, overrides: Partial<JobOptions> = {}) {
+async function info(action: string, overrides: Record<string, any> = {}) {
   let value: any = null;
   const saved = prefs();
-  const worker = startBackend(action, { ...saved.options, limits: saved.limits, ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}), ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}), ...overrides }, event => { value = event; });
+  const payload = action === 'video'
+    ? overrides
+    : { ...saved.options, limits: saved.limits, ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}), ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}), ...overrides };
+  const worker = startBackend(action, payload, event => { value = event; });
   const timeout = setTimeout(() => void terminateTree(worker.process), 60000);
   try { await worker.done; if (!value || value.t === 'error') throw new Error(value?.message || 'O motor não respondeu.'); return value; }
   finally { clearTimeout(timeout); }
@@ -716,6 +720,7 @@ handle('pause-job', paused => { if (schedulingEdit) throw new Error('Aguarde o a
 handle('remove-job', id => queue.remove(parseJobId(id))); handle('clear-finished', () => queue.clearFinished());
 handle('run-task', task);
 handle('get-voice-profiles', async () => (await info('voices')).library);
+handle('video-action', raw => info('video', parseVideoActionPayload(raw)));
 handle('cancel-task', () => {
   if (!taskWorker || !['pull-model', 'benchmark', 'plan-migration'].includes(taskWorker.action)) return false;
   taskWorker.cancelled = true;

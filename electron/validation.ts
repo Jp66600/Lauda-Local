@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
+import { normalizeVideoStyle } from './video-style.js';
 import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
@@ -50,8 +51,11 @@ ALLOWED_OPTION_KEYS.add('asr_review_model');
 ALLOWED_OPTION_KEYS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('meeting_preset');
 ALLOWED_OPTION_KEYS.add('output_plan');
+ALLOWED_OPTION_KEYS.add('video_style');
 OPTION_BOOLEANS.add('retry_outputs');
 ALLOWED_OPTION_KEYS.add('retry_outputs');
+OPTION_BOOLEANS.add('retry_video');
+ALLOWED_OPTION_KEYS.add('retry_video');
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
 const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
@@ -148,6 +152,7 @@ export function parseOptions(value: unknown, partial = false): JobOptions {
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Opções excedem o tamanho permitido.');
   assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
   if (data.meeting_preset != null) parseMeetingPreset(data.meeting_preset);
+  if (data.video_style != null) normalizeVideoStyle(data.video_style);
   if (data.output_plan != null) normalizeOutputPlan(data.output_plan, OPTION_ENUMS.subtitle_density.includes(data.subtitle_density) ? data.subtitle_density : 'equilibrada');
 
   for (const [key, val] of Object.entries(data)) {
@@ -382,6 +387,7 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
   assertMaxJsonBytes(data, MAX_TASK_EVENT_BYTES, `Resposta de ${action} excede o tamanho permitido.`);
   if (data.t === 'error') return data;
   if (action === 'voices') parseVoiceLibrary(data.library);
+  if (action === 'video') return data;
   if (action === 'models') {
     if (!Array.isArray(data.models) || typeof data.available !== 'boolean') {
       throw new Error('Resposta inválida da listagem de modelos.');
@@ -697,4 +703,58 @@ export function parseHistoryImportRequest(value: unknown): { filePath: string; m
 
 export function parseCheckpointKeys(value: unknown): string[] {
   return normalizeCheckpointKeys(value);
+}
+
+export function parseVideoActionPayload(raw: unknown): Record<string, unknown> {
+  const data = object(raw, 'Pedido de vídeo inválido.');
+  assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Pedido de vídeo excede o tamanho permitido.');
+  const allowed = new Set([
+    'op', 'style', 'width', 'height', 'rotation', 'sar', 'sample_text', 'sample_speaker',
+    'media_path', 'density', 'profile_id', 'output_format', 'render_frame',
+    'id', 'name', 'file_path', 'current_style',
+  ]);
+  assertKnownKeys(data, allowed, 'video-action');
+  const op = string(data.op, 'op', 64, { nonEmpty: true, singleLine: true });
+  if (!['capabilities', 'preview', 'list-presets', 'save-preset', 'delete-preset', 'import-template'].includes(op)) {
+    throw new Error(`Operação de vídeo inválida: ${op}.`);
+  }
+  const out: Record<string, unknown> = { op };
+  if (data.style !== undefined && data.style !== null) out.style = normalizeVideoStyle(data.style);
+  if (data.current_style !== undefined && data.current_style !== null) out.current_style = normalizeVideoStyle(data.current_style);
+  if (data.width !== undefined) {
+    if (typeof data.width !== 'number' || !Number.isInteger(data.width) || data.width < 120 || data.width > 7680) {
+      throw new Error('Largura de prévia inválida.');
+    }
+    out.width = data.width;
+  }
+  if (data.height !== undefined) {
+    if (typeof data.height !== 'number' || !Number.isInteger(data.height) || data.height < 120 || data.height > 7680) {
+      throw new Error('Altura de prévia inválida.');
+    }
+    out.height = data.height;
+  }
+  if (data.rotation !== undefined) {
+    if (typeof data.rotation !== 'number' || !Number.isInteger(data.rotation) || ![0, 90, 180, 270].includes(((data.rotation % 360) + 360) % 360)) {
+      throw new Error('Rotação de prévia inválida.');
+    }
+    out.rotation = data.rotation;
+  }
+  if (data.sar !== undefined && data.sar !== null) out.sar = string(data.sar, 'sar', 32, { singleLine: true });
+  if (data.sample_text !== undefined && data.sample_text !== null) out.sample_text = string(data.sample_text, 'sample_text', 4096);
+  if (data.sample_speaker !== undefined && data.sample_speaker !== null) out.sample_speaker = string(data.sample_speaker, 'sample_speaker', 128, { singleLine: true });
+  if (data.media_path !== undefined && data.media_path !== null && data.media_path !== '') out.media_path = parseAbsolutePath(data.media_path, 'media_path');
+  if (data.density !== undefined) {
+    if (!OPTION_ENUMS.subtitle_density.includes(data.density)) throw new Error('Densidade inválida.');
+    out.density = data.density;
+  }
+  if (data.profile_id !== undefined) out.profile_id = string(data.profile_id, 'profile_id', 64, { nonEmpty: true, singleLine: true });
+  if (data.output_format !== undefined) {
+    if (!['mp4', 'mkv'].includes(data.output_format)) throw new Error('Formato de vídeo inválido.');
+    out.output_format = data.output_format;
+  }
+  if (data.render_frame !== undefined) out.render_frame = parseBoolean(data.render_frame, 'render_frame');
+  if (data.id !== undefined) out.id = string(data.id, 'id', 128, { nonEmpty: true, singleLine: true });
+  if (data.name !== undefined) out.name = string(data.name, 'name', 80, { nonEmpty: true, singleLine: true });
+  if (data.file_path !== undefined) out.file_path = parseAbsolutePath(data.file_path, 'file_path');
+  return out;
 }

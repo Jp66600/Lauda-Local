@@ -126,6 +126,39 @@ def run_job(
     return 0
 
 
+def _handle_video_info(payload: dict) -> dict:
+    from .video_presets import delete_preset, import_style_template, load_presets, save_preset
+    from .video_subtitle import inspect_video_capabilities, preview_video_subtitles
+
+    op = payload.get("op")
+    if op == "capabilities":
+        return {"ok": True, "capabilities": inspect_video_capabilities(), "presets": load_presets()["presets"]}
+    if op == "preview":
+        return preview_video_subtitles(
+            payload.get("style"),
+            width=int(payload.get("width", 1920)),
+            height=int(payload.get("height", 1080)),
+            rotation=int(payload.get("rotation", 0)),
+            sar=payload.get("sar"),
+            sample_text=payload.get("sample_text"),
+            sample_speaker=payload.get("sample_speaker"),
+            media_path=payload.get("media_path"),
+            density=str(payload.get("density", "equilibrada")),
+            profile_id=str(payload.get("profile_id", "auto")),
+            output_format=str(payload.get("output_format", "mp4")),
+            render_frame=bool(payload.get("render_frame", False)),
+        )
+    if op == "list-presets":
+        return {"ok": True, **load_presets()}
+    if op == "save-preset":
+        return {"ok": True, **save_preset(payload.get("name", ""), payload.get("style") or {}, preset_id=payload.get("id"))}
+    if op == "delete-preset":
+        return {"ok": True, **delete_preset(payload.get("id", ""))}
+    if op == "import-template":
+        return import_style_template(payload.get("file_path", ""), payload.get("current_style"))
+    raise ValueError(f"Operação de vídeo desconhecida: {op!r}")
+
+
 def main(argv: list[str] | None = None) -> int:
     from dotenv import load_dotenv
 
@@ -157,6 +190,12 @@ def main(argv: list[str] | None = None) -> int:
             from .voice_profiles import load
 
             emit({"library": load()})
+            return 0
+        if args and args[0] == "video":
+            saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para video: esperado objeto.")
+            emit(_handle_video_info(saved))
             return 0
         if args and args[0] == "hardware":
             saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}

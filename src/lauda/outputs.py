@@ -1,32 +1,35 @@
 """Plano de saídas esperadas: o que um processamento entrega ao usuário.
 
 Um plano é uma lista de 1 a N entregas. Cada entrega separa o **conteúdo**
-(laudo, texto corrido, legendas, dados estruturados) do **formato** de arquivo
-(txt, srt, vtt, json), com opções próprias daquela entrega. O mesmo par
-conteúdo+formato não pode aparecer duas vezes.
+(laudo, texto corrido, legendas, falas, vídeo legendado, dados estruturados)
+do **formato** de arquivo (txt, srt, vtt, json, mp4, mkv...), com opções
+próprias daquela entrega. O mesmo par conteúdo+formato não pode aparecer duas
+vezes.
 
 O `.data.json` da pasta de trabalho é sempre gravado: é o resultado canônico
 usado para retomar, repetir resumo/título, editar a transcrição e regenerar
 saídas sem transcrever de novo. Ele só conta como entrega — e só entra no ZIP —
 quando o usuário escolhe "Dados estruturados (JSON)".
 
-Os campos antigos `write_txt`, `write_transcript`, `write_json`, `write_srt` e
-`write_vtt` continuam aceitos: sem plano explícito, o plano nasce deles; com
-plano, eles passam a espelhar o plano para quem ainda os lê (CLI, Tkinter,
-editor).
+Entregas de vídeo (`video.mp4`, `video.mkv`) ficam diretamente na pasta visível
+do trabalho (fora do ZIP) para evitar compactação redundante de mídia já
+comprimida.
 """
 
 from __future__ import annotations
 
 import inspect
 import logging
+import threading
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .cues import DEFAULT_DENSITY
+from .video_subtitle import KNOWN_VIDEO_PROFILE_IDS
 
 if TYPE_CHECKING:
-    from .config import OutputPaths
+    from .config import JobOptions, OutputPaths
     from .types import JobResult
 
 log = logging.getLogger(__name__)
@@ -70,20 +73,20 @@ CATALOG: dict[str, dict[str, Any]] = {
         "options": ("times", "speakers"),
         "requires": ("speech",),
     },
+    "video": {
+        "label": "Vídeo com legenda gravada",
+        "description": "Cópia do vídeo original com legendas gravadas na imagem, preservando áudio, proporção e o original.",
+        "formats": ("mp4", "mkv"),
+        "options": ("density", "profile"),
+        "requires": ("speech", "video"),
+    },
 }
 
 #: Formatos ainda não entregues de um conteúdo disponível.
 PLANNED_FORMATS: dict[str, dict[str, str]] = {}
 
-#: Conteúdos planejados: aparecem no catálogo como indisponíveis e são recusados
-#: num plano até a run responsável entregá-los.
-PLANNED: dict[str, dict[str, Any]] = {
-    "video": {
-        "label": "Vídeo com legenda gravada",
-        "formats": ("mp4",),
-        "reason": "Planejado para a RUN-33 (GI-37); ainda não disponível.",
-    },
-}
+#: Conteúdos planejados: vazio após entrega da RUN-33 (GI-37).
+PLANNED: dict[str, dict[str, Any]] = {}
 
 #: Entrega -> campo legado e chave no mapa `outputs`.
 LEGACY_FLAGS: dict[str, str] = {
@@ -100,13 +103,17 @@ OUTPUT_KEYS: dict[str, str] = {
     "subtitles.srt": "srt",
     "subtitles.vtt": "vtt",
 }
-#: Ordem estável de gravação: o JSON por último, para registrar as demais.
+#: Ordem estável de gravação: vídeo e JSON por último.
 SPEECH_FORMATS = ("txt", "md", "json", "csv", "docx", "pdf")
+VIDEO_FORMATS = ("mp4", "mkv")
 for _fmt in SPEECH_FORMATS:
     OUTPUT_KEYS[f"speech.{_fmt}"] = f"speech.{_fmt}"
+for _fmt in VIDEO_FORMATS:
+    OUTPUT_KEYS[f"video.{_fmt}"] = f"video.{_fmt}"
 ORDER = (
     "report.txt", "transcript.txt", *(f"speech.{fmt}" for fmt in SPEECH_FORMATS),
-    "subtitles.srt", "subtitles.vtt", "data.json",
+    "subtitles.srt", "subtitles.vtt", *(f"video.{fmt}" for fmt in VIDEO_FORMATS),
+    "data.json",
 )
 MAX_ENTRIES = len(ORDER)
 DELIVERY_STATES = ("done", "failed", "skipped", "pending", "cancelled")
@@ -162,6 +169,15 @@ def normalize_plan(raw: Any, *, default_density: str = DEFAULT_DENSITY) -> list[
             if density not in DENSITIES:
                 raise ValueError(f"Densidade de legenda inválida em {label(key)}.")
             options["density"] = density
+        if "profile" in meta["options"]:
+            profile_id = raw_options.get("profile", "auto")
+            if type(profile_id) is not str or not profile_id.strip():
+                raise ValueError(f"Perfil de vídeo inválido em {label(key)}.")
+            clean_prof = profile_id.strip()
+            allowed_exact = clean_prof == "auto" or clean_prof.startswith(f"{fmt}_")
+            if not allowed_exact or (clean_prof not in KNOWN_VIDEO_PROFILE_IDS and not clean_prof.startswith(f"{fmt}_h264_")):
+                raise ValueError(f"Perfil de vídeo inválido ou incompatível com {fmt.upper()}: {clean_prof!r}.")
+            options["profile"] = clean_prof
         for flag in ("times", "speakers"):
             if flag in meta["options"]:
                 value = raw_options.get(flag, True)
@@ -243,9 +259,13 @@ def notify(callback: Callable[..., Any] | None, outputs: dict[str, str], deliver
         callback(dict(outputs))
 
 
-def _path_for(paths: OutputPaths, key: str):
+def _path_for(paths: OutputPaths, key: str) -> Path:
     if key.startswith("speech."):
         return paths.base_dir / f"{paths.stem}.falas.{key.split('.', 1)[1]}"
+    if key.startswith("video."):
+        fmt = key.split(".", 1)[1]
+        visible_dir = paths.job_dir or (paths.base_dir.parent if paths.base_dir.name == ".arquivos" else paths.base_dir)
+        return visible_dir / f"{paths.stem}.legendado.{fmt}"
     return {
         "report.txt": paths.report_txt,
         "transcript.txt": paths.transcript_txt,
@@ -253,6 +273,21 @@ def _path_for(paths: OutputPaths, key: str):
         "subtitles.srt": paths.srt,
         "subtitles.vtt": paths.vtt,
     }[key]
+
+
+def _resolve_video_source(result: JobResult, options: JobOptions | None) -> Path:
+    candidates: list[Path] = []
+    if options is not None and not options.postprocess_from:
+        candidates.append(options.input_path)
+    orig = result.outputs.get("original")
+    if orig:
+        candidates.append(Path(orig))
+    if result.source.path:
+        candidates.append(Path(result.source.path))
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0] if candidates else Path(result.source.path)
 
 
 def export(
@@ -263,6 +298,10 @@ def export(
     only: set[str] | None = None,
     previous: list[dict[str, Any]] | None = None,
     archive_path: str | None = None,
+    skip_contents: set[str] | None = None,
+    options: JobOptions | None = None,
+    progress: Any | None = None,
+    cancel: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
     """Grava as entregas do plano a partir do mesmo resultado canônico.
 
@@ -292,13 +331,27 @@ def export(
             if kept.get("status") == "done" and kept.get("path"):
                 outputs[out_key] = str(kept["path"])
             continue
+        if skip_contents and entry["content"] in skip_contents:
+            deliveries.append({**base, "status": "pending"})
+            continue
         if key == "data.json":
             # Gravado depois, junto do JSON interno.
             deliveries.append({**base, "status": "done", "path": str(target)})
             continue
-        if entry["content"] in ("subtitles", "speech") and not result.segments:
+        if entry["content"] == "video" and not result.probe.has_video:
             outputs.pop(out_key, None)
-            deliveries.append({**base, "status": "skipped", "error": "Sem fala transcrita para legendar."})
+            msg = "Arquivo apenas de áudio (sem faixa de vídeo); vídeo legendado não é criado para áudio."
+            deliveries.append({**base, "status": "skipped", "error": msg})
+            failures.append(f"Saída {label(key)}: {msg}")
+            continue
+        if entry["content"] in ("subtitles", "speech", "video") and not result.segments:
+            outputs.pop(out_key, None)
+            msg = (
+                "Sem fala transcrita para legendar no vídeo."
+                if entry["content"] == "video"
+                else "Sem fala transcrita para legendar."
+            )
+            deliveries.append({**base, "status": "skipped", "error": msg})
             continue
         density = entry["options"].get("density", DEFAULT_DENSITY)
         try:
@@ -317,7 +370,28 @@ def export(
                     target, result, entry["format"],
                     times=entry["options"].get("times", True), speakers=entry["options"].get("speakers", True),
                 )
+            elif entry["content"] == "video":
+                from .video_subtitle import render_subtitled_video
+
+                source_path = _resolve_video_source(result, options)
+                style = (
+                    options.video_style
+                    if options is not None and options.video_style is not None
+                    else result.processing.effective_options.get("video_style")
+                )
+                render_subtitled_video(
+                    source_path,
+                    target,
+                    result,
+                    style,
+                    density=density,
+                    profile_id=entry["options"].get("profile", "auto"),
+                    progress=progress,
+                    cancel=cancel,
+                )
         except Exception as exc:  # isolado por entrega
+            if cancel is not None and cancel.is_set():
+                raise
             log.warning("Saída %s falhou: %s", key, exc)
             outputs.pop(out_key, None)
             deliveries.append({**base, "status": "failed", "error": str(exc)[:1000] or type(exc).__name__})
@@ -340,15 +414,17 @@ def export(
 
 
 def archive_members(paths: OutputPaths, plan: list[dict[str, Any]], deliveries: list[dict[str, Any]]) -> list:
-    """Arquivos finais escolhidos e concluídos (o ZIP identifica só as entregas)."""
+    """Arquivos finais escolhidos e concluídos (vídeo fica fora do ZIP, na pasta do trabalho)."""
     done = {item["id"] for item in deliveries if item.get("status") == "done"}
-    return [_path_for(paths, entry_id(entry)) for entry in plan if entry_id(entry) in done]
+    return [
+        _path_for(paths, entry_id(entry))
+        for entry in plan
+        if entry.get("content") != "video" and entry_id(entry) in done
+    ]
 
 
 def missing(plan: list[dict[str, Any]], deliveries: list[dict[str, Any]]) -> set[str]:
     """Entregas do plano que não estão concluídas ou cujo arquivo sumiu."""
-    from pathlib import Path
-
     state = {item.get("id"): item for item in deliveries if isinstance(item, dict)}
     out: set[str] = set()
     for entry in plan:

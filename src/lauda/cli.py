@@ -64,7 +64,12 @@ def _plan_from_cli(raw: str | None, density: str) -> list[dict] | None:
         content, dot, fmt = item.partition(".")
         if not dot:
             raise ValueError(f"Saída inválida: {item!r}. Use conteúdo.formato, ex.: subtitles.srt")
-        plan.append({"content": content, "format": fmt, "options": {"density": density} if content == "subtitles" else {}})
+        opts = (
+            {"density": density} if content == "subtitles"
+            else {"density": density, "profile": "auto"} if content == "video"
+            else {}
+        )
+        plan.append({"content": content, "format": fmt, "options": opts})
     return plan
 
 
@@ -148,7 +153,8 @@ def run_command(
     saidas: str | None = typer.Option(
         None, "--saidas",
         help="Entregas separadas por vírgula (substitui --srt/--vtt/--json): "
-        "report.txt, transcript.txt, subtitles.srt, subtitles.vtt, data.json.",
+        "report.txt, transcript.txt, speech.txt|md|json|csv|docx|pdf, "
+        "subtitles.srt, subtitles.vtt, video.mp4, video.mkv, data.json.",
     ),
     visual: bool = typer.Option(
         False, "--visual", help="Camada visual leve (cortes de cena + thumbnails)."

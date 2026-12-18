@@ -1,10 +1,19 @@
 import React, { useId } from 'react';
-import type { Density, JobOptions, OutputDelivery, OutputPlanEntry } from '../types';
+import type { Density, JobOptions, OutputDelivery, OutputPlanEntry, VideoProfileInfo } from '../types';
 import { DENSITIES, entryId, entryLabel, legacyFlags, normalizeOutputPlan, OUTPUT_CATALOG, PLAN_ORDER, planFromLegacy, planWarnings } from '../../electron/output-plan';
 import { fieldClass } from '../desktop';
 
 const DENSITY_LABELS: Record<Density, string> = { curta: 'Curtas (1–2 s)', equilibrada: 'Equilibradas (5–8 s)', longa: 'Blocos longos' };
 const ORDER = PLAN_ORDER;
+
+const FALLBACK_VIDEO_PROFILES: VideoProfileInfo[] = [
+  { id: 'auto', format: 'any', label: 'Automático (H.264 compatível)', description: '', video_codec: 'libx264', audio_codec: 'aac', hardware: false, available: true, reason: '' },
+  { id: 'mp4_h264', format: 'mp4', label: 'MP4 — H.264 + AAC', description: '', video_codec: 'libx264', audio_codec: 'aac', hardware: false, available: true, reason: '' },
+  { id: 'mp4_h264_hq', format: 'mp4', label: 'MP4 — H.264 Alta qualidade', description: '', video_codec: 'libx264', audio_codec: 'aac', hardware: false, available: true, reason: '' },
+  { id: 'mp4_hevc', format: 'mp4', label: 'MP4 — H.265 / HEVC', description: '', video_codec: 'libx265', audio_codec: 'aac', hardware: false, available: true, reason: '' },
+  { id: 'mkv_h264', format: 'mkv', label: 'MKV — H.264', description: '', video_codec: 'libx264', audio_codec: 'copy', hardware: false, available: true, reason: '' },
+  { id: 'mkv_hevc', format: 'mkv', label: 'MKV — H.265 / HEVC', description: '', video_codec: 'libx265', audio_codec: 'copy', hardware: false, available: true, reason: '' },
+];
 
 /** Plano do formulário: o explícito, ou o migrado dos write_* antigos. Pode estar vazio. */
 export function formPlan(form: Partial<JobOptions>): OutputPlanEntry[] {
@@ -18,32 +27,50 @@ export function formPlan(form: Partial<JobOptions>): OutputPlanEntry[] {
 /** Aplica um plano ao formulário, mantendo write_* e subtitle_density coerentes. */
 export function withPlan<T extends Partial<JobOptions>>(form: T, plan: OutputPlanEntry[]): T {
   const sorted = [...plan].sort((a, b) => ORDER.indexOf(entryId(a)) - ORDER.indexOf(entryId(b)));
-  const density = sorted.find(entry => entry.content === 'subtitles')?.options.density;
+  const density = sorted.find(entry => entry.content === 'subtitles' || entry.content === 'video')?.options.density;
   return { ...form, ...legacyFlags(sorted), output_plan: sorted, ...(density ? { subtitle_density: density } : {}) };
 }
 
 export function describeEntry(entry: OutputPlanEntry): string {
   const density = entry.options.density ? ` — legendas ${DENSITY_LABELS[entry.options.density].toLowerCase()}` : '';
+  const profile = entry.content === 'video' && entry.options.profile && entry.options.profile !== 'auto'
+    ? ` (${entry.options.profile})`
+    : '';
   const speech = entry.content === 'speech' ? ` — ${[entry.options.times !== false && 'horários', entry.options.speakers !== false && 'falantes'].filter(Boolean).join(' e ') || 'só o texto'}` : '';
-  return `${entryLabel(entry)}${density}${speech}`;
+  return `${entryLabel(entry)}${density}${profile}${speech}`;
 }
 
-export const OutputPlanPicker: React.FC<{ form: Partial<JobOptions>; onChange(plan: OutputPlanEntry[]): void }> = ({ form, onChange }) => {
+export const OutputPlanPicker: React.FC<{
+  form: Partial<JobOptions>;
+  onChange(plan: OutputPlanEntry[]): void;
+  videoProfiles?: VideoProfileInfo[];
+  selectedFiles?: string[];
+}> = ({ form, onChange, videoProfiles, selectedFiles = [] }) => {
   const plan = formPlan(form);
   const ids = new Set(plan.map(entryId));
   const summaryId = useId();
   const errorId = useId();
-  const warnings = planWarnings(plan, form);
+  const warnings = planWarnings(plan, form, selectedFiles);
   const defaultDensity = (form.subtitle_density as Density) || 'equilibrada';
+  const profilesPool = videoProfiles?.length ? videoProfiles : FALLBACK_VIDEO_PROFILES;
+
   const toggle = (content: OutputPlanEntry['content'], format: string, checked: boolean) => {
     const others = plan.filter(entry => entryId(entry) !== `${content}.${format}`);
     const sibling = plan.find(entry => entry.content === 'speech');
-    const options = content === 'subtitles' ? { density: defaultDensity } : content === 'speech' ? { times: sibling?.options.times ?? true, speakers: sibling?.options.speakers ?? true } : {};
+    const options =
+      content === 'subtitles'
+        ? { density: defaultDensity }
+        : content === 'video'
+          ? { density: defaultDensity, profile: 'auto' }
+          : content === 'speech'
+            ? { times: sibling?.options.times ?? true, speakers: sibling?.options.speakers ?? true }
+            : {};
     onChange(checked ? [...others, { content, format, options }] : others);
   };
   const setSpeechFlag = (flag: 'times' | 'speakers', value: boolean) => onChange(plan.map(entry => entry.content === 'speech' ? { ...entry, options: { ...entry.options, [flag]: value } } : entry));
   const speechEntry = plan.find(entry => entry.content === 'speech');
   const setDensity = (id: string, density: Density) => onChange(plan.map(entry => entryId(entry) === id ? { ...entry, options: { ...entry.options, density } } : entry));
+  const setProfile = (id: string, profile: string) => onChange(plan.map(entry => entryId(entry) === id ? { ...entry, options: { ...entry.options, profile } } : entry));
 
   return <fieldset className="space-y-3" aria-describedby={`${summaryId}${plan.length ? '' : ` ${errorId}`}`}>
     <legend className="mb-1 text-xs font-semibold">Saídas esperadas</legend>
@@ -58,6 +85,10 @@ export const OutputPlanPicker: React.FC<{ form: Partial<JobOptions>; onChange(pl
             {item.formats.map(format => {
               const id = `${item.content}.${format}`;
               const checked = ids.has(id);
+              const entry = plan.find(e => entryId(e) === id);
+              const formatProfiles = item.content === 'video'
+                ? profilesPool.filter(p => p.available && (p.format === 'any' || p.format === format))
+                : [];
               return <div key={format} className="flex flex-wrap items-center gap-2">
                 <label className="flex min-h-6 items-center gap-2">
                   <input type="checkbox" className="h-4 w-4 accent-teal-600" disabled={!item.available} checked={item.available && checked}
@@ -65,10 +96,19 @@ export const OutputPlanPicker: React.FC<{ form: Partial<JobOptions>; onChange(pl
                     onChange={event => toggle(item.content, format, event.target.checked)} />
                   {format.toUpperCase()}
                 </label>
-                {item.options.includes('density') && checked && <select aria-label={`Tamanho das legendas ${format.toUpperCase()}`} className={`${fieldClass} !w-auto !py-1 !text-xs`}
-                  value={plan.find(entry => entryId(entry) === id)?.options.density ?? defaultDensity}
+                {item.options.includes('density') && checked && <select
+                  aria-label={item.content === 'video' ? `Tamanho das legendas no vídeo ${format.toUpperCase()}` : `Tamanho das legendas ${format.toUpperCase()}`}
+                  className={`${fieldClass} !w-auto !py-1 !text-xs`}
+                  value={entry?.options.density ?? defaultDensity}
                   onChange={event => setDensity(id, event.target.value as Density)}>
                   {DENSITIES.map(value => <option key={value} value={value}>{DENSITY_LABELS[value]}</option>)}
+                </select>}
+                {item.options.includes('profile') && checked && formatProfiles.length > 0 && <select
+                  aria-label={`Perfil de vídeo ${format.toUpperCase()}`}
+                  className={`${fieldClass} !w-auto !py-1 !text-xs`}
+                  value={entry?.options.profile ?? 'auto'}
+                  onChange={event => setProfile(id, event.target.value)}>
+                  {formatProfiles.map(prof => <option key={prof.id} value={prof.id}>{prof.label}</option>)}
                 </select>}
               </div>;
             })}
@@ -86,7 +126,7 @@ export const OutputPlanPicker: React.FC<{ form: Partial<JobOptions>; onChange(pl
     <div id={summaryId} role="status" className="rounded-lg bg-lauda-surface p-3 text-xs">
       <p className="font-semibold">O que será gerado ({plan.length} {plan.length === 1 ? 'entrega' : 'entregas'})</p>
       {plan.length > 0 ? <ul className="mt-1 list-disc pl-5">{[...plan].sort((a, b) => ORDER.indexOf(entryId(a)) - ORDER.indexOf(entryId(b))).map(entry => <li key={entryId(entry)}>{describeEntry(entry)}</li>)}</ul> : null}
-      <p className="mt-1 text-[11px] text-lauda-inkSoft">Também: um ZIP com essas entregas e os dados internos da pasta de trabalho (para retomar, editar e repetir sem transcrever de novo), que só entram no ZIP se “Dados estruturados” estiver marcado.</p>
+      <p className="mt-1 text-[11px] text-lauda-inkSoft">Também: um ZIP com as entregas textuais/legendas e os dados internos da pasta de trabalho (para retomar, editar e repetir sem transcrever de novo), que só entram no ZIP se “Dados estruturados” estiver marcado. Vídeos legendados ficam diretamente na pasta do trabalho, fora do ZIP.</p>
     </div>
     {plan.length === 0 && <p id={errorId} role="alert" className="text-xs font-semibold text-lauda-danger">Escolha ao menos uma saída para processar.</p>}
     {warnings.length > 0 && <ul className="list-disc pl-5 text-[11px] text-lauda-inkSoft">{warnings.map(text => <li key={text}>{text}</li>)}</ul>}

@@ -151,6 +151,7 @@ def process_media(
     checkpoint_root: Path | None = None,
     known_sha256: str | None = None,
     on_outputs: Callable[..., None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> JobResult:
     """Executa o pipeline completo e escreve os arquivos de saída.
 
@@ -161,7 +162,7 @@ def process_media(
     if not options.output_plan:
         raise ValueError("Escolha ao menos uma saída para o processamento.")
     if options.postprocess_from:
-        return retry_postprocess(options, progress, on_outputs)
+        return retry_postprocess(options, progress, on_outputs, cancel=cancel)
     report_progress = progress or _noop_progress
     started_at = iso_now_local()
     started_perf = time.perf_counter()
@@ -527,9 +528,18 @@ def process_media(
     result.partial_failures = partial_failures
 
     plan = options.output_plan or []
+    wants_zip = any(entry.get("content") != "video" for entry in plan) or (
+        paths.sidecar_dir.is_dir() and any(paths.sidecar_dir.iterdir())
+    )
     with clock.measure("render"):
         # O zip entra antes de escrever: o laudo e o JSON citam o zip que os contém.
-        output_plan.export(paths, result, plan, archive_path=str(paths.archive))
+        output_plan.export(
+            paths, result, plan,
+            archive_path=str(paths.archive) if wants_zip else None,
+            options=options,
+            progress=report_progress,
+            cancel=cancel,
+        )
     outputs = result.outputs
 
     # Regrava o TXT fora do cronômetro para que o rodapé traga a lista final de
@@ -543,17 +553,23 @@ def process_media(
     # Por último, para levar a versão final do laudo. Sem o zip o trabalho não se
     # perde: os arquivos continuam na pasta de trabalho.
     if "zip" in outputs:
+        members = output_plan.archive_members(paths, plan, result.deliveries)
         try:
-            write_archive(paths, output_plan.archive_members(paths, plan, result.deliveries))
+            write_archive(paths, members)
         except OSError as exc:
             log.warning("Não consegui criar %s: %s", paths.archive, exc)
             del outputs["zip"]
             result.partial_failures.append(f"Zip: não foi criado ({exc}).")
             write_json(paths.data_json, result)
 
-    # O original só sai do lugar com o zip pronto: se algo falhou antes, o
-    # arquivo continua onde o usuário o deixou.
-    if options.move_original and asr_complete and "zip" in outputs and paths.job_dir is not None:
+    # O original só sai do lugar com o zip pronto (ou entregas de vídeo prontas quando não há zip):
+    # se algo falhou antes, o arquivo continua onde o usuário o deixou.
+    has_done_output = (
+        ("zip" in outputs)
+        if wants_zip
+        else any(item.get("status") == "done" for item in result.deliveries)
+    )
+    if options.move_original and asr_complete and has_done_output and paths.job_dir is not None:
         try:
             outputs["original"] = str(move_into(options.input_path, paths.job_dir))
         except OSError as exc:
@@ -585,24 +601,49 @@ def ensure_processable(options: JobOptions) -> None:
 
 def _write_outputs(paths: OutputPaths, result: JobResult, options: JobOptions) -> dict[str, str]:
     """Grava as entregas intermediárias (antes do resumo/título) e o JSON interno."""
-    output_plan.export(paths, result, options.output_plan or [])
+    output_plan.export(paths, result, options.output_plan or [], skip_contents={"video"}, options=options)
     return result.outputs
 
 
 def retry_postprocess(
     options: JobOptions, progress: ProgressFn | None = None,
     on_outputs: Callable[..., None] | None = None,
+    *,
+    cancel: threading.Event | None = None,
 ) -> JobResult:
     """Reuse exported ASR even if its original was moved. No media/ASR operation."""
     from .serialize import read_json
     saved = Path(options.postprocess_from)
     result = read_json(saved)
     report = progress or _noop_progress
-    if not result.text.strip() and not options.retry_outputs:
+    if not result.text.strip() and not options.retry_outputs and not options.retry_video:
         raise ValueError("O resultado salvo não contém transcrição")
     output_plan.notify(on_outputs, result.outputs, result.deliveries)
     saved_options = result.processing.effective_options
+    # Preserva video_style novo se fornecido; senão mantém o salvo.
+    if options.video_style is None and isinstance(saved_options.get("video_style"), dict):
+        options = replace(options, video_style=saved_options["video_style"])
     result.processing.effective_options = options.to_dict()
+    if options.retry_video:
+        plan = options.output_plan or output_plan.plan_of_effective_options(saved_options)
+        if not any(entry.get("content") == "video" for entry in plan):
+            plan = output_plan.normalize_plan([*plan, {"content": "video", "format": "mp4", "options": {"density": options.subtitle_density, "profile": "auto"}}])
+        todo = {output_plan.entry_id(e) for e in plan if e.get("content") == "video"}
+        report("video", 0.9, "regerando somente o vídeo legendado")
+        stem = saved.name.removesuffix(".data.json")
+        zip_path = result.outputs.get("zip")
+        inferred_job_dir = Path(zip_path).parent if zip_path else (saved.parent.parent if saved.parent.name == WORK_DIRNAME else saved.parent)
+        paths = (
+            OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir, job_name=Path(zip_path).stem)
+            if zip_path else OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir)
+        )
+        output_plan.export(
+            paths, result, plan, only=todo, previous=result.deliveries,
+            archive_path=zip_path, options=options, progress=report, cancel=cancel,
+        )
+        output_plan.notify(on_outputs, result.outputs, result.deliveries)
+        report("render", 1.0, "vídeo legendado regerado")
+        return result
     if options.retry_outputs:
         # Só as entregas que faltaram: sem mídia, ASR, diarização ou Ollama.
         plan = options.output_plan or output_plan.plan_of_effective_options(saved_options)
@@ -610,11 +651,15 @@ def retry_postprocess(
         report("render", 0.5, f"regravando {len(todo)} saída(s) que faltaram")
         stem = saved.name.removesuffix(".data.json")
         zip_path = result.outputs.get("zip")
+        inferred_job_dir = Path(zip_path).parent if zip_path else (saved.parent.parent if saved.parent.name == WORK_DIRNAME else saved.parent)
         paths = (
-            OutputPaths(base_dir=saved.parent, stem=stem, job_dir=Path(zip_path).parent, job_name=Path(zip_path).stem)
-            if zip_path else OutputPaths(base_dir=saved.parent, stem=stem)
+            OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir, job_name=Path(zip_path).stem)
+            if zip_path else OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir)
         )
-        output_plan.export(paths, result, plan, only=todo, previous=result.deliveries, archive_path=zip_path)
+        output_plan.export(
+            paths, result, plan, only=todo, previous=result.deliveries,
+            archive_path=zip_path, options=options, progress=report, cancel=cancel,
+        )
         output_plan.notify(on_outputs, result.outputs, result.deliveries)
         if zip_path:
             try:

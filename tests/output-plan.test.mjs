@@ -51,7 +51,8 @@ test('uma saída, várias saídas e recusa de vazio, duplicado, planejado e inco
   for (const [raw, message] of [
     [[], /ao menos uma/], [{}, /lista/],
     [[{ content: 'report', format: 'txt' }, { content: 'report', format: 'txt' }], /repetida/],
-    [[{ content: 'speech', format: 'rtf' }], /formato/], [[{ content: 'video', format: 'mp4' }], /RUN-33/],
+    [[{ content: 'speech', format: 'rtf' }], /formato/], [[{ content: 'video', format: 'avi' }], /formato/],
+    [[{ content: 'video', format: 'mp4', options: { profile: 'mkv_h264' } }], /incompatível/],
     [[{ content: 'subtitles', format: 'txt' }], /formato/], [[{ content: 'x', format: 'txt' }], /desconhecido/],
     [[{ content: 'report', format: 'txt', options: { density: 'curta' } }], /Opções/],
     [[{ content: 'subtitles', format: 'srt', options: { density: 'enorme' } }], /Densidade/],
@@ -70,7 +71,9 @@ test('catálogo e migração dos write_* batem com o backend Python', { skip: !f
 test('IPC valida o plano nas opções, preferências, fila e eventos', () => {
   assert.deepEqual(ids(parseOptions(opts({ output_plan: [{ content: 'subtitles', format: 'srt' }] })).output_plan), ['subtitles.srt']);
   assert.throws(() => parseOptions(opts({ output_plan: [] })), /ao menos uma/);
-  assert.throws(() => parseOptions(opts({ output_plan: [{ content: 'video', format: 'mp4' }] })), /RUN-33/);
+  assert.throws(() => parseOptions(opts({ output_plan: [{ content: 'video', format: 'avi' }] })), /formato/);
+  assert.throws(() => parseOptions(opts({ output_plan: [{ content: 'video', format: 'mp4', options: { profile: 'mkv_h264' } }] })), /incompatível/);
+  assert.equal(parseOptions(opts({ output_plan: [{ content: 'video', format: 'mp4', options: { density: 'curta', profile: 'mp4_h264' } }] })).output_plan[0].options.profile, 'mp4_h264');
   assert.throws(() => parseOptions(opts({ retry_outputs: 'sim' })), /Booleano/);
   assert.equal(parsePreferences({ options: { output_plan: [{ content: 'report', format: 'txt' }] } }).options.output_plan.length, 1);
   const delivery = { id: 'report.txt', content: 'report', format: 'txt', label: 'Laudo técnico (TXT)', status: 'done', path: 'C:\\x.txt' };
@@ -147,7 +150,7 @@ test('UI: catálogo com planejados indisponíveis, resumo "O que será gerado" e
   assert.match(html, /Legendas \(SRT\) — legendas curtas/);
   assert.match(html, /aria-label="Tamanho das legendas VTT"/);
   assert.match(html, /aria-label="Falas com horários e falantes em PDF"/);
-  assert.match(html, /disabled="" aria-label="Vídeo com legenda gravada em MP4 \(planejado, indisponível\)"/);
+  assert.match(html, /aria-label="Vídeo com legenda gravada em MP4"/);
   assert.match(html, /aria-label="Falas com horários e falantes em DOCX"/);
   assert.doesNotMatch(html, /role="alert"/);
   const speech = render(React.createElement(OutputPlanPicker, { form: { output_plan: [{ content: 'speech', format: 'docx', options: { times: false, speakers: true } }, { content: 'speech', format: 'csv', options: { times: false, speakers: true } }] }, onChange: () => {} }));
