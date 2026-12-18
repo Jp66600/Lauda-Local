@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import { readMediaInfo } from './media-info.js';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
@@ -568,6 +569,7 @@ handle('select-files', async () => {
 });
 handle('select-folder', async () => { const result = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] }); return result.canceled ? null : result.filePaths[0]; });
 handle('media-from-paths', collectMedia);
+handle('get-media-info', readMediaInfo);
 handle('get-prefs', prefs); handle('save-prefs', savePrefs);
 handle('get-history', () => historyItems(readJson(HISTORY_PATH, [])));
 handle('clear-history', () => { idle(); writeJson(HISTORY_PATH, []); return true; });

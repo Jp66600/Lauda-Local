@@ -346,7 +346,7 @@ test('Opções capturadas por job e avisos de SettingsPage/LimitsPage/JobPage es
   assert.match(limitsHtml, /mantêm os limites capturados ao entrar/);
 
   const jobHtml = renderWithDesktop(React.createElement(JobPage), { queue: activeQueue });
-  assert.match(jobHtml, /capturará as opções deste formulário/);
+  assert.match(jobHtml, /As opções são salvas com cada item da fila/);
 });
 
 test('GI-22: QueuePanel e describeQueueState exibem recorrência, janela ativa e espera por bateria/ociosidade', () => {

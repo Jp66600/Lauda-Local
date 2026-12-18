@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { EnvironmentReport, JobOptions } from '../types';
 import { api, buttonClass, cardClass } from '../desktop';
 
@@ -16,11 +16,13 @@ export function EnvironmentSummary({ report }: { report: EnvironmentReport }) {
   </div>;
 }
 
-export function EnvironmentPanel({ options }: { options: Partial<JobOptions> }) {
+export function EnvironmentPanel({ options, compact = false }: { options: Partial<JobOptions>; compact?: boolean }) {
   const [report, setReport] = useState<EnvironmentReport | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const key = JSON.stringify(options);
   useEffect(() => {
     let current = true;
@@ -35,11 +37,16 @@ export function EnvironmentPanel({ options }: { options: Partial<JobOptions> }) 
     }, 400);
     return () => { current = false; clearTimeout(timer); };
   }, [key, revision]);
-  return <section className={cardClass} aria-label="Verificação inicial do ambiente">
+  const pending = report?.checks.filter(check => check.required && !check.ok).length ?? 0;
+  const status = loading ? 'Verificando ambiente…' : error ? 'Ambiente não verificado' : pending ? `${pending} pendência(s)` : 'Ambiente pronto';
+  return <section className={compact ? 'text-xs' : cardClass} aria-label="Verificação inicial do ambiente">
+    {compact && <button type="button" aria-expanded={expanded} aria-controls={detailsId} className={`${buttonClass} rounded-full ${pending ? 'border-amber-600/40' : ''}`} onClick={() => setExpanded(value => !value)}><span role="status">{status}</span><span>— {expanded ? 'Ocultar detalhes' : 'Ver detalhes'}</span></button>}
+    <div id={detailsId} hidden={compact && !expanded} className={compact ? 'mt-2 rounded-lg border border-lauda-line p-3 space-y-3' : 'space-y-3'}>
     <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-bold">Verificação do ambiente</h2><button type="button" className={buttonClass} disabled={loading} onClick={() => setRevision(value => value + 1)}>Verificar ambiente</button></div>
-    <p className="text-xs text-lauda-inkSoft">Opções da seleção abaixo. A fila existente mantém suas próprias opções. Esta consulta não baixa pesos nem inicia serviços.</p>
-    {loading && <p role="status" className="text-xs">Verificando requisitos e destino do Ollama...</p>}
+    <p className="text-xs text-lauda-inkSoft">Requisitos das opções selecionadas. Nenhum modelo será baixado nesta consulta.</p>
+    {loading && <p role="status" className="text-xs">Verificando requisitos...</p>}
     {error && <p role="alert" className="text-xs">Não foi possível verificar o ambiente: {error}. Confira o Python usado pelo Lauda e tente novamente.</p>}
     {report && <EnvironmentSummary report={report} />}
+    </div>
   </section>;
 }

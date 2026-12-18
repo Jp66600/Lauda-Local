@@ -10,6 +10,7 @@ import { terminateTree } from '../dist/electron/process-tree.js';
 import { profileHash, resolveProfileUserDataDir } from '../dist/electron/profile-instance.js';
 import { WindowsQueueScheduler, taskName } from '../dist/electron/windows-scheduler.js';
 import { packageElectronApp } from './package-electron.mjs';
+import { checkRun34 } from './desktop-smoke-run34.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = process.env.LAUDA_SMOKE_ROOT;
 if (!temporary || path.dirname(path.resolve(temporary)) !== path.resolve(os.tmpdir()) || !path.basename(temporary).startsWith('lauda-smoke-')) {
@@ -47,8 +48,9 @@ const run30 = process.argv.includes('--run30');
 const run31 = process.argv.includes('--run31');
 const run32 = process.argv.includes('--run32');
 const run33 = process.argv.includes('--run33');
+const run34 = process.argv.includes('--run34');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22;
+const inspect = reliability || run03 || run04 || run18 || run22 || run34;
 const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -174,6 +176,7 @@ try {
   if ((await reopened('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'done').length !== 2 || (await reopened('window.laudaAPI.getPrefs()')).options.processing_profile !== 'cpu_only') throw new Error('Reabertura perdeu estado confirmado.');
   if (duplicate.exitCode !== 0) throw new Error('Instância duplicada terminou com erro.');
   const report = {status:'aprovado',scope:'IPC Electron/Python com vídeo sintético sem áudio; pausa com gate no ffprobe; sem inferência/homologação AMD',completed:2,isolatedErrors:1,profiles:2,invalidPayloadRejected:rejected,duplicateExit:duplicate.exitCode,reopened:true,pages:9,keyboardReorder:true,buttonReorder:true,scheduledStart:true,workerSuspended:true,resumedSameWorker:true};
+  if (run34) report.run34 = await checkRun34({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
     const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
@@ -2748,7 +2751,7 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
 
     console.error('[run30] step 3: JobPage captura o preset ao enfileirar por arrastar e soltar');
     await nav30('Novo trabalho', 'Novo Trabalho');
-    await ui30(`document.querySelector('details > summary').click()`);
+    await ui30(`(() => { const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Identificar quem fala'); const input = document.getElementById(label.htmlFor); if (!input.checked) input.click(); })()`);
     await wait30(() => ui30(`(() => { const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Preset de reunião'); const el = label && document.getElementById(label.htmlFor); return Boolean(el && [...el.options].some(o => o.value === ${JSON.stringify(preset30.id)})); })()`), 'preset listado na JobPage');
     const presetDescribed30 = await ui30(`(() => { const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Preset de reunião'); const el = document.getElementById(label.htmlFor); return el.tagName === 'SELECT' && Boolean(el.getAttribute('aria-describedby')); })()`);
     assert.ok(presetDescribed30, 'seletor de preset sem label/dica associados');
@@ -3244,6 +3247,7 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
 
     await wait33(() => ui33(`document.body.innerText.includes('Saídas esperadas')`), 'seletor RUN-33');
     await mouse33('input[aria-label="Vídeo com legenda gravada em MP4"]');
+    await wait33(() => ui33(`(() => { const summary = [...document.querySelectorAll('summary')].find(s => s.textContent.startsWith('Personalizar estilo e prévia')); if (!summary) return false; if (!summary.parentElement.open) summary.click(); return true; })()`), 'expandir estilo sob demanda');
     await wait33(() => ui33(`document.body.innerText.includes('Estilo e prévia do vídeo legendado')`), 'painel de estilo visível');
     await wait33(() => ui33(`Boolean(document.querySelector('img[alt*="Prévia real"]'))`), 'prévia PNG real renderizada', 30000);
 

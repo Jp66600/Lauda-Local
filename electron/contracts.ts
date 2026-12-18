@@ -359,7 +359,9 @@ export interface QueueState {
 export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
+export interface MediaInputInfo { path: string; kind: 'Áudio' | 'Vídeo'; sizeBytes: number | null }
 export interface LaudaAPI {
+  getMediaInfo(paths: string[]): Promise<MediaInputInfo[]>;
   getVoiceProfiles(): Promise<VoiceLibrary>;
   videoAction(payload: Record<string, unknown>): Promise<Record<string, any>>;
   getPathForFile(file: File): string;

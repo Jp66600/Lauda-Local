@@ -45,7 +45,8 @@ export const OutputPlanPicker: React.FC<{
   onChange(plan: OutputPlanEntry[]): void;
   videoProfiles?: VideoProfileInfo[];
   selectedFiles?: string[];
-}> = ({ form, onChange, videoProfiles, selectedFiles = [] }) => {
+  compact?: boolean;
+}> = ({ form, onChange, videoProfiles, selectedFiles = [], compact = false }) => {
   const plan = formPlan(form);
   const ids = new Set(plan.map(entryId));
   const summaryId = useId();
@@ -74,13 +75,13 @@ export const OutputPlanPicker: React.FC<{
 
   return <fieldset className="space-y-3" aria-describedby={`${summaryId}${plan.length ? '' : ` ${errorId}`}`}>
     <legend className="mb-1 text-xs font-semibold">Saídas esperadas</legend>
-    <p className="text-[11px] text-lauda-inkSoft">Escolha uma ou várias entregas para cada arquivo. Todas saem do mesmo resultado; uma falha numa delas não apaga as outras.</p>
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <p className="text-[11px] text-lauda-inkSoft">Escolha os formatos de cada entrega.</p>
+    <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${compact ? 'xl:grid-cols-3' : ''}`}>
       {OUTPUT_CATALOG.map(item => {
         const descId = `${summaryId}-${item.content}`;
         return <fieldset key={item.content} aria-describedby={descId} className={`rounded-lg border border-lauda-line p-3 ${item.available ? '' : 'opacity-70'}`}>
           <legend className="px-1 text-xs font-semibold">{item.label}{!item.available && <span className="ml-1 font-normal text-lauda-inkSoft">(planejado)</span>}</legend>
-          <p id={descId} className="mb-2 text-[11px] text-lauda-inkSoft">{item.description}</p>
+          <p id={descId} className={compact ? 'visually-hidden' : 'mb-2 text-[11px] text-lauda-inkSoft'}>{item.description}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
             {item.formats.map(format => {
               const id = `${item.content}.${format}`;
@@ -126,7 +127,7 @@ export const OutputPlanPicker: React.FC<{
     <div id={summaryId} role="status" className="rounded-lg bg-lauda-surface p-3 text-xs">
       <p className="font-semibold">O que será gerado ({plan.length} {plan.length === 1 ? 'entrega' : 'entregas'})</p>
       {plan.length > 0 ? <ul className="mt-1 list-disc pl-5">{[...plan].sort((a, b) => ORDER.indexOf(entryId(a)) - ORDER.indexOf(entryId(b))).map(entry => <li key={entryId(entry)}>{describeEntry(entry)}</li>)}</ul> : null}
-      <p className="mt-1 text-[11px] text-lauda-inkSoft">Também: um ZIP com as entregas textuais/legendas e os dados internos da pasta de trabalho (para retomar, editar e repetir sem transcrever de novo), que só entram no ZIP se “Dados estruturados” estiver marcado. Vídeos legendados ficam diretamente na pasta do trabalho, fora do ZIP.</p>
+      <details className="mt-1 text-[11px] text-lauda-inkSoft"><summary className="min-h-6 cursor-pointer">Sobre a pasta e o ZIP</summary><p>O ZIP reúne as entregas de texto e legendas. Os dados para retomar e editar ficam na pasta; entram no ZIP ao selecionar Dados estruturados. Vídeos legendados ficam na pasta, fora do ZIP.</p></details>
     </div>
     {plan.length === 0 && <p id={errorId} role="alert" className="text-xs font-semibold text-lauda-danger">Escolha ao menos uma saída para processar.</p>}
     {warnings.length > 0 && <ul className="list-disc pl-5 text-[11px] text-lauda-inkSoft">{warnings.map(text => <li key={text}>{text}</li>)}</ul>}

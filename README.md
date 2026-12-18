@@ -54,10 +54,17 @@ ao destino Ollama configurado, que pode ser outro computador; o endereço efetiv
 aparece em Novo trabalho e Configurações. Sem API paga, conta ou telemetria.
 Modelos previamente baixados podem ser reutilizados offline.
 
-Ao abrir Novo trabalho, a verificação do ambiente mostra requisitos das opções
-selecionadas, caminhos e versões, pesos ASR, espaço livre e destino do Ollama.
+Em **Novo trabalho**, selecione arquivos ou arraste uma pasta e escolha um objetivo:
+**Reunião com falantes**, **Legendar vídeo**, **Transcrição rápida**, **Laudo técnico
+completo** ou **Personalizado**. As saídas continuam editáveis. A seleção mostra
+tipo e tamanho; **Abrir pasta**, ao lado de **Alterar**, abre o destino atual.
+O estilo do vídeo fica em **Personalizar estilo e prévia**.
+
+A verificação do ambiente aparece como indicador compacto; **Ver detalhes** mostra
+requisitos das opções selecionadas, caminhos e versões, pesos ASR, espaço livre e destino do Ollama.
 Ela orienta a instalação sem baixar pesos nem iniciar serviços. GPU e diarização
-são opcionais; ASR e legendas podem funcionar sem Ollama. Veja os detalhes em
+são opcionais; ASR e legendas podem funcionar sem Ollama. Em novos perfis, o título
+por IA começa desligado. Resumo e título só exigem Ollama quando ativados. Veja os detalhes em
 [diagnóstico do desktop](docs/PORT-ELECTRON.md#diagnóstico-inicial).
 
 ```bash
@@ -776,7 +783,7 @@ no perfil local e guarda só vetores ECAPA normalizados (192 valores) e
 metadados — nunca cópia do áudio. Excluir uma pessoa remove o vetor e as
 referências nos presets.
 
-Em **Novo trabalho → Opções avançadas**, escolha o **Preset de reunião**. Ao
+Em **Novo trabalho**, ative **Identificar quem fala** e escolha o **Preset de reunião**. Ao
 enfileirar, nomes e vetores são capturados no item da fila: editar o banco
 depois não altera itens já enfileirados nem resultados anteriores. As
 preferências guardam apenas o id do último preset. Com diarização ligada, cada

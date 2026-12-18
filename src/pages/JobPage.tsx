@@ -1,5 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Play, Plus, FolderOpen, FileAudio, X } from 'lucide-react';
+import type { MediaInputInfo } from '../../electron/contracts';
+import { applyJobGoal, JOB_GOALS, MODEL_LABELS, formatMediaSize, type JobGoal } from '../jobGoals';
 import type { JobOptions, VideoCapabilities, VideoPreset } from '../types';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, iconButtonClass, primaryClass } from '../desktop';
 import { handleLinearKeyNavigation } from '../accessibility';
@@ -18,6 +20,9 @@ export const JobPage: React.FC = () => {
   const [presetId, setPresetId] = useState('');
   const [files, setFiles] = useState<string[]>([]);
   const [form, setForm] = useState<JobOptions>(() => { const initial: JobOptions = { ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' }; return withPlan(initial, formPlan(initial)); });
+  const [goal, setGoal] = useState<JobGoal>('custom');
+  const [fileInfo, setFileInfo] = useState<Record<string, MediaInputInfo>>({});
+  const queueRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState(false);
   const [adding, setAdding] = useState(false);
   const [videoCaps, setVideoCaps] = useState<VideoCapabilities | null>(null);
@@ -50,7 +55,18 @@ export const JobPage: React.FC = () => {
     }).catch(() => {});
     return () => { active = false; };
   }, []);
-  const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => setForm(old => ({ ...old, [key]: value }));
+  const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => { setGoal('custom'); setForm(old => ({ ...old, [key]: value })); };
+  useEffect(() => {
+    let current = true;
+    if (files.length && window.laudaAPI?.getMediaInfo) void api().getMediaInfo(files).then(items => {
+      if (current) setFileInfo(Object.fromEntries(items.map(item => [item.path, item])));
+    }).catch(desktop.error);
+    return () => { current = false; };
+  }, [files]);
+  async function openOutput() {
+    try { if (!await api().openPath(form.output_dir || desktop.outputDir)) desktop.error('Não foi possível abrir a pasta de saída. Confira se ela existe.'); }
+    catch (error) { desktop.error(error); }
+  }
   async function addPaths(paths: string[]) {
     try { const found = await api().mediaFromPaths(paths); setFiles(old => [...new Set([...old, ...found])]); if (!found.length && paths.length) desktop.error('Nenhum arquivo de áudio ou vídeo encontrado na pasta.'); }
     catch (error) { desktop.error(error); }
@@ -70,44 +86,54 @@ export const JobPage: React.FC = () => {
     }
     setAdding(true);
     try {
-      const meeting_preset = presetId ? captureMeeting(await voices.refresh(), presetId) : null;
+      const meeting_preset = form.diarize && presetId ? captureMeeting(await voices.refresh(), presetId) : null;
       await desktop.save({ options: { ...form, meeting_preset: null, input_path: undefined }, meeting_preset_id: presetId });
       await api().enqueueJobs(files.map(input_path => ({ ...form, meeting_preset, input_path, limits: desktop.prefs.limits })));
       setFiles([]);
       if (start) await api().startQueue();
+      requestAnimationFrame(() => { queueRef.current?.scrollIntoView({ block: 'start' }); queueRef.current?.focus({ preventScroll: true }); });
     } catch (error) { desktop.error(error); }
     finally { setAdding(false); }
   }
   const disabled = Boolean(desktop.task) || adding || (wantsVideo && !videoLayoutValid);
-  return <div className="mx-auto max-w-6xl space-y-5">
-    <QueuePanel />
-    {form.processing_profile === 'cpu_only' && <p role="status" className="text-xs text-lauda-inkSoft">Perfil Somente CPU: transcrição e diarização usarão o processador. Resumo e título solicitarão CPU ao Ollama; confira o dispositivo observado no laudo e no JSON. As opções serão capturadas ao adicionar os arquivos à fila.</p>}
-    <EnvironmentPanel options={{ ...form, input_path: undefined, output_dir: form.output_dir || desktop.outputDir || undefined, limits: desktop.prefs.limits, ollama_model: desktop.prefs.ollama_model, ollama_think: desktop.prefs.ollama_think }} />
-    <section aria-label="Selecionar arquivos para a fila" onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={event => { event.preventDefault(); setDrag(false); const paths = [...event.dataTransfer.files].map(file => api().getPathForFile(file)).filter(Boolean); void addPaths(paths); }} className={`rounded-xl border-2 border-dashed p-7 text-center ${drag ? 'border-lauda-accent bg-lauda-accent/10' : 'border-lauda-line bg-lauda-surface'}`}>
-      <FileAudio aria-hidden="true" className="mx-auto mb-3 text-lauda-accent" size={30} /><h2 className="font-bold">Arraste arquivos ou uma pasta de áudio e vídeo</h2><p className="mt-1 text-xs text-lauda-inkSoft">Os arquivos entram em uma fila e são processados um por vez, neste computador.</p>
-      <div className="mt-4 flex flex-wrap justify-center gap-2"><button type="button" className={buttonClass} onClick={() => void selectFiles()}><Plus aria-hidden="true" size={14} />Selecionar arquivos</button><button type="button" className={buttonClass} onClick={() => void selectFolder()}><FolderOpen aria-hidden="true" size={14} />Adicionar pasta</button></div>
+  return <div className="mx-auto max-w-6xl space-y-3">
+    <section aria-label="Selecionar arquivos para a fila" onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={event => { event.preventDefault(); setDrag(false); const paths = [...event.dataTransfer.files].map(file => api().getPathForFile(file)).filter(Boolean); void addPaths(paths); }} className={`rounded-xl border-2 border-dashed p-4 text-center ${drag ? 'border-lauda-accent bg-lauda-accent/10' : 'border-lauda-line bg-lauda-surface'}`}>
+      <FileAudio aria-hidden="true" className="mx-auto mb-1 text-lauda-accent" size={24} /><h2 className="font-bold">Arraste arquivos ou uma pasta de áudio e vídeo</h2><p className="mt-1 text-xs text-lauda-inkSoft">Áudio e vídeo, processados neste computador.</p>
+      <div className="mt-2 flex flex-wrap justify-center gap-2"><button type="button" className={buttonClass} onClick={() => void selectFiles()}><Plus aria-hidden="true" size={14} />Selecionar arquivos</button><button type="button" className={buttonClass} onClick={() => void selectFolder()}><FolderOpen aria-hidden="true" size={14} />Adicionar pasta</button></div>
     </section>
-    {files.length > 0 && <section aria-label="Arquivos selecionados para enfileirar" className={cardClass}><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong role="status">{files.length} arquivo(s) selecionado(s)</strong><button type="button" className={buttonClass} onClick={() => setFiles([])}>Limpar seleção</button></div><ul ref={selectedListRef} className="max-h-44 overflow-auto divide-y divide-lauda-line">{files.map(file => {
+    {files.length > 0 && <section aria-label="Arquivos selecionados para enfileirar" className={cardClass}><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong role="status">{files.length} arquivo(s) selecionado(s)</strong><button type="button" className={buttonClass} onClick={() => setFiles([])}>Limpar seleção</button></div><ul ref={selectedListRef} className="max-h-24 overflow-auto divide-y divide-lauda-line">{files.map(file => {
       const baseName = file.split(/[\\/]/).pop() || file;
-      return <li className="flex items-center justify-between gap-3 py-2 text-xs" key={file}><span className="truncate select-text" title={file}>{file}</span><button type="button" className={iconButtonClass} aria-label={`Remover ${baseName}`} title={`Remover ${baseName}`} onKeyDown={event => handleLinearKeyNavigation(event, selectedListRef.current, 'button', 'vertical')} onClick={() => setFiles(old => old.filter(value => value !== file))}><X aria-hidden="true" size={14} /></button></li>;
+      return <li className="flex items-center justify-between gap-3 py-2 text-xs" key={file}><div className="min-w-0"><span className="block truncate select-text font-semibold" title={file}>{baseName}</span><span className="text-lauda-inkSoft">{fileInfo[file]?.kind || (/\.(mp3|wav|m4a|flac|aac|ogg|opus|wma|aiff|aif)$/i.test(file) ? 'Áudio' : 'Vídeo')} · {formatMediaSize(fileInfo[file]?.sizeBytes)}</span></div><button type="button" className={iconButtonClass} aria-label={`Remover ${baseName}`} title={`Remover ${baseName}`} onKeyDown={event => handleLinearKeyNavigation(event, selectedListRef.current, 'button', 'vertical')} onClick={() => setFiles(old => old.filter(value => value !== file))}><X aria-hidden="true" size={14} /></button></li>;
     })}</ul></section>}
+    <fieldset className="rounded-xl border border-lauda-line bg-lauda-paper p-3">
+      <legend className="px-1 text-sm font-bold">O que você quer fazer?</legend>
+      <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">{JOB_GOALS.map(item => <button key={item.id} type="button" aria-pressed={goal === item.id} title={item.hint} className={`${buttonClass} flex-col !items-start !gap-0 text-left ${goal === item.id ? '!border-lauda-accent !bg-lauda-accent/10' : ''}`} onClick={() => { setGoal(item.id); setForm(old => applyJobGoal(old, item.id)); }}><span>{item.label}</span><span className="text-[10px] font-normal text-lauda-inkSoft">{item.hint}</span></button>)}</div>
+    </fieldset>
     <form ref={formRef} onSubmit={event => { event.preventDefault(); void enqueue(true); }} className={cardClass}>
-      <h2 className="font-bold text-sm">Como processar os arquivos</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-bold text-sm">Como processar os arquivos</h2>
+        <div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={!files.length || !plan.length || disabled} onClick={() => void enqueue(false)}><Plus aria-hidden="true" size={14} />Adicionar à fila</button><button type="submit" className={primaryClass} disabled={!files.length || !plan.length || disabled}><Play aria-hidden="true" size={14} />Processar seleção</button></div>
+      </div>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <EnvironmentPanel compact options={{ ...form, input_path: undefined, output_dir: form.output_dir || desktop.outputDir || undefined, limits: desktop.prefs.limits, ollama_model: desktop.prefs.ollama_model, ollama_think: desktop.prefs.ollama_think }} />
+        {!!desktop.queue.items.length && <button type="button" className={buttonClass} onClick={() => { queueRef.current?.scrollIntoView({ block: 'start' }); queueRef.current?.focus({ preventScroll: true }); }}>Ver fila ({desktop.queue.items.length}){desktop.queue.running ? ' · Em andamento' : desktop.queue.paused ? ' · Pausada' : ''}</button>}
+      </div>
+      <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Uma pasta para cada trabalho."><div className="flex flex-wrap gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={`${fieldClass} min-w-0 flex-1 !w-auto`} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button><button type="button" className={buttonClass} disabled={!(form.output_dir || desktop.outputDir)} onClick={() => void openOutput()}>Abrir pasta</button></div></Field>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <Field label="Qualidade da transcrição"><select aria-label="Qualidade da transcrição" className={fieldClass} value={form.model} onChange={event => update('model', event.target.value)}>{models.map(model => <option key={model}>{model}</option>)}</select></Field>
+        <Field label="Qualidade da transcrição" hint={`Modelo: ${form.model}`}><select aria-label="Qualidade da transcrição" className={fieldClass} value={form.model} onChange={event => update('model', event.target.value)}>{models.map(model => <option key={model} value={model}>{MODEL_LABELS[model]} ({model})</option>)}</select></Field>
         <Field label="Idioma"><select className={fieldClass} value={form.language || 'auto'} onChange={event => update('language', event.target.value)}>{[['auto','Detectar automaticamente'],['pt','Português'],['en','Inglês'],['es','Espanhol'],['fr','Francês'],['de','Alemão'],['it','Italiano']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <Toggle label="Identificar quem fala" checked={form.diarize} onChange={value => update('diarize', value)} hint="Diarização com SpeechBrain ou pyannote." />
-        <Toggle label="Resumo com Ollama" checked={form.summarize} onChange={value => update('summarize', value)} hint="Usa o modelo e o endpoint definidos em Configurações." />
+        <Toggle label="Identificar quem fala" checked={form.diarize} onChange={value => update('diarize', value)} hint="Separa a transcrição por voz." />
+        <Toggle label="Resumo com Ollama" checked={form.summarize} onChange={value => update('summarize', value)} hint="Requer o serviço configurado em Configurações." />
         <Toggle label="Cenas e miniaturas" checked={form.visual} onChange={value => update('visual', value)} hint="Análise visual leve para arquivos de vídeo." />
         <Toggle label="Nome da pasta pelo assunto" checked={!!form.auto_title} onChange={value => update('auto_title', value)} hint="Ollama; usa o nome do arquivo se indisponível." />
         <Toggle label="Mover o arquivo original" checked={!!form.move_original} onChange={value => update('move_original', value)} hint="Depois do ZIP pronto, leva a mídia para a pasta do trabalho." />
         <Toggle label="Marcar tempo de cada palavra" checked={!!form.word_timestamps} onChange={value => update('word_timestamps', value)} hint="O motor DirectML avisa quando não suporta esse recurso." />
       </div>
-      <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Cada trabalho terá sua pasta e seu ZIP. O original só é movido se a opção acima estiver marcada."><div className="flex gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={fieldClass} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button></div></Field>
-      <OutputPlanPicker form={form} onChange={next => setForm(old => withPlan(old, next))} videoProfiles={videoCaps?.profiles} selectedFiles={files} />
-      {wantsVideo && (
+
+      <OutputPlanPicker form={form} onChange={next => { setGoal('custom'); setForm(old => withPlan(old, next)); }} compact videoProfiles={videoCaps?.profiles} selectedFiles={files} />
+      {wantsVideo && <details className="rounded-lg border border-lauda-line p-3"><summary className="min-h-6 cursor-pointer text-xs font-semibold">Personalizar estilo e prévia <span className="font-normal text-lauda-inkSoft">· {form.video_style ? 'Personalizado ou preset salvo' : 'Padrão'} · {form.video_style?.font_family || DEFAULT_VIDEO_STYLE.font_family}</span></summary>
         <VideoSubtitleStylePanel
           style={form.video_style ?? DEFAULT_VIDEO_STYLE}
           onChange={nextStyle => update('video_style', nextStyle)}
@@ -123,9 +149,11 @@ export const JobPage: React.FC = () => {
             setVideoLayoutError(reason);
           }}
         />
-      )}
+      </details>}
+      {wantsVideo && !videoLayoutValid && <p role="alert" className="text-xs text-lauda-danger">{videoLayoutError} Abra Personalizar estilo e prévia para ajustar.</p>}
+      {form.diarize && (<div className="space-y-2"><Field label="Preset de reunião" hint="Escolha as pessoas desta reunião. Gerencie os presets em Configurações."><select className={fieldClass} value={presetId} onChange={e => setPresetId(e.target.value)}><option value="">Sem preset</option>{presetId && !voices.library.presets.some(p => p.id === presetId) && <option value={presetId}>Preset indisponível — atualize a lista</option>}{voices.library.presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><button type="button" className={buttonClass} disabled={voices.loading} onClick={() => void voices.refresh().catch(desktop.error)}>Atualizar presets</button>{voices.error && <p role="alert" className="text-xs">{voices.error}</p>}</div>)}
       <details className="rounded-lg border border-lauda-line p-4"><summary className="cursor-pointer text-xs font-semibold">Opções avançadas e identificação de falantes</summary><div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="space-y-2"><Field label="Preset de reunião" hint="Crie pessoas e presets em Configurações. Nomes e perfis são capturados ao enfileirar; identificar vozes requer diarização e ECAPA instalado."><select className={fieldClass} value={presetId} onChange={e => setPresetId(e.target.value)}><option value="">Sem preset</option>{presetId && !voices.library.presets.some(p => p.id === presetId) && <option value={presetId}>Preset indisponível — atualize a lista</option>}{voices.library.presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><button type="button" className={buttonClass} disabled={voices.loading} onClick={() => void voices.refresh().catch(desktop.error)}>Atualizar presets</button>{voices.error && <p role="alert" className="text-xs">{voices.error}</p>}</div>
+
         <Field label="Dispositivo" hint={form.processing_profile === 'cpu_only' ? 'Definido pelo perfil Somente CPU salvo em Configurações.' : undefined}><select aria-label="Dispositivo da transcrição" className={fieldClass} disabled={form.processing_profile === 'cpu_only'} value={form.processing_profile === 'cpu_only' ? 'cpu' : form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option></select></Field>
         <Field label="Precisão numérica"><select className={fieldClass} value={form.compute_type} onChange={event => update('compute_type', event.target.value)}>{['auto','int8','int8_float16','int8_float32','float16','float32'].map(value => <option key={value}>{value}</option>)}</select></Field>
         <Field label="Inferência em lote" hint="0 usa o modo sequencial, com menor uso de memória."><input className={fieldClass} type="number" min={0} max={32} value={form.batch_size || 0} onChange={event => update('batch_size', Number(event.target.value))} /></Field>
@@ -148,9 +176,9 @@ export const JobPage: React.FC = () => {
         <Toggle label="Usar texto anterior como contexto" checked={!!form.condition_on_previous_text} onChange={value => update('condition_on_previous_text', value)} hint="Pode aumentar alucinações em gravações com ruído." />
         <div className="sm:col-span-2 lg:col-span-3"><Field label="Glossário e contexto inicial"><textarea className={fieldClass} rows={2} placeholder="Nomes próprios, siglas e termos técnicos..." value={form.initial_prompt || ''} onChange={event => update('initial_prompt', event.target.value)} /></Field></div>
       </div></details>
-      <p className="text-[11px] text-lauda-inkSoft">Cada arquivo capturará as opções deste formulário, os limites de Desempenho e o modelo Ollama atuais ao entrar na fila; mudanças futuras nas Configurações não alteram itens já enfileirados.</p>
-      <div className="flex flex-wrap justify-end gap-2"><button type="button" className={buttonClass} disabled={!files.length || !plan.length || disabled} onClick={() => void enqueue(false)}><Plus aria-hidden="true" size={14} />Adicionar à fila</button><button type="submit" className={primaryClass} disabled={!files.length || !plan.length || disabled}><Play aria-hidden="true" size={14} />Processar seleção</button></div>
+      <p className="text-[11px] text-lauda-inkSoft" title="Cada arquivo captura estas opções, os limites de Desempenho e o modelo Ollama ao entrar na fila. Alterações futuras só valem para novos itens.">As opções são salvas com cada item da fila.</p>
     </form>
+    {(desktop.queue.items.length > 0 || desktop.queue.schedule || (desktop.reconciliation && desktop.reconciliation.status !== 'ok')) && <div ref={queueRef} tabIndex={-1}><QueuePanel /></div>}
 
   </div>;
 };
