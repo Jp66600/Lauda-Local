@@ -1,7 +1,7 @@
 import React, { useId } from 'react';
 import type { Density, JobOptions, OutputDelivery, OutputPlanEntry, VideoProfileInfo } from '../types';
 import { DENSITIES, entryId, entryLabel, legacyFlags, normalizeOutputPlan, OUTPUT_CATALOG, PLAN_ORDER, planFromLegacy, planWarnings } from '../../electron/output-plan';
-import { fieldClass } from '../desktop';
+import { fieldClass, Toggle } from '../desktop';
 
 const DENSITY_LABELS: Record<Density, string> = { curta: 'Curtas (1–2 s)', equilibrada: 'Equilibradas (5–8 s)', longa: 'Blocos longos' };
 const ORDER = PLAN_ORDER;
@@ -43,10 +43,11 @@ export function describeEntry(entry: OutputPlanEntry): string {
 export const OutputPlanPicker: React.FC<{
   form: Partial<JobOptions>;
   onChange(plan: OutputPlanEntry[]): void;
+  onToggleZip?(value: boolean): void;
   videoProfiles?: VideoProfileInfo[];
   selectedFiles?: string[];
   compact?: boolean;
-}> = ({ form, onChange, videoProfiles, selectedFiles = [], compact = false }) => {
+}> = ({ form, onChange, onToggleZip, videoProfiles, selectedFiles = [], compact = false }) => {
   const plan = formPlan(form);
   const ids = new Set(plan.map(entryId));
   const summaryId = useId();
@@ -127,8 +128,9 @@ export const OutputPlanPicker: React.FC<{
     <div id={summaryId} role="status" className="rounded-lg bg-lauda-surface p-3 text-xs">
       <p className="font-semibold">O que será gerado ({plan.length} {plan.length === 1 ? 'entrega' : 'entregas'})</p>
       {plan.length > 0 ? <ul className="mt-1 list-disc pl-5">{[...plan].sort((a, b) => ORDER.indexOf(entryId(a)) - ORDER.indexOf(entryId(b))).map(entry => <li key={entryId(entry)}>{describeEntry(entry)}</li>)}</ul> : null}
-      <details className="mt-1 text-[11px] text-lauda-inkSoft"><summary className="min-h-6 cursor-pointer">Sobre a pasta e o ZIP</summary><p>O ZIP reúne as entregas de texto e legendas. Os dados para retomar e editar ficam na pasta; entram no ZIP ao selecionar Dados estruturados. Vídeos legendados ficam na pasta, fora do ZIP.</p></details>
+      <details className="mt-1 text-[11px] text-lauda-inkSoft"><summary className="min-h-6 cursor-pointer">Sobre a pasta e o ZIP</summary><p>As entregas escolhidas ficam visíveis diretamente dentro da pasta do trabalho em Lauda-Transcrições. Metadados internos ficam isolados na subpasta .lauda, e o pacote .zip só é criado quando solicitado.</p></details>
     </div>
+    {onToggleZip && <Toggle label="Criar também pacote .zip" checked={!!form.create_zip} onChange={onToggleZip} hint="Opcional para envio ou arquivamento; por padrão os arquivos já ficam visíveis diretamente na pasta do trabalho." />}
     {plan.length === 0 && <p id={errorId} role="alert" className="text-xs font-semibold text-lauda-danger">Escolha ao menos uma saída para processar.</p>}
     {warnings.length > 0 && <ul className="list-disc pl-5 text-[11px] text-lauda-inkSoft">{warnings.map(text => <li key={text}>{text}</li>)}</ul>}
   </fieldset>;

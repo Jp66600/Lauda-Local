@@ -15,6 +15,7 @@ import unicodedata
 from datetime import date, datetime
 from pathlib import Path
 
+from .config import LAUDA_META_DIRNAME, WORK_DIRNAME
 from .utils import safe_stem
 
 #: A pasta visível com um trabalho por subpasta, dentro da pasta de saída.
@@ -22,10 +23,19 @@ JOB_ROOT_DIRNAME = "Lauda-Transcrições"
 
 #: Cabe numa linha do gerenciador de arquivos com a data ao lado.
 _SLUG_MAX = 50
+_READABLE_MAX_WORDS = 14
+_READABLE_MAX_LEN = 96
 
 _NON_WORD_RE = re.compile(r"[^a-z0-9]+")
 #: AAAA-MM-DD, AAAA_MM_DD ou AAAAMMDD em qualquer lugar do nome.
 _NAME_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-_]?(\d{2})[-_]?(\d{2})(?!\d)")
+_TRAILING_DATE_RE = re.compile(r"(?:\s*[-–—]\s*|\s+)(?:\d{2}[-/]\d{2}[-/]\d{4}|\d{4}[-/]\d{2}[-/]\d{2})$")
+_WIN_INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WIN_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 
 
 def slugify_title(text: str, max_len: int = _SLUG_MAX) -> str:
@@ -86,16 +96,30 @@ def job_folder_name(title: str | None, source: Path, tags: dict[str, str] | None
 
 
 def _belongs_to(source: Path, root: Path) -> bool:
-    """A pasta onde `source` está é do trabalho dele (e não de outro)?
+    """A pasta onde `source` está é do trabalho dele (e não de outro)?"""
+    meta_dir = source.parent / LAUDA_META_DIRNAME
+    if meta_dir.is_dir():
+        own_data = meta_dir / f"{safe_stem(source.stem)}.data.json"
+        if own_data.is_file():
+            return True
+        existing_data = list(meta_dir.glob("*.data.json"))
+        if not existing_data:
+            return True
+        resolved_source = source.resolve()
+        for candidate in existing_data:
+            try:
+                dados = json.loads(candidate.read_text(encoding="utf-8"))
+                orig = (dados.get("outputs") or {}).get("original") or (dados.get("source") or {}).get("path")
+                if orig and Path(str(orig)).resolve() == resolved_source:
+                    return True
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+        return False
 
-    Sem zip, a pasta não é de ninguém. Com zip, só é dele se o `.data.json`
-    deste arquivo aponta esse zip — senão um vídeo largado ali trocaria o zip
-    de outro trabalho.
-    """
     pacote = source.parent / f"{source.parent.name}.zip"
     if not pacote.exists():
         return True
-    dados_path = root / ".arquivos" / f"{safe_stem(source.stem)}.data.json"
+    dados_path = root / WORK_DIRNAME / f"{safe_stem(source.stem)}.data.json"
     try:
         dados = json.loads(dados_path.read_text(encoding="utf-8"))
         return Path(str(dados["outputs"]["zip"])).resolve() == pacote
@@ -158,3 +182,55 @@ def subject_from_job_name(name: str) -> str:
     if re.fullmatch(r"[\d-]+", assunto):
         return assunto
     return assunto.replace("-", " ")
+
+
+def readable_file_title(
+    title: str,
+    *,
+    max_words: int = _READABLE_MAX_WORDS,
+    max_len: int = _READABLE_MAX_LEN,
+) -> str:
+    """Sanitiza um título curto (< 15 palavras) para uso legível em nomes de arquivo Windows."""
+    cleaned = unicodedata.normalize("NFC", str(title or ""))
+    cleaned = cleaned.strip().strip('"\'“”`')
+    cleaned = _WIN_INVALID_CHARS_RE.sub(" - ", cleaned)
+    cleaned = re.sub(r"\s*-\s*-\s*", " - ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .-")
+    if not cleaned:
+        return ""
+    words = cleaned.split()
+    if max_words > 0 and len(words) > max_words:
+        words = words[:max_words]
+    truncated = " ".join(words).strip(" .-")
+    if len(truncated) > max_len:
+        parts: list[str] = []
+        total = 0
+        for word in words:
+            added = len(word) + (1 if parts else 0)
+            if total + added > max_len:
+                break
+            parts.append(word)
+            total += added
+        truncated = (" ".join(parts) if parts else truncated[:max_len]).strip(" .-")
+    if truncated.upper() in _WIN_RESERVED_NAMES:
+        truncated = f"{truncated} - trabalho"
+    return truncated
+
+
+def readable_file_stem(
+    title: str,
+    date_str: str | None = None,
+    *,
+    max_words: int = _READABLE_MAX_WORDS,
+    max_len: int = _READABLE_MAX_LEN,
+) -> str:
+    """Gera o nome-base legível `<Título curto> - <DD-MM-AAAA>` para entregas na pasta."""
+    base = readable_file_title(title, max_words=max_words, max_len=max_len)
+    if not base:
+        return ""
+    if date_str:
+        base = _TRAILING_DATE_RE.sub("", base).strip(" .-")
+        if not base:
+            return ""
+        return f"{base} - {date_str}"
+    return base

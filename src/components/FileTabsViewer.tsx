@@ -9,7 +9,7 @@ import { MediaSyncPlayer, type FallbackClipState, type MediaSyncHandle } from '.
 import { computeAutoScrollTop, findActiveSegmentIndex, findActiveWordIndex } from './mediaSyncModel';
 import { computeSegmentEdits, createDraftSegments, type DraftSegment } from './transcriptEditorModel';
 
-interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean; seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null; mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null> }
+interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; suppliedDataPath?: string; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean; seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null; mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null> }
 
 export const FILE_PAGE_SIZE = 60;
 export const BLOCK_PAGE_SIZE = 100;
@@ -61,7 +61,7 @@ function PageControls({
   );
 }
 
-export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated, seekRequest, mediaControllerRef }) => {
+export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, suppliedDataPath, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated, seekRequest, mediaControllerRef }) => {
   const desktop = useDesktop();
   const scanKey = useId();
   const discardTitleId = useId();
@@ -105,7 +105,13 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [loadingFallbackClip, setLoadingFallbackClip] = useState(false);
   const [fallbackClipError, setFallbackClipError] = useState('');
   const filterKey = fileExtensions.join('|');
-  const currentDataPath = current.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
+  const fallbackSuppliedDataPath = useMemo(
+    () => suppliedDataPath || suppliedFiles?.find(file => /\.data\.json$/i.test(file.name))?.path || '',
+    [suppliedDataPath, suppliedFiles],
+  );
+  const resolveDataPath = (targetPath: string) =>
+    fallbackSuppliedDataPath || targetPath.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
+  const currentDataPath = resolveDataPath(current);
 
   async function refresh() {
     if (suppliedFiles) {
@@ -178,7 +184,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       .then(value => { if (!signal?.cancelled) setContent(value); })
       .catch(error => { if (!signal?.cancelled) desktop.error(error); })
       .finally(() => { if (!signal?.cancelled) setLoading(false); });
-    const dataPath = targetPath.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
+    const dataPath = resolveDataPath(targetPath);
     const summaryLoader: Promise<OutputDataSummary | null> = api().readOutputSummary
       ? api().readOutputSummary!(dataPath, { includeWords: true })
       : api().readFile(dataPath).then((value): OutputDataSummary => {
@@ -334,10 +340,12 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           elementOffsetHeight: target.offsetHeight,
         });
     if (nextTop === null) return;
-    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const instantScroll =
+      (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) ||
+      (typeof document !== 'undefined' && (document.visibilityState === 'hidden' || !document.hasFocus()));
     ignoreScrollUntilRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 550;
     if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top: nextTop, behavior: reducedMotion ? 'auto' : 'smooth' });
+      container.scrollTo({ top: nextTop, behavior: instantScroll ? 'auto' : 'smooth' });
     } else {
       container.scrollTop = nextTop;
     }
@@ -412,7 +420,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     <div className="flex flex-wrap gap-3"><input aria-label="Buscar resultado" placeholder="Procurar por trabalho..." className={`${fieldClass} min-w-48 flex-1`} value={search} onChange={event => setSearch(event.target.value)} /><button type="button" className={buttonClass} disabled={loading} onClick={() => runWithUnsavedGuard(() => void refresh())}><RefreshCw aria-hidden="true" size={14} className={loading ? 'animate-spin' : ''} />Atualizar</button></div>
     <p className="break-all text-[11px] text-lauda-inkSoft select-text">Pasta: {outputDir || 'Escolha uma pasta em Novo trabalho.'}</p>
     <PageControls page={safeFilePage} totalItems={visible.length} pageSize={FILE_PAGE_SIZE} unit="arquivos" onChange={setFilePage} />
-    <div ref={fileListRef} role="group" aria-label="Arquivos de resultado disponíveis" className="flex max-h-40 flex-wrap gap-2 overflow-auto p-0.5">{pagedFiles.map(file => <button type="button" key={file.path} aria-pressed={file.path === current} onKeyDown={event => handleLinearKeyNavigation(event, fileListRef.current, 'button', 'both')} className={`${buttonClass} max-w-sm truncate ${file.path === current ? '!border-lauda-accent !text-lauda-accent' : ''}`} title={file.path} onClick={() => runWithUnsavedGuard(() => { setMode('structured'); setCurrent(file.path); })}>{file.relativePath?.split(/[\\/]/).filter(part => part !== '.arquivos').join(' / ') || file.name}</button>)}</div>
+    <div ref={fileListRef} role="group" aria-label="Arquivos de resultado disponíveis" className="flex max-h-40 flex-wrap gap-2 overflow-auto p-0.5">{pagedFiles.map(file => <button type="button" key={file.path} aria-pressed={file.path === current} onKeyDown={event => handleLinearKeyNavigation(event, fileListRef.current, 'button', 'both')} className={`${buttonClass} max-w-sm truncate ${file.path === current ? '!border-lauda-accent !text-lauda-accent' : ''}`} title={file.path} onClick={() => runWithUnsavedGuard(() => { setMode('structured'); setCurrent(file.path); })}>{file.relativePath?.split(/[\\/]/).filter(part => part !== '.arquivos' && part !== '.lauda').join(' / ') || file.name}</button>)}</div>
     {!selected ? <div className={`${cardClass} py-12 text-center text-xs text-lauda-inkSoft`}><FileText aria-hidden="true" className="mx-auto mb-3" />{loading ? <span role="status">Lendo a pasta...</span> : emptyMessage}</div> : <>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong className="break-all">{selected.name}</strong><div className="flex flex-wrap gap-2">{(isSubtitle || isTranscript) && <button type="button" className={buttonClass} onClick={() => runWithUnsavedGuard(() => setMode(value => value === 'text' ? 'structured' : 'text'))}>{mode === 'text' ? 'Ver blocos' : 'Ver texto'}</button>}{canEdit && <button type="button" className={`${buttonClass} ${mode === 'edit' ? '!border-lauda-accent !text-lauda-accent' : ''}`} aria-pressed={mode === 'edit'} onClick={() => { if (mode === 'edit') runWithUnsavedGuard(() => setMode('structured')); else setMode('edit'); }}><Pencil aria-hidden="true" size={13} />Editar</button>}{hasVideoOutput && mediaAvailable && currentDataPath.endsWith('.data.json') && <button type="button" className={buttonClass} disabled={Boolean(desktop.task || desktop.queue.activeId || desktop.queue.running)} title="Regenera somente o vídeo legendado a partir do texto e estilo atuais, sem refazer transcrição." onClick={() => act(async () => { const outputDirTarget = desktop.outputDir || desktop.prefs.options.output_dir || ''; await api().enqueueJobs([{ model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada', ...defaults.options, ...desktop.prefs.options, input_path: currentDataPath, output_dir: outputDirTarget, postprocess_from: currentDataPath, retry_video: true, retry_outputs: false, auto_title: false, move_original: false, ...(videoPlanEntries.length ? { output_plan: videoPlanEntries } : {}) } as JobOptions]); await api().startQueue(); setMessage('Re-renderização do vídeo legendado iniciada na fila.'); })}>Regerar vídeo legendado</button>}<button type="button" className={buttonClass} disabled={!content} onClick={() => act(async () => { await api().copyText(content); setMessage('Texto copiado.'); })}><Copy aria-hidden="true" size={13} />Copiar</button><button type="button" className={buttonClass} onClick={() => act(() => api().openPath(current))}>Abrir arquivo</button><button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(current))}><FolderOpen aria-hidden="true" size={13} />Mostrar na pasta</button>{zip && <button type="button" className={buttonClass} onClick={() => act(() => api().revealPath(zip))}>Mostrar ZIP</button>}</div></div>
       {!allowBackfill && message && <p role="status" className="text-xs text-lauda-accent">{message}</p>}
@@ -526,7 +534,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
                 setAutoFollow(false);
               }
             }}
-            className="min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-5 select-text"
+            className="relative min-h-80 max-h-[65vh] overflow-auto rounded-xl border border-lauda-line bg-lauda-paper p-5 select-text"
           >
             {loading ? <p role="status" className="text-xs text-lauda-inkSoft">Carregando conteúdo...</p> : mode === 'structured' && isSubtitle && cues.length ? <table className="w-full text-left text-xs"><caption className="sr-only">Legendas de {selected.name}</caption><thead><tr className="border-b border-lauda-line"><th scope="col" className="p-2">Tempo</th><th scope="col" className="p-2">Legenda</th></tr></thead><tbody>{pagedCues.map((cue, index) => <tr key={`${contentPage}-${index}`} className="border-b border-lauda-line"><td className="w-64 whitespace-nowrap p-3 font-mono text-lauda-inkSoft"><span aria-hidden="true">{cue.time}</span><span className="sr-only">{formatSpokenSubtitleRange(cue.time)}</span></td><td className="whitespace-pre-wrap p-3 leading-relaxed">{cue.text}</td></tr>)}</tbody></table> : mode === 'structured' && isTranscript && segments.length ? <ol aria-label={`Trechos da transcrição de ${selected.name}`} className="space-y-4">{pagedSegments.map(({ segment, index: segIndex }) => {
               const isActive = activeSegmentIndex === segIndex;

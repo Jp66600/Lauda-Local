@@ -578,6 +578,21 @@ def _section_visual(result: JobResult) -> list[str]:
     return lines
 
 
+def _visible_output_folder(result: JobResult) -> str:
+    if result.outputs.get("zip"):
+        return str(Path(result.outputs["zip"]).parent)
+    for key, value in result.outputs.items():
+        if key not in ("data.json", "original") and value:
+            return str(Path(value).parent)
+    data_path = result.outputs.get("data.json")
+    if data_path:
+        parent = Path(data_path).parent
+        if parent.name in (".lauda", ".arquivos"):
+            return str(parent.parent)
+        return str(parent)
+    return "."
+
+
 def _section_footer(result: JobResult) -> list[str]:
     lines = _section(9, "Rodapé")
     lines.append("  Arquivos gerados")
@@ -602,9 +617,7 @@ def _section_footer(result: JobResult) -> list[str]:
 
     lines += [
         "",
-        _kv("Pasta de saída", str(Path(
-            result.outputs.get("zip") or next(iter(result.outputs.values()), ".")
-        ).parent)),
+        _kv("Pasta de saída", _visible_output_folder(result)),
         _kv("Modelos", result.processing.model_path or "—"),
         "",
         "  Erros parciais",

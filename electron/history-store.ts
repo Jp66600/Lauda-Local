@@ -17,7 +17,7 @@ const MAX_IMPORT_FILE_BYTES = 20_000_000;
 
 const KNOWN_ENTRY_FIELDS = new Set([
   'finished_at', 'file_name', 'subject', 'input_path', 'output_dir',
-  'report_path', 'transcript_path', 'status', 'detail', 'duration',
+  'report_path', 'transcript_path', 'data_path', 'status', 'detail', 'duration',
   'model', 'device', 'realtime_factor', 'coverage', 'gaps',
   'gap_seconds', 'failures', 'summarized', 'confidence',
   'name', 'path', 'processed_at', 'duration_seconds',

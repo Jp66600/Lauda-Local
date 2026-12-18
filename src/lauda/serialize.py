@@ -82,6 +82,8 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
         "partial_failures": list(result.partial_failures),
         "outputs": dict(result.outputs),
         "deliveries": [dict(item) for item in result.deliveries],
+        "subject": result.subject,
+        "file_stem": result.file_stem,
     }
 
 
@@ -243,6 +245,13 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         ):
             raise ValueError("Resultado JSON inválido: deliveries.")
 
+    subject = payload.get("subject", "")
+    if type(subject) is not str:
+        raise ValueError("Resultado JSON inválido: subject deve ser string.")
+    file_stem = payload.get("file_stem", "")
+    if type(file_stem) is not str:
+        raise ValueError("Resultado JSON inválido: file_stem deve ser string.")
+
     return JobResult(
         source=_build(SourceInfo, _expect_dict(payload.get("source"), "source")),
         probe=probe,
@@ -259,6 +268,8 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         outputs=dict(outputs),
         asr_reviews=_expect_list(payload.get("asr_reviews"), "asr_reviews"),
         deliveries=[dict(item) for item in deliveries],
+        subject=subject,
+        file_stem=file_stem,
     )
 
 

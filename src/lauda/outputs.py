@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .config import LAUDA_META_DIRNAME, WORK_DIRNAME
 from .cues import DEFAULT_DENSITY
 from .video_subtitle import KNOWN_VIDEO_PROFILE_IDS
 
@@ -259,17 +260,28 @@ def notify(callback: Callable[..., Any] | None, outputs: dict[str, str], deliver
         callback(dict(outputs))
 
 
+def is_direct_layout(paths: OutputPaths) -> bool:
+    return paths.visible_dir is not None or paths.base_dir.name == LAUDA_META_DIRNAME
+
+
 def _path_for(paths: OutputPaths, key: str) -> Path:
+    direct = is_direct_layout(paths)
+    visible = paths.effective_visible_dir
+    fstem = paths.effective_file_stem
     if key.startswith("speech."):
-        return paths.base_dir / f"{paths.stem}.falas.{key.split('.', 1)[1]}"
+        fmt = key.split(".", 1)[1]
+        if direct and fmt in ("docx", "pdf", "md", "csv"):
+            return visible / f"{fstem}.{fmt}"
+        return visible / f"{fstem}.falas.{fmt}"
     if key.startswith("video."):
         fmt = key.split(".", 1)[1]
-        visible_dir = paths.job_dir or (paths.base_dir.parent if paths.base_dir.name == ".arquivos" else paths.base_dir)
-        return visible_dir / f"{paths.stem}.legendado.{fmt}"
+        video_dir = paths.job_dir or (paths.base_dir.parent if paths.base_dir.name == WORK_DIRNAME else paths.base_dir)
+        return video_dir / f"{fstem}.legendado.{fmt}"
+    if key == "data.json":
+        return (visible / f"{fstem}.dados.json") if direct else paths.data_json
     return {
         "report.txt": paths.report_txt,
         "transcript.txt": paths.transcript_txt,
-        "data.json": paths.data_json,
         "subtitles.srt": paths.srt,
         "subtitles.vtt": paths.vtt,
     }[key]
@@ -316,10 +328,12 @@ def export(
     from .subtitles import write_srt, write_vtt
 
     paths.base_dir.mkdir(parents=True, exist_ok=True)
+    paths.effective_visible_dir.mkdir(parents=True, exist_ok=True)
     before = {item.get("id"): dict(item) for item in previous or [] if isinstance(item, dict)}
     outputs = dict(result.outputs) if only is not None else {}
     deliveries: list[dict[str, Any]] = []
     failures: list[str] = []
+    write_visible_data_json: Path | None = None
     for entry in plan:
         key = entry_id(entry)
         target = _path_for(paths, key)
@@ -337,6 +351,8 @@ def export(
         if key == "data.json":
             # Gravado depois, junto do JSON interno.
             deliveries.append({**base, "status": "done", "path": str(target)})
+            if is_direct_layout(paths):
+                write_visible_data_json = target
             continue
         if entry["content"] == "video" and not result.probe.has_video:
             outputs.pop(out_key, None)
@@ -410,6 +426,18 @@ def export(
         failure for failure in result.partial_failures if not failure.startswith("Saída ")
     ] + failures
     write_json(paths.data_json, result)
+    if write_visible_data_json is not None:
+        try:
+            write_json(write_visible_data_json, result)
+        except Exception as exc:
+            log.warning("Saída data.json visível falhou: %s", exc)
+            for item in deliveries:
+                if item.get("id") == "data.json":
+                    item["status"] = "failed"
+                    item["error"] = str(exc)[:1000] or type(exc).__name__
+                    item.pop("path", None)
+            result.partial_failures.append(f"Saída {label('data.json')}: falhou ({exc}).")
+            write_json(paths.data_json, result)
     return deliveries
 
 

@@ -16,7 +16,7 @@ const MAX_COPY_TEXT_CHARS = 10_000_000;
 
 const MODEL_CHOICES = new Set(['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo', 'distil-large-v3']);
 const OPTION_STRINGS = new Set(['input_path', 'output_dir', 'model', 'language', 'device', 'compute_type', 'initial_prompt', 'diarize_backend', 'models_dir', 'ollama_host', 'ollama_model', 'ollama_fallback_model', 'ollama_think', 'subtitle_density', 'ollama_device', 'processing_profile', 'postprocess_from']);
-const OPTION_BOOLEANS = new Set(['diarize', 'force_num_speakers', 'visual', 'summarize', 'auto_title', 'move_original', 'vad', 'word_timestamps', 'write_txt', 'write_transcript', 'write_json', 'write_srt', 'write_vtt', 'condition_on_previous_text', 'ollama_allow_fallback', 'ollama_unload']);
+const OPTION_BOOLEANS = new Set(['diarize', 'force_num_speakers', 'visual', 'summarize', 'auto_title', 'ai_file_naming', 'create_zip', 'move_original', 'vad', 'word_timestamps', 'write_txt', 'write_transcript', 'write_json', 'write_srt', 'write_vtt', 'condition_on_previous_text', 'ollama_allow_fallback', 'ollama_unload']);
 const OPTION_RANGES: Record<string, [number, number]> = {
   beam_size: [1, 20],
   temperature: [0, 2],
@@ -70,7 +70,7 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
-const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'rename-job']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
   backfill: new Set(['output_dir', 'data_path', 'formats', 'density']),
@@ -79,6 +79,7 @@ const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'plan-migration': new Set(['old_root', 'new_root', 'media_dirs', 'auto_title', 'move_original', 'options']),
   'apply-migration': new Set(['planToken']),
   'edit-transcript': new Set(['data_path', 'expected_segment_count', 'edits', 'speaker_renames', 'include_vtt', 'density']),
+  'rename-job': new Set(['data_path', 'title', 'use_ai', 'options']),
 };
 
 function cloneDefined<T extends Record<string, any>>(data: T): T {
@@ -544,6 +545,23 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
   assertMaxJsonBytes(payload, maxBytes, 'Payload da operação excede o tamanho permitido.');
   assertKnownKeys(payload, ALLOWED_TASK_PAYLOAD_KEYS[typedAction], `operação ${typedAction}`);
   if (typedAction === 'voice-profiles') return { action: typedAction, payload: parseVoiceTask(payload) };
+
+  if (typedAction === 'rename-job') {
+    const dataPath = parseAbsolutePath(payload.data_path, 'data_path');
+    if (!dataPath.toLowerCase().endsWith('.data.json')) {
+      throw new Error('Caminho inválido: esperado arquivo .data.json.');
+    }
+    const out: Record<string, unknown> = { data_path: dataPath };
+    if (payload.use_ai !== undefined) out.use_ai = parseBoolean(payload.use_ai, 'use_ai');
+    if (payload.title !== undefined) {
+      out.title = string(payload.title, 'title', 256, { singleLine: true }).trim();
+    }
+    if (!out.use_ai && (!out.title || typeof out.title !== 'string')) {
+      throw new Error('Informe um título ou solicite geração por IA.');
+    }
+    if (payload.options !== undefined) out.options = parseOptions(payload.options, true);
+    return { action: typedAction, payload: out };
+  }
 
   if (typedAction === 'backfill') {
     const out: Record<string, unknown> = { output_dir: parseAbsolutePath(payload.output_dir, 'output_dir') };

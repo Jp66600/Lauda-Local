@@ -12,7 +12,14 @@ import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 import { formPlan, OutputPlanPicker, withPlan } from '../components/OutputPlanPicker';
 import { VideoSubtitleStylePanel } from '../components/VideoSubtitleStylePanel';
 import { parseSpeakerHintsInput } from '../components/queueState';
+import { NEW_PROFILE_DEFAULT_PLAN } from '../../electron/output-plan';
 import { DEFAULT_VIDEO_STYLE } from '../../electron/video-style';
+
+const isUntouchedNewDefaultPlan = (entries: JobOptions['output_plan']): boolean => {
+  if (!Array.isArray(entries) || entries.length !== NEW_PROFILE_DEFAULT_PLAN.length) return false;
+  const ids = entries.map(entry => `${entry.content}.${entry.format}`).sort();
+  return ids[0] === 'subtitles.srt' && ids[1] === 'transcript.txt';
+};
 
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
 
@@ -60,7 +67,21 @@ export const JobPage: React.FC = () => {
     }).catch(() => {});
     return () => { active = false; };
   }, []);
-  const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => { setGoal('custom'); setForm(old => ({ ...old, [key]: value })); };
+  const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => {
+    setGoal('custom');
+    setForm(old => {
+      const next = { ...old, [key]: value };
+      if (key === 'diarize' && value === true && isUntouchedNewDefaultPlan(old.output_plan)) {
+        const upgraded = (old.output_plan ?? []).map(entry =>
+          entry.content === 'transcript' && entry.format === 'txt'
+            ? { content: 'speech' as const, format: 'txt', options: { times: true, speakers: true } }
+            : entry,
+        );
+        return withPlan(next, upgraded);
+      }
+      return next;
+    });
+  };
   useEffect(() => {
     if (!desktop.focusQueueToken) return;
     requestAnimationFrame(() => {
@@ -263,7 +284,7 @@ export const JobPage: React.FC = () => {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Toggle label="Identificar quem fala" checked={form.diarize} onChange={value => update('diarize', value)} hint="Separa a transcrição por voz." />
           <Toggle label="Cenas e miniaturas" checked={form.visual} onChange={value => update('visual', value)} hint="Análise visual leve para arquivos de vídeo." />
-          <Toggle label="Mover o arquivo original" checked={!!form.move_original} onChange={value => update('move_original', value)} hint="Depois do ZIP pronto, leva a mídia para a pasta do trabalho." />
+          <Toggle label="Mover o arquivo original" checked={!!form.move_original} onChange={value => update('move_original', value)} hint="Depois das saídas prontas, leva a mídia para a pasta do trabalho." />
           <Toggle label="Marcar tempo de cada palavra" checked={!!form.word_timestamps} onChange={value => update('word_timestamps', value)} hint="O motor DirectML avisa quando não suporta esse recurso." />
         </div>
       </div>
@@ -276,11 +297,12 @@ export const JobPage: React.FC = () => {
           </div>
           {desktop.navigate && <button type="button" className={buttonClass} onClick={() => desktop.navigate?.('settings')}>Configurar Ollama</button>}
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Toggle label="Resumo com Ollama" checked={form.summarize} onChange={value => update('summarize', value)} hint="Motor separado da transcrição; usa o modelo configurado em Configurações." />
           <Toggle label="Nome da pasta pelo assunto" checked={!!form.auto_title} onChange={value => update('auto_title', value)} hint="Ollama; usa o nome do arquivo se indisponível." />
+          <Toggle label="Nomear arquivos com título gerado por IA (< 15 palavras)" checked={!!form.ai_file_naming} onChange={value => update('ai_file_naming', value)} hint="Gera nomes legíveis nos arquivos visíveis mantendo o original intacto." />
         </div>
-        {(form.summarize || form.auto_title) && ollamaFit?.warning && (
+        {(form.summarize || form.auto_title || form.ai_file_naming) && ollamaFit?.warning && (
           <div role="status" data-testid="ollama-vram-warning" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-xs">
             <p className="min-w-0 flex-1 text-lauda-ink">{ollamaFit.warning}{ollamaRecs?.recommended_model ? ` Recomendado: ${ollamaRecs.recommended_model}.` : ''}</p>
             {desktop.navigate && <button type="button" className={buttonClass} onClick={() => desktop.navigate?.('settings')}>Escolher modelo compatível</button>}
@@ -288,7 +310,7 @@ export const JobPage: React.FC = () => {
         )}
       </div>
 
-      <OutputPlanPicker form={form} onChange={next => { setGoal('custom'); setForm(old => withPlan(old, next)); }} compact videoProfiles={videoCaps?.profiles} selectedFiles={files} />
+      <OutputPlanPicker form={form} onChange={next => { setGoal('custom'); setForm(old => withPlan(old, next)); }} onToggleZip={value => update('create_zip', value)} compact videoProfiles={videoCaps?.profiles} selectedFiles={files} />
       {wantsVideo && <details className="rounded-lg border border-lauda-line p-3"><summary className="min-h-6 cursor-pointer text-xs font-semibold">Personalizar estilo e prévia <span className="font-normal text-lauda-inkSoft">· {form.video_style ? 'Personalizado ou preset salvo' : 'Padrão'} · {form.video_style?.font_family || DEFAULT_VIDEO_STYLE.font_family}</span></summary>
         <VideoSubtitleStylePanel
           style={form.video_style ?? DEFAULT_VIDEO_STYLE}

@@ -237,7 +237,7 @@ export function formatCapturedOptions(options: JobOptions): string {
   if (options.language && options.language !== 'auto') parts.push(`idioma ${options.language}`);
   if (options.diarize) parts.push('diarização');
   if (options.summarize) parts.push(options.ollama_model ? `resumo (${options.ollama_model})` : 'resumo');
-  if (options.auto_title) parts.push(!options.summarize && options.ollama_model ? `título (${options.ollama_model})` : 'título');
+  if (options.auto_title || options.ai_file_naming) parts.push(!options.summarize && options.ollama_model ? `título (${options.ollama_model})` : 'título');
   if (options.limits) parts.push(`CPU ${options.limits.cpu_percent}% / GPU ${options.limits.gpu_percent}%`);
   if (options.speaker_hints?.length) parts.push(`${options.speaker_hints.length} falante(s) esperados`);
   if (options.meeting_preset?.name) parts.push(`preset ${options.meeting_preset.name}`);
@@ -266,13 +266,13 @@ export function buildStageSteps(options: JobOptions | undefined, activeStage: st
   if (options?.retry_video || options?.retry_outputs) {
     steps.push({ key: 'outputs', label: 'Saídas' });
   } else if (options?.postprocess_from) {
-    if (options.summarize || options.auto_title) steps.push({ key: 'summarize', label: 'Resumo' });
+    if (options.summarize || options.auto_title || options.ai_file_naming) steps.push({ key: 'summarize', label: 'Resumo' });
     steps.push({ key: 'outputs', label: 'Saídas' });
   } else {
     steps.push({ key: 'audio', label: 'Áudio' });
     steps.push({ key: 'asr', label: 'Transcrição' });
     if (options?.diarize) steps.push({ key: 'diarize', label: 'Falantes' });
-    if (options?.summarize || options?.auto_title) steps.push({ key: 'summarize', label: 'Resumo' });
+    if (options?.summarize || options?.auto_title || options?.ai_file_naming) steps.push({ key: 'summarize', label: 'Resumo' });
     steps.push({ key: 'outputs', label: 'Saídas' });
   }
 

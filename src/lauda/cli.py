@@ -175,6 +175,14 @@ def run_command(
         True, "--titulo-auto/--sem-titulo-auto",
         help="Nomear a pasta do trabalho pelo assunto (Ollama local).",
     ),
+    nome_ia: bool = typer.Option(
+        False, "--nome-ia/--sem-nome-ia",
+        help="Nomear arquivos com título gerado por IA (< 15 palavras).",
+    ),
+    criar_zip: bool = typer.Option(
+        False, "--zip/--sem-zip",
+        help="Criar também pacote .zip na pasta do trabalho.",
+    ),
     cpu: int = typer.Option(
         100, "--cpu", min=10, max=100, help="Limite de CPU em % (vira nº de threads)."
     ),
@@ -257,6 +265,8 @@ def run_command(
             summarize=summarize,
             ollama_think=think if think is not None else os.environ.get("OLLAMA_THINK", "off"),
             auto_title=titulo_auto,
+            ai_file_naming=nome_ia,
+            create_zip=criar_zip,
             move_original=mover_original,
             top_words=top_words,
             keep_temp=keep_temp,

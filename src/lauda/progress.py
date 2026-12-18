@@ -146,7 +146,7 @@ class StageScale:
             post_weights: dict[str, float] = {}
             if options.summarize:
                 post_weights["summarize"] = 0.70
-            if options.auto_title:
+            if options.auto_title or options.ai_file_naming:
                 post_weights["title"] = 0.25
             post_weights["render"] = 0.05
             return cls._normalize(post_weights, start=0.0)
@@ -170,7 +170,7 @@ class StageScale:
             weights["visual"] = _BASE_WEIGHTS["visual"]
         if options.summarize:
             weights["summarize"] = _BASE_WEIGHTS["summarize"]
-        if options.auto_title:
+        if options.auto_title or options.ai_file_naming:
             weights["title"] = _BASE_WEIGHTS["title"]
         weights["render"] = _BASE_WEIGHTS["render"]
         if wants_video:

@@ -30,6 +30,8 @@ export const ResultsPage: React.FC = () => {
   const [dirty, setDirty] = useState(false);
   const [pendingWork, setPendingWork] = useState<string | null>(null);
   const [seekRequest, setSeekRequest] = useState<{ seconds: number; token: number } | null>(null);
+  const [renameTitle, setRenameTitle] = useState('');
+  const [renaming, setRenaming] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const tabs = useRef<HTMLElement>(null);
   const generation = useRef(0);
@@ -70,6 +72,9 @@ export const ResultsPage: React.FC = () => {
     if (selected?.dataPath) void api().readOutputSummary?.(selected.dataPath).then(value => { if (!cancelled) setSummary(value); }).catch(desktop.error);
     return () => { cancelled = true; };
   }, [selected?.id, selected?.dataPath, selected?.artifacts]);
+  useEffect(() => {
+    setRenameTitle(summary?.title || selected?.title || '');
+  }, [summary?.title, selected?.id, selected?.title]);
   const speakerStats = useMemo(() => {
     const stats = new Map<string, number>();
     for (const segment of summary?.segments || []) { const name = segment.speaker || 'Fala'; stats.set(name, (stats.get(name) || 0) + Math.max(0, segment.end - segment.start)); }
@@ -90,6 +95,35 @@ export const ResultsPage: React.FC = () => {
     if (selected?.dataPath) setSummary(await api().readOutputSummary!(selected.dataPath));
   }
   const act = (fn: () => Promise<unknown>) => { void fn().catch(desktop.error); };
+  const selectedWorkFolder = useMemo(() => {
+    if (!selected) return '';
+    if (selected.dataPath && /[\\/]\.lauda[\\/][^\\/]+$/i.test(selected.dataPath)) return selected.id;
+    const visible = selected.artifacts.find(f => !/[\\/]\.(?:arquivos|lauda)[\\/]/i.test(f.path));
+    if (visible) return visible.path.replace(/[\\/][^\\/]+$/, '');
+    return selectedRoot;
+  }, [selected, selectedRoot]);
+  async function applyJobRename(useAi: boolean) {
+    if (!selected?.dataPath) return;
+    setRenaming(true);
+    try {
+      const result = await desktop.runTask('rename-job', {
+        data_path: selected.dataPath,
+        use_ai: useAi,
+        ...(useAi ? {} : { title: renameTitle.trim() }),
+      });
+      if (!result.ok) {
+        setMessage(String(result.error || 'Não foi possível renomear o trabalho.'));
+        return;
+      }
+      setMessage(String(result.message || 'Título aplicado.'));
+      await refresh();
+      await reloadSummary();
+    } catch (error) {
+      desktop.error(error);
+    } finally {
+      setRenaming(false);
+    }
+  }
   async function retry(video = false) {
     if (!selected?.dataPath) return;
     await api().enqueueJobs([{ ...defaults.options, ...desktop.prefs.options, input_path: selected.dataPath, output_dir: selectedRoot, postprocess_from: selected.dataPath, retry_outputs: !video, retry_video: video, auto_title: false, move_original: false, ...(video && summary?.videoPlanEntries?.length ? { output_plan: summary.videoPlanEntries } : {}) } as JobOptions]);
@@ -106,7 +140,32 @@ export const ResultsPage: React.FC = () => {
         {!filtered.length && <p className="text-xs">Nenhum trabalho encontrado. Escolha a pasta de saída em Novo trabalho ou processe um arquivo.</p>}
       </section>
       {selected && <article aria-label={`Trabalho ${selected.title}`} className="min-w-0 space-y-4">
-        <h2 className="text-lg font-bold">{summary?.title || selected.title}</h2><p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · {selected.status}</p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-bold">{summary?.title || selected.title}</h2>
+            <p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · {selected.status}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {selectedWorkFolder && <button type="button" className={buttonClass} onClick={() => act(() => api().openPath(selectedWorkFolder))}>Abrir pasta do trabalho</button>}
+          </div>
+        </div>
+        {selected.dataPath && (
+          <details className="rounded-lg border border-lauda-line bg-lauda-surface/50 p-3 text-xs">
+            <summary className="cursor-pointer font-semibold">Renomear arquivos / título por IA (&lt; 15 palavras)</summary>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                aria-label="Novo título do trabalho"
+                className={`${fieldClass} min-w-48 flex-1 !py-1.5 !text-xs`}
+                placeholder="Ex.: Alinhamento de entregas Dashfull e Lybber"
+                value={renameTitle}
+                onChange={e => setRenameTitle(e.target.value)}
+              />
+              <button type="button" className={buttonClass} disabled={busy || renaming || !renameTitle.trim()} onClick={() => void applyJobRename(false)}>Aplicar título</button>
+              <button type="button" className={primaryClass} disabled={busy || renaming} onClick={() => void applyJobRename(true)}>Gerar título por IA (&lt; 15 palavras)</button>
+            </div>
+            <p className="mt-1 text-[11px] text-lauda-inkSoft">Atualiza os arquivos gerados e o registro no Hub, mantendo o arquivo de mídia original intacto.</p>
+          </details>
+        )}
         <nav ref={tabs} aria-label="Seções do trabalho" role="tablist" className="flex flex-wrap gap-2">{TABS.map((label, index) => <button key={label} id={`${scanKey}-tab-${index}`} aria-controls={`${scanKey}-panel-${index}`} role="tab" aria-selected={tab === index} tabIndex={tab === index ? 0 : -1} className={`${buttonClass} ${tab === index ? '!border-lauda-accent' : ''}`} onClick={() => setTab(index)} onKeyDown={event => { handleLinearKeyNavigation(event, tabs.current, 'button', 'horizontal'); const all = [...tabs.current!.querySelectorAll('button')]; const focused = all.indexOf(document.activeElement as HTMLButtonElement); if (focused >= 0) setTab(focused); }}>{label}</button>)}</nav>
         {[0,1,2,3].map(index => <section key={`${selected.id}-${index}`} id={`${scanKey}-panel-${index}`} role="tabpanel" aria-labelledby={`${scanKey}-tab-${index}`} hidden={tab !== index}>
           {index === 0 && <div className="space-y-4">
@@ -114,10 +173,10 @@ export const ResultsPage: React.FC = () => {
             {summary?.warnings?.map((warning,i) => <p role="status" key={i}>{warning}</p>)}
             <section className={cardClass}><h3 className="font-bold">Resumo</h3><p className="whitespace-pre-wrap text-sm select-text">{summary?.summary?.summary || 'Este trabalho não possui resumo disponível.'}</p>{(['topics','action_items','quotes'] as const).map((key,i) => <div key={key}><h4 className="font-semibold text-sm">{['Tópicos','Itens de ação','Citações'][i]}</h4><ul className="list-disc pl-5 text-sm">{summary?.summary?.[key]?.map((text,j) => <li key={j}>{text}</li>)}</ul></div>)}</section>
             <section className={cardClass}><h3 className="font-bold">Falantes</h3>{speakerStats.map(([name,seconds]) => <p key={name} className="text-sm">{name}: {formatSpokenDuration(seconds)}</p>)}<button className={buttonClass} onClick={() => setTab(1)}>Nomear falantes deste vídeo</button></section>
-            <details className={cardClass}><summary className="cursor-pointer text-sm font-bold">Laudo técnico</summary><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} fileExtensions={REPORT} emptyMessage="Laudo técnico não disponível." /></details>
+            <details className={cardClass}><summary className="cursor-pointer text-sm font-bold">Laudo técnico</summary><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={REPORT} emptyMessage="Laudo técnico não disponível." /></details>
           </div>}
-          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
-          {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} /><details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); setMessage(String(result.message || result.error || 'Operação concluída.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
+          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
+          {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} /><details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); setMessage(String(result.message || result.error || 'Operação concluída.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
           {index === 3 && <section className={cardClass}>
             <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(() => retry())}>Repetir saídas que faltaram</button><button className={buttonClass} disabled={busy || !selected.dataPath || !summary?.mediaAvailable} onClick={() => act(() => retry(true))}>Regerar vídeo</button><button className={buttonClass} onClick={() => desktop.navigate?.('video')}>Editor de vídeo</button></div>
             <ul className="divide-y divide-lauda-line">{selected.artifacts.map(file => <li key={file.path} className="flex flex-wrap items-center gap-2 py-2 text-xs"><span className="min-w-0 flex-1 break-all">{file.name}</span><button className={buttonClass} aria-label={`Abrir ${file.name}`} onClick={() => act(() => api().openPath(file.path))}>Abrir</button><button className={buttonClass} aria-label={`Mostrar ${file.name} na pasta`} onClick={() => act(() => api().revealPath(file.path))}>Mostrar na pasta</button></li>)}</ul>

@@ -9,7 +9,8 @@ export interface JobOptions {
   speaker_threshold?: number; diarize_backend?: string; summarize: boolean; visual: boolean;
   subtitle_density: Density; initial_prompt?: string; vad?: boolean; word_timestamps?: boolean;
   batch_size?: number; condition_on_previous_text?: boolean; write_txt?: boolean; write_transcript?: boolean;
-  write_json?: boolean; write_srt?: boolean; write_vtt?: boolean; auto_title?: boolean; move_original?: boolean;
+  write_json?: boolean; write_srt?: boolean; write_vtt?: boolean; auto_title?: boolean;
+  ai_file_naming?: boolean; create_zip?: boolean; move_original?: boolean;
   ollama_model?: string; ollama_fallback_model?: string; ollama_host?: string; ollama_think?: ThinkLevel;
   processing_profile?: 'auto' | 'cpu_only'; ollama_device?: 'auto' | 'cpu'; cpu_threads?: number;
   ollama_num_ctx?: number; ollama_timeout?: number; ollama_title_timeout?: number; ollama_retries?: number;
@@ -225,6 +226,7 @@ export interface OutputDiarizationSummary {
 }
 export interface OutputDataSummary {
   title?: string;
+  file_stem?: string;
   duration?: number;
   summary?: { available: boolean; summary: string; topics: string[]; action_items: string[]; quotes: string[] };
   warnings?: string[];
@@ -294,7 +296,7 @@ export interface LogsResponse {
 export interface HistoryItem {
   name: string; path: string; output_dir: string; processed_at: string; duration_seconds?: number;
   language?: string; model: string; device: string; status: string; detail?: string;
-  coverage?: number; confidence?: number; realtime_factor?: number; report_path?: string; transcript_path?: string;
+  coverage?: number; confidence?: number; realtime_factor?: number; report_path?: string; transcript_path?: string; data_path?: string;
 }
 export type HistoryImportMode = 'merge' | 'replace';
 export interface HistoryExportBundle {
@@ -481,7 +483,7 @@ export interface QueueState {
   stopped?: boolean;
   scheduleWaitReason?: ScheduleWaitReason | null;
 }
-export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles';
+export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'rename-job';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface MediaInputInfo { path: string; kind: 'Áudio' | 'Vídeo'; sizeBytes: number | null }

@@ -101,7 +101,7 @@ def _degrade(
     if stage == "visual" and options.visual:
         return replace(options, visual=False), "desligando as miniaturas"
     if stage in ("summarize", "title"):
-        return replace(options, summarize=False, auto_title=False), "desligando resumo/título, mantendo ASR salvo"
+        return replace(options, summarize=False, auto_title=False, ai_file_naming=False), "desligando resumo/título, mantendo ASR salvo"
     if attempt == 2 and options.limits.use_gpu:
         return (
             replace(options, limits=replace(options.limits, gpu_percent=0)),

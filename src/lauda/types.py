@@ -313,6 +313,9 @@ class JobResult:
     asr_reviews: list[dict[str, Any]] = field(default_factory=list)
     #: Estado de cada entrega escolhida no plano de saídas (ver outputs.py).
     deliveries: list[dict[str, Any]] = field(default_factory=list)
+    #: Assunto/título legível do trabalho e nome-base dos arquivos visíveis.
+    subject: str = ""
+    file_stem: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

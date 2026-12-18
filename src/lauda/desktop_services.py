@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from .config import JobOptions
+from .config import LAUDA_META_DIRNAME, JobOptions
 from .worker import emit
 
 
@@ -57,10 +57,23 @@ def backfill(payload: dict) -> dict:
                     skipped += 1
                     continue
                 (write_srt if fmt == "srt" else write_vtt)(target, result.segments, density=density)
+                result.outputs[fmt] = str(target)
+                key = f"subtitles.{fmt}"
+                for d_item in result.deliveries:
+                    if d_item.get("id") == key:
+                        d_item.update(status="done", path=str(target))
+                        d_item.pop("error", None)
                 made += 1
                 changed = True
             if changed:
-                write_archive(paths)
+                if paths.base_dir.name == LAUDA_META_DIRNAME:
+                    from .serialize import write_json
+
+                    write_json(data, result)
+                    if "zip" in result.outputs or paths.archive.is_file():
+                        write_archive(paths)
+                else:
+                    write_archive(paths)
         except Exception as exc:
             errors.append(f"{data.name}: {exc}")
     return {"ok": True, "made": made, "skipped": skipped, "errors": errors, "message": f"{made} legenda(s) criada(s); {skipped} já existente(s) ou sem fala."}
@@ -155,9 +168,179 @@ def apply_migration(payload: dict) -> dict:
     return {"ok": not errors, "lines": lines + kept, "errors": errors, "message": f"{len(jobs)} trabalho(s) conferido(s). As cópias antigas foram preservadas."}
 
 
+def _safe_job_date_str(result: Any, fallback_path: Path) -> str:
+    from .organize import _date_from_name, _date_from_tags, format_date
+
+    src = Path(result.source.path) if result.source.path else fallback_path
+    d = _date_from_tags(result.probe.tags) or _date_from_name(src.name)
+    if d is not None:
+        return format_date(d)
+    if src.exists():
+        from datetime import datetime
+
+        return format_date(datetime.fromtimestamp(src.stat().st_mtime).date())
+    if result.source.modified_at:
+        try:
+            from datetime import datetime
+
+            return format_date(datetime.fromisoformat(result.source.modified_at).date())
+        except ValueError:
+            pass
+    from datetime import datetime
+
+    return format_date(datetime.fromtimestamp(fallback_path.stat().st_mtime).date())
+
+
+def rename_job(payload: dict) -> dict:
+    """Gera (opcionalmente via IA) e aplica um novo título ao trabalho, mantendo a mídia original intacta."""
+    from . import archive, json_store, summarize
+    from . import outputs as output_plan
+    from .organize import readable_file_stem, readable_file_title
+    from .report import render_report
+    from .serialize import from_json_dict, to_json_dict
+
+    if not isinstance(payload, dict):
+        raise ValueError("Payload inválido para renomear trabalho.")
+    raw_path = payload.get("data_path")
+    if type(raw_path) is not str or not raw_path.strip() or "\0" in raw_path:
+        raise ValueError("Caminho do arquivo .data.json obrigatório.")
+    candidate = Path(raw_path).expanduser()
+    if candidate.is_symlink():
+        raise ValueError("Links simbólicos não são permitidos.")
+    data_path = candidate.resolve()
+    if data_path.is_symlink() or not data_path.name.lower().endswith(".data.json") or not data_path.is_file():
+        raise ValueError(f"Arquivo .data.json não encontrado: {data_path}")
+
+    use_ai = payload.get("use_ai", False)
+    if type(use_ai) is not bool:
+        raise ValueError("use_ai deve ser booleano.")
+    raw_title = payload.get("title")
+    if raw_title is not None and type(raw_title) is not str:
+        raise ValueError("title deve ser texto.")
+
+    initial_raw = json_store._read(data_path, None)
+    if not isinstance(initial_raw, dict):
+        raise ValueError(f"Conteúdo inválido em {data_path}")
+    initial_result = from_json_dict(initial_raw)
+
+    chosen_title = (raw_title or "").strip()
+    if use_ai:
+        _progress("Gerando título curto com IA (< 15 palavras)...")
+        raw_opts = payload.get("options")
+        override_opts: dict[str, Any] = raw_opts if isinstance(raw_opts, dict) else {}
+        saved_opts = dict(initial_result.processing.effective_options or {})
+        merged_opts = {**saved_opts, **override_opts, "input_path": ".", "output_dir": "."}
+        opts = JobOptions.from_dict(merged_opts)
+        src_text = summarize.title_source(
+            initial_result.text,
+            initial_result.summary.summary if initial_result.summary.available else "",
+        )
+        ai_title, reason = summarize.suggest_title(src_text, opts)
+        if not ai_title:
+            return {"ok": False, "error": f"Não foi possível gerar título com IA ({reason})."}
+        chosen_title = ai_title
+
+    clean_title = readable_file_title(chosen_title)
+    if not clean_title:
+        raise ValueError("Informe um título válido com letras ou números.")
+
+    with json_store.locked(data_path):
+        raw_data = json_store._read(data_path, None)
+        if not isinstance(raw_data, dict):
+            raise ValueError(f"Conteúdo inválido em {data_path}")
+        result = from_json_dict(raw_data)
+        stem = data_path.name[: -len(".data.json")]
+        archive._ZIPS.pop(str(data_path), None)
+        paths = archive.locate_job(data_path.parent, stem)
+        date_str = _safe_job_date_str(result, data_path)
+        new_file_stem = readable_file_stem(clean_title, date_str) or paths.effective_file_stem
+
+        if output_plan.is_direct_layout(paths):
+            new_paths = replace(paths, file_stem=new_file_stem)
+            renames: list[tuple[Path, Path, str, str]] = []
+            seen_sources: set[Path] = set()
+            for delivery in result.deliveries:
+                key = delivery.get("id", "")
+                if key not in output_plan.OUTPUT_KEYS:
+                    continue
+                out_key = output_plan.OUTPUT_KEYS[key]
+                old_str = delivery.get("path") or ("" if key == "data.json" else result.outputs.get(out_key, ""))
+                if not old_str:
+                    continue
+                old_file = Path(old_str)
+                if old_file == data_path or not old_file.is_file():
+                    continue
+                new_file = output_plan._path_for(new_paths, key)
+                if old_file.resolve() == new_file.resolve():
+                    continue
+                if new_file.exists():
+                    raise ValueError(f"Já existe um arquivo com o nome {new_file.name}.")
+                if old_file.resolve() not in seen_sources:
+                    seen_sources.add(old_file.resolve())
+                    renames.append((old_file, new_file, key, out_key))
+            for key in output_plan.ORDER:
+                out_key = output_plan.OUTPUT_KEYS[key]
+                if key == "data.json" or out_key not in result.outputs:
+                    continue
+                old_file = Path(result.outputs[out_key])
+                if not old_file.is_file() or old_file.resolve() in seen_sources:
+                    continue
+                new_file = output_plan._path_for(new_paths, key)
+                if old_file.resolve() == new_file.resolve():
+                    continue
+                if new_file.exists():
+                    raise ValueError(f"Já existe um arquivo com o nome {new_file.name}.")
+                seen_sources.add(old_file.resolve())
+                renames.append((old_file, new_file, key, out_key))
+
+            for old_file, new_file, key, out_key in renames:
+                old_file.replace(new_file)
+                if key != "data.json":
+                    result.outputs[out_key] = str(new_file)
+                for delivery in result.deliveries:
+                    if delivery.get("id") == key:
+                        delivery["path"] = str(new_file)
+            result.file_stem = new_file_stem
+        else:
+            new_paths = paths
+
+        result.subject = clean_title
+        backup_path = Path(str(data_path) + ".bak")
+        json_store._atomic(backup_path, raw_data)
+
+        if "report.txt" in result.outputs and Path(result.outputs["report.txt"]).is_file():
+            json_store.atomic_write_text(Path(result.outputs["report.txt"]), render_report(result))
+
+        serialized = to_json_dict(result)
+        json_store._atomic(data_path, serialized)
+        for delivery in result.deliveries:
+            if delivery.get("id") == "data.json" and delivery.get("status") == "done" and delivery.get("path"):
+                vis_data = Path(delivery["path"])
+                if vis_data.resolve() != data_path.resolve():
+                    json_store._atomic(vis_data, serialized)
+
+        if "zip" in result.outputs or new_paths.archive.is_file():
+            plan = output_plan.plan_of_effective_options(result.processing.effective_options)
+            members = output_plan.archive_members(new_paths, plan, result.deliveries) if result.deliveries else None
+            archive.write_archive(new_paths, members)
+
+        archive._ZIPS.pop(str(data_path), None)
+        return {
+            "ok": True,
+            "title": clean_title,
+            "file_stem": result.file_stem,
+            "data_path": str(data_path),
+            "outputs": dict(result.outputs),
+            "deliveries": list(result.deliveries),
+            "message": f"Título atualizado: {clean_title}",
+        }
+
+
 def run_task(action: str, payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Payload de operação inválido.")
+    if action == "rename-job":
+        return rename_job(payload)
     if action == "voice-profiles":
         from .voice_tasks import run_voice_task
 

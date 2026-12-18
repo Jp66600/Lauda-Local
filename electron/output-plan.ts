@@ -44,6 +44,10 @@ const LEGACY_FLAGS: Record<string, 'write_txt' | 'write_transcript' | 'write_jso
   'subtitles.srt': 'write_srt', 'subtitles.vtt': 'write_vtt',
 };
 const LEGACY_DEFAULTS = { write_txt: true, write_transcript: true, write_json: true, write_srt: true, write_vtt: false };
+export const NEW_PROFILE_DEFAULT_PLAN: OutputPlanEntry[] = [
+  { content: 'transcript', format: 'txt', options: {} },
+  { content: 'subtitles', format: 'srt', options: { density: 'equilibrada' } },
+];
 export const DELIVERY_STATES: DeliveryState[] = ['done', 'failed', 'skipped', 'pending', 'cancelled'];
 export const MAX_PLAN_ENTRIES = PLAN_ORDER.length;
 

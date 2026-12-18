@@ -60,10 +60,10 @@ import {
 } from './validation.js';
 import { buildCompletionNotificationPayload, pickResultTarget, resolveTaskbarProgress } from './taskbar-progress.js';
 import { JobQueue } from './jobs.js';
-import { captureOutputPlan } from './output-plan.js';
+import { captureOutputPlan, NEW_PROFILE_DEFAULT_PLAN } from './output-plan.js';
 import { resolveScheduleOccurrence } from './schedule-rules.js';
 import { taskName, WindowsQueueScheduler } from './windows-scheduler.js';
-import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, ScheduleReconcileAction, ScheduleReconciliation, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { JobOptions, OutputDelivery, Preferences, QueueItem, QueueStore, QueueSchedule, ScheduleReconcileAction, ScheduleReconciliation, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 
 const SOURCE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const APP_ROOT = app.isPackaged ? app.getAppPath() : SOURCE_ROOT;
@@ -138,10 +138,47 @@ let reconcileChain: Promise<ScheduleReconciliation> = Promise.resolve({
   canRepair: false, canKeepInApp: false, canRemoveTasks: false,
 });
 
+const EXPLICIT_OUTPUT_KEYS = ['output_plan', 'write_txt', 'write_transcript', 'write_json', 'write_srt', 'write_vtt'] as const;
+function hasExplicitOutputConfig(options: Record<string, unknown> | undefined): boolean {
+  return Boolean(options && EXPLICIT_OUTPUT_KEYS.some(key => options[key] !== undefined));
+}
+function resolveVisibleJobFolder(outputs?: Record<string, string>, deliveries?: OutputDelivery[]): string | null {
+  if (outputs?.zip) return path.dirname(outputs.zip);
+  if (Array.isArray(deliveries)) {
+    const doneVisible = deliveries.find(item => item.status === 'done' && item.path && !item.path.toLowerCase().endsWith('.data.json'));
+    if (doneVisible?.path) return path.dirname(doneVisible.path);
+  }
+  if (outputs) {
+    for (const [key, val] of Object.entries(outputs)) {
+      if (key !== 'data.json' && key !== 'original' && val) return path.dirname(val);
+    }
+    if (outputs['data.json']) {
+      const metaDir = path.dirname(outputs['data.json']);
+      const dirName = path.basename(metaDir);
+      return dirName === '.lauda' || dirName === '.arquivos' ? path.dirname(metaDir) : metaDir;
+    }
+  }
+  return null;
+}
+
 function prefs(): Preferences {
   const saved = readJson(PREFS_PATH, {});
   parsePreferences(saved, { allowLegacyDiskKeys: true });
-  return mergePrefs({ theme: 'auto', notify_on_complete: true, limits: DEFAULT_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
+  const merged = mergePrefs({ theme: 'auto', notify_on_complete: true, limits: DEFAULT_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
+  if (!hasExplicitOutputConfig(merged.options)) {
+    merged.options = {
+      ...merged.options,
+      output_plan: structuredClone(NEW_PROFILE_DEFAULT_PLAN),
+      write_txt: false,
+      write_transcript: true,
+      write_json: false,
+      write_srt: true,
+      write_vtt: false,
+      create_zip: false,
+      ai_file_naming: false,
+    };
+  }
+  return merged;
 }
 function savePrefs(patch: Partial<Preferences>) {
   const cleanPatch = parsePreferences(patch, { allowLegacyDiskKeys: false });
@@ -334,7 +371,10 @@ const queue = new JobQueue((options, event) => {
       const snap = queue.snapshot().items.find(entry => entry.options.input_path === options.input_path && entry.status === value.t);
       maybeNotifyJobFinished(itemName, snap, value.t, value);
     }
-    if (value.t === 'done' && prefs().open_folder && value.result?.zip) void shell.openPath(path.dirname(value.result.zip));
+    if (value.t === 'done' && prefs().open_folder) {
+      const folder = resolveVisibleJobFolder(value.result, value.deliveries);
+      if (folder) void shell.openPath(folder);
+    }
   });
 }, (state, meta) => {
   if (backupLegacyQueue) {
@@ -505,6 +545,18 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
       if (!plan) throw new Error('Gere uma prévia nesta sessão antes de aplicar.');
       payload = { plan };
     }
+    if (action === 'rename-job' && payload.use_ai) {
+      const saved = prefs();
+      payload = {
+        ...payload,
+        options: {
+          ...saved.options,
+          ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}),
+          ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}),
+          ...(typeof payload.options === 'object' && payload.options ? payload.options : {}),
+        },
+      };
+    }
     const worker = startBackend('task', { action, payload }, event => {
       if (event.t === 'task-progress') send('task-progress', { action, fraction: event.fraction ?? null, message: event.message });
       if (event.t === 'task-done') { result = event.result; received = true; }
@@ -520,6 +572,27 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
       return { ...publicResult, planToken: token };
     }
     if (planToken) migrationPlans.delete(planToken);
+    if (action === 'rename-job' && result.ok && typeof result.title === 'string' && typeof result.data_path === 'string') {
+      const outputs = (result.outputs && typeof result.outputs === 'object' ? result.outputs : {}) as Record<string, string>;
+      updateJson(HISTORY_PATH, [], raw => {
+        if (!Array.isArray(raw)) return raw;
+        return raw.map(entry => {
+          if (!entry || typeof entry !== 'object') return entry;
+          const matchesData = entry.data_path === result.data_path;
+          const matchesReport = entry.report_path && outputs['report.txt'] && path.dirname(entry.report_path) === path.dirname(outputs['report.txt']);
+          if (!matchesData && !matchesReport) return entry;
+          return {
+            ...entry,
+            subject: result.title,
+            data_path: result.data_path,
+            ...(outputs['report.txt'] ? { report_path: outputs['report.txt'] } : {}),
+            ...(outputs['transcript.txt'] || outputs['speech.txt']
+              ? { transcript_path: outputs['transcript.txt'] || outputs['speech.txt'] }
+              : {}),
+          };
+        });
+      });
+    }
     return result;
   } catch (error) { return taskWorker?.cancelled ? { ok: false, cancelled: true, message: 'Operação cancelada.' } : received ? result : { ok: false, error: String(error) }; }
   finally { taskWorker = null; maintenance = false; send('task-progress', null); queue.checkSchedule(); }

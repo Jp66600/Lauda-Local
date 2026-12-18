@@ -39,7 +39,7 @@ EXPORT_VERSION = 1
 
 _KNOWN_ENTRY_FIELDS = frozenset({
     "finished_at", "file_name", "subject", "input_path", "output_dir",
-    "report_path", "transcript_path", "status", "detail", "duration",
+    "report_path", "transcript_path", "data_path", "status", "detail", "duration",
     "model", "device", "realtime_factor", "coverage", "gaps",
     "gap_seconds", "failures", "summarized", "confidence",
     # Aliases que podem vir de exportações/objetos do Electron
@@ -64,6 +64,7 @@ class HistoryEntry:
     report_path: str = ""
     #: O texto corrido. E o que a pagina Transcricao abre ao trocar de arquivo.
     transcript_path: str = ""
+    data_path: str = ""
     status: str = "ok"            # ok | erro
     detail: str = ""              # motivo, quando status == "erro"
     duration: float | None = None
@@ -114,16 +115,24 @@ def confidence_label(value: float | None) -> str:
     return f"baixa {value:.2f}"
 
 
-def _subject_of(zip_path: str) -> str:
-    """O assunto vem do nome da pasta do trabalho, onde o zip mora."""
-    if not zip_path:
-        return ""
+def _subject_of(result: JobResult) -> str:
+    """O assunto vem do resultado, da pasta do zip ou da pasta `.lauda`."""
+    if result.subject:
+        return result.subject
+    from .config import LAUDA_META_DIRNAME
     from .organize import JOB_ROOT_DIRNAME, subject_from_job_name
 
-    pasta = Path(zip_path).parent
-    if pasta.parent.name != JOB_ROOT_DIRNAME:
-        return ""
-    return subject_from_job_name(pasta.name)
+    zip_path = result.outputs.get("zip", "")
+    if zip_path:
+        pasta = Path(zip_path).parent
+        if pasta.parent.name == JOB_ROOT_DIRNAME:
+            return subject_from_job_name(pasta.name)
+    data_path = result.outputs.get("data.json", "")
+    if data_path:
+        meta = Path(data_path).parent
+        if meta.name == LAUDA_META_DIRNAME and meta.parent.parent.name == JOB_ROOT_DIRNAME:
+            return subject_from_job_name(meta.parent.name)
+    return ""
 
 
 def entry_from_result(result: JobResult, output_dir: Path | str = "") -> HistoryEntry:
@@ -131,11 +140,12 @@ def entry_from_result(result: JobResult, output_dir: Path | str = "") -> History
     return HistoryEntry(
         finished_at=datetime.now().isoformat(timespec="seconds"),
         file_name=Path(result.source.path).name if result.source.path else "",
-        subject=_subject_of(result.outputs.get("zip", "")),
+        subject=_subject_of(result),
         input_path=str(result.source.path or ""),
         output_dir=str(output_dir),
         report_path=result.outputs.get("report.txt", ""),
-        transcript_path=result.outputs.get("transcript.txt", ""),
+        transcript_path=result.outputs.get("transcript.txt") or result.outputs.get("speech.txt") or "",
+        data_path=result.outputs.get("data.json", ""),
         status="ok",
         duration=result.probe.duration,
         model=result.processing.model,

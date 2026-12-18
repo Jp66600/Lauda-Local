@@ -218,6 +218,7 @@ export async function readOutputSummaryAsync(
       summary.hasVideoOutput = true;
     }
     if (typeof data.subject === 'string') summary.title = data.subject;
+    if (typeof data.file_stem === 'string') summary.file_stem = data.file_stem;
     if (typeof data.probe?.duration === 'number') summary.duration = data.probe.duration;
     if (data.summary && typeof data.summary === 'object') {
       const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
@@ -241,27 +242,51 @@ export function historyItems(raw: unknown): any[] {
   }));
 }
 
-// One identity for current and legacy .arquivos layouts; never merge equal stems in different folders.
+// One identity for direct (.lauda/) and legacy (.arquivos/) layouts; never merge equal stems in different folders.
 export function outputWorkKey(file: string): string {
   const dir = path.dirname(file);
-  const parent = path.basename(dir).endsWith('.arquivos') ? path.dirname(dir) : dir;
-  const stem = path.basename(file).replace(/(?:\.(?:report|transcript|falas|data|legendado))?\.(?:txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i, '');
+  const baseDirName = path.basename(dir);
+  const parent = baseDirName === '.arquivos' || baseDirName === '.lauda' ? path.dirname(dir) : dir;
+  const stem = path.basename(file).replace(/(?:\.(?:report|transcript|falas|dados|data|legendado))?\.(?:txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i, '');
   return path.join(parent, stem);
 }
+function subjectTitleFromFolderName(name: string): string {
+  const clean = name.replace(/_\d{2}-\d{2}-\d{4}(?:-\d+)?$/, '');
+  return /^[\d-]+$/.test(clean) ? clean : clean.replace(/-/g, ' ');
+}
 export function groupOutputWorks(files: OutputFileEntry[], history: HistoryItem[] = []): OutputWork[] {
+  const laudaJobDirs = new Set<string>();
+  for (const file of files) {
+    const dir = path.dirname(file.path);
+    if (path.basename(dir) === '.lauda' && /\.data\.json$/i.test(file.name)) {
+      laudaJobDirs.add(path.dirname(dir));
+    }
+  }
+  const keyForFile = (filePath: string): string => {
+    const dir = path.dirname(filePath);
+    const parent = path.basename(dir) === '.lauda' ? path.dirname(dir) : dir;
+    if (laudaJobDirs.has(parent)) return parent;
+    return outputWorkKey(filePath);
+  };
   const works = new Map<string, OutputWork>();
   for (const file of files) {
-    const id = outputWorkKey(file.path);
+    const id = keyForFile(file.path);
     let work = works.get(id);
-    if (!work) { work = { id, title: path.basename(id), status: 'disponível', artifacts: [] }; works.set(id, work); }
+    if (!work) {
+      const defaultTitle = laudaJobDirs.has(id) ? subjectTitleFromFolderName(path.basename(id)) : path.basename(id);
+      work = { id, title: defaultTitle, status: 'disponível', artifacts: [] };
+      works.set(id, work);
+    }
     work.artifacts.push(file);
     if (/\.data\.json$/i.test(file.name)) { work.dataPath = file.path; work.date = file.modifiedAt; }
   }
   for (const item of history) {
     const anchor = item.report_path || item.transcript_path;
+    const byData = item.data_path ? [...works.values()].find(w => w.dataPath === item.data_path) : undefined;
+    const byAnchor = !byData && anchor ? [...works.values()].find(w => w.artifacts.some(a => a.path === anchor)) : undefined;
     const sourceStem = path.parse(item.path || item.name || '').name;
-    const candidates = !anchor ? [...works.values()].filter(w => path.basename(w.id) === sourceStem && (!item.output_dir || w.id.startsWith(item.output_dir + path.sep))) : [];
-    const id = anchor ? outputWorkKey(anchor) : candidates.length === 1 ? candidates[0].id : path.join(item.output_dir || '', item.name || item.path);
+    const candidates = !byData && !byAnchor && !anchor ? [...works.values()].filter(w => path.basename(w.id) === sourceStem && (!item.output_dir || w.id.startsWith(item.output_dir + path.sep))) : [];
+    const id = byData ? byData.id : byAnchor ? byAnchor.id : anchor ? keyForFile(anchor) : candidates.length === 1 ? candidates[0].id : path.join(item.output_dir || '', item.name || item.path);
     const work = works.get(id) || { id, title: item.name, status: item.status, artifacts: [] };
     if (!work.history || item.processed_at > work.history.processed_at) {
       work.history = item; work.title = item.name || work.title;

@@ -1,4 +1,5 @@
 import { checkRun37 } from './desktop-smoke-run37.mjs';
+import { checkRun38 } from './desktop-smoke-run38.mjs';
 import { checkRun42 } from './desktop-smoke-run42.mjs';
 
 async function openSection(ui, label) {
@@ -71,9 +72,10 @@ const run34 = process.argv.includes('--run34');
 const run35 = process.argv.includes('--run35');
 const run37 = process.argv.includes('--run37');
 const run36 = process.argv.includes('--run36');
+const run38 = process.argv.includes('--run38');
 const run42 = process.argv.includes('--run42');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36;
+const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36 || run38;
 const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -203,6 +205,7 @@ try {
   if (run35) report.run35 = await checkRun35({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run37) report.run37 = await checkRun37({ temporary, media, launch, connect, terminateTree, until });
   if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until });
+  if (run38) report.run38 = await checkRun38({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run42) report.run42 = await checkRun42({ temporary, launch, connect, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
@@ -2970,8 +2973,11 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
     const outDir31 = path.join(temporary, 'out-run31');
     fs.mkdirSync(profile31, { recursive: true });
     // Preferências antigas: só write_* (sem plano). A UI precisa migrar sem perder escolhas.
-    fs.writeFileSync(path.join(profile31, 'ui.json'), JSON.stringify({ options: { output_dir: outDir31, write_txt: false, write_transcript: true, write_json: false, write_srt: false, write_vtt: true, subtitle_density: 'longa', processing_profile: 'cpu_only', model: 'tiny', device: 'cpu', compute_type: 'int8', language: 'pt', beam_size: 1, models_dir: models31 } }, null, 2), 'utf8');
-    const media31 = path.join(temporary, 'reuniao31.wav');
+    fs.writeFileSync(path.join(profile31, 'ui.json'), JSON.stringify({ options: { output_dir: outDir31, write_txt: false, write_transcript: true, write_json: false, write_srt: false, write_vtt: true, create_zip: true, subtitle_density: 'longa', processing_profile: 'cpu_only', model: 'tiny', device: 'cpu', compute_type: 'int8', language: 'pt', beam_size: 1, models_dir: models31 } }, null, 2), 'utf8');
+    const folderName31 = execFileSync(python, ['-c', 'import sys; from pathlib import Path; from lauda.organize import job_folder_name; print(job_folder_name(None, Path(sys.argv[1]), None))', speech31], { cwd: root, env: { ...process.env, PYTHONPATH: path.join(root, 'src') }, encoding: 'utf8', windowsHide: true }).trim();
+    const work31 = path.join(outDir31, 'Lauda-Transcrições', folderName31.replace(/^voice-1-0/, 'reuniao31'));
+    fs.mkdirSync(work31, { recursive: true });
+    const media31 = path.join(work31, 'reuniao31.wav');
     const single31 = path.join(temporary, 'unica31.wav');
     fs.copyFileSync(speech31, media31); fs.copyFileSync(speech31, single31);
     const sha31 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -3041,9 +3047,8 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
     assert.equal(JSON.stringify((await ui31('window.laudaAPI.getQueue()')).items), before31, 'recusa mutou a fila');
 
     // Uma única saída, enfileirada pela IPC com o mesmo motor real.
-    await ui31(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...base31, input_path: single31, output_plan: [{ content: 'transcript', format: 'txt' }] })}])`);
+    await ui31(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...base31, create_zip: true, input_path: single31, output_plan: [{ content: 'transcript', format: 'txt' }] })}])`);
     // Falha parcial real: o destino do VTT é ocupado por uma pasta.
-    const work31 = path.join(outDir31, 'Lauda-Transcrições', '.arquivos');
     fs.mkdirSync(path.join(work31, 'reuniao31.vtt'), { recursive: true });
 
     console.error('[run31] step 4: processar com ASR real; VTT falha sem apagar as demais');

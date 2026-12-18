@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import platform
+import shutil
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ from typing import Any
 from . import APP_NAME, APP_VERSION, inference
 from . import outputs as output_plan
 from .align import refine_segment_boundaries
-from .archive import write_archive
+from .archive import locate_job, write_archive
 from .audio_stats import analyze_audio, apply_speech_stats, build_warnings
 from .checkpoint import (
     CheckpointStore,
@@ -32,14 +33,23 @@ from .checkpoint import (
     purge_old,
     stage_index,
 )
-from .config import WORK_DIRNAME, JobOptions, OutputPaths
+from .config import LAUDA_META_DIRNAME, JobOptions, OutputPaths
 from .coverage import analyze_coverage
 from .diarize import diarize as run_diarization
 from .errors import LaudaError, UnsupportedMediaError
 from .extract import extract_audio, temp_wav_path
 from .ffmpeg_tools import resolve_tools
 from .limits import apply_process_priority
-from .organize import JOB_ROOT_DIRNAME, job_folder_name, move_into, resolve_job_dir
+from .organize import (
+    JOB_ROOT_DIRNAME,
+    format_date,
+    job_date,
+    job_folder_name,
+    move_into,
+    readable_file_stem,
+    resolve_job_dir,
+    subject_from_job_name,
+)
 from .probe import probe_media
 from .progress import ProgressFn, StageProgressAdapter, StageScale
 from .report import write_report
@@ -309,8 +319,20 @@ def process_media(
         emit_rich(stage, global_frac, message, **meta)
 
     job_root = options.output_dir / JOB_ROOT_DIRNAME
+    stem = safe_stem(options.input_path.stem)
+    provisional_dir = resolve_job_dir(
+        job_root, job_folder_name(None, options.input_path, probe.tags), options.input_path
+    )
+    provisional_owned = (not provisional_dir.exists()) and (
+        options.input_path.resolve().parent != provisional_dir.resolve()
+    )
     paths = OutputPaths(
-        base_dir=job_root / WORK_DIRNAME, stem=safe_stem(options.input_path.stem)
+        base_dir=provisional_dir / LAUDA_META_DIRNAME,
+        stem=stem,
+        job_dir=provisional_dir,
+        job_name=provisional_dir.name,
+        visible_dir=provisional_dir,
+        file_stem=stem,
     )
 
     with temp_wav_path(keep=options.keep_temp) as temp_path:
@@ -550,10 +572,10 @@ def process_media(
     _write_outputs(paths, result, options)
 
     # ------------------------------------------------------- pasta do trabalho --
-    # Antes de gravar: o zip já nasce em Lauda-Transcrições/<assunto>_<data>/ e
-    # o laudo cita o caminho certo. Sem título, vale o nome do arquivo.
+    # Antes de gravar: entregas já ficam visíveis na pasta do trabalho e
+    # metadados internos isolados em `.lauda/`. Sem título, vale o nome do arquivo.
     titulo: str | None = None
-    if options.auto_title:
+    if options.auto_title or options.ai_file_naming:
         base_titulo = result.summary.summary if result.summary.available else ""
         with clock.measure("title"), _summary_progress(
             report_progress, "title", "título", engine_label=ollama_label, scale=scale
@@ -561,11 +583,50 @@ def process_media(
             titulo, motivo = suggest_title(title_source(result.text, base_titulo), options)
         result.processing.title_runtime = inference.last.get() or {}
         if titulo is None:
-            partial_failures.append(f"Nome da pasta: nome provisório ({motivo})")
-    job_dir = resolve_job_dir(
-        job_root, job_folder_name(titulo, options.input_path, probe.tags), options.input_path
-    )
-    paths = replace(paths, job_dir=job_dir, job_name=job_dir.name)
+            if options.auto_title:
+                partial_failures.append(f"Nome da pasta: nome provisório ({motivo})")
+            elif options.ai_file_naming:
+                partial_failures.append(f"Nome dos arquivos: nome provisório ({motivo})")
+    if titulo:
+        result.subject = titulo
+    if titulo and options.auto_title:
+        target_dir = resolve_job_dir(
+            job_root, job_folder_name(titulo, options.input_path, probe.tags), options.input_path
+        )
+        if target_dir != provisional_dir and provisional_owned and provisional_dir.exists():
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(provisional_dir), str(target_dir))
+            old_prefix = str(provisional_dir)
+            new_prefix = str(target_dir)
+            if result.visual.thumbnails:
+                result.visual.thumbnails = [
+                    new_prefix + p[len(old_prefix):] if p.startswith(old_prefix) else p
+                    for p in result.visual.thumbnails
+                ]
+            for d_item in result.deliveries:
+                if isinstance(d_item.get("path"), str) and d_item["path"].startswith(old_prefix):
+                    d_item["path"] = new_prefix + d_item["path"][len(old_prefix):]
+            for k, v in list(result.outputs.items()):
+                if isinstance(v, str) and v.startswith(old_prefix):
+                    result.outputs[k] = new_prefix + v[len(old_prefix):]
+            paths = replace(
+                paths,
+                base_dir=target_dir / LAUDA_META_DIRNAME,
+                job_dir=target_dir,
+                job_name=target_dir.name,
+                visible_dir=target_dir,
+            )
+    if titulo and options.ai_file_naming:
+        ai_stem = readable_file_stem(titulo, format_date(job_date(options.input_path, probe.tags)))
+        if ai_stem and ai_stem != paths.effective_file_stem:
+            for d_item in result.deliveries:
+                old_p = d_item.get("path")
+                if old_p and Path(old_p) != paths.data_json:
+                    Path(old_p).unlink(missing_ok=True)
+            paths = replace(paths, file_stem=ai_stem)
+    if not result.subject and paths.job_dir is not None:
+        result.subject = subject_from_job_name(paths.job_dir.name)
+    result.file_stem = paths.effective_file_stem
 
     # ----------------------------------------------------------------- render --
     # A conta da cobertura vem depois de tudo que mexe em segmento (align e
@@ -587,8 +648,9 @@ def process_media(
     result.partial_failures = partial_failures
 
     plan = options.output_plan or []
-    wants_zip = any(entry.get("content") != "video" for entry in plan) or (
-        paths.sidecar_dir.is_dir() and any(paths.sidecar_dir.iterdir())
+    wants_zip = bool(options.create_zip) and (
+        any(entry.get("content") != "video" for entry in plan)
+        or (paths.sidecar_dir.is_dir() and any(paths.sidecar_dir.iterdir()))
     )
     export_progress = StageProgressAdapter(scale, "render", emit_rich)
     with clock.measure("render"):
@@ -638,7 +700,7 @@ def process_media(
         write_json(paths.data_json, result)
 
     # Concluiu: o ponto de retomada vira lixo e sai do disco.
-    if store is not None and asr_complete and not ((options.summarize and not result.summary.available) or (options.auto_title and titulo is None)):
+    if store is not None and asr_complete and not ((options.summarize and not result.summary.available) or ((options.auto_title or options.ai_file_naming) and titulo is None)):
         store.clear()
 
     emit_rich("render", 1.0, "Concluído", substage="render", indeterminate=False)
@@ -696,12 +758,8 @@ def retry_postprocess(
         todo = {output_plan.entry_id(e) for e in plan if e.get("content") == "video"}
         emit_rich_retry("video", scale.map_fraction("video", 0.05), "Regerando somente o vídeo legendado...", substage="video", indeterminate=False)
         stem = saved.name.removesuffix(".data.json")
+        paths = locate_job(saved.parent, stem)
         zip_path = result.outputs.get("zip")
-        inferred_job_dir = Path(zip_path).parent if zip_path else (saved.parent.parent if saved.parent.name == WORK_DIRNAME else saved.parent)
-        paths = (
-            OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir, job_name=Path(zip_path).stem)
-            if zip_path else OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir)
-        )
         export_progress = StageProgressAdapter(scale, "video", emit_rich_retry)
         output_plan.export(
             paths, result, plan, only=todo, previous=result.deliveries,
@@ -716,19 +774,17 @@ def retry_postprocess(
         todo = output_plan.missing(plan, result.deliveries)
         emit_rich_retry("render", scale.map_fraction("render", 0.2), f"Regravando {len(todo)} saída(s) que faltaram...", substage="render", indeterminate=False)
         stem = saved.name.removesuffix(".data.json")
+        paths = locate_job(saved.parent, stem)
         zip_path = result.outputs.get("zip")
-        inferred_job_dir = Path(zip_path).parent if zip_path else (saved.parent.parent if saved.parent.name == WORK_DIRNAME else saved.parent)
-        paths = (
-            OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir, job_name=Path(zip_path).stem)
-            if zip_path else OutputPaths(base_dir=saved.parent, stem=stem, job_dir=inferred_job_dir)
-        )
+        wants_zip_retry = bool(zip_path or options.create_zip or paths.archive.is_file())
+        archive_target = str(paths.archive) if wants_zip_retry else None
         export_progress = StageProgressAdapter(scale, "render", emit_rich_retry)
         output_plan.export(
             paths, result, plan, only=todo, previous=result.deliveries,
-            archive_path=zip_path, options=options, progress=export_progress, cancel=cancel,
+            archive_path=archive_target, options=options, progress=export_progress, cancel=cancel,
         )
         output_plan.notify(on_outputs, result.outputs, result.deliveries)
-        if zip_path:
+        if wants_zip_retry:
             try:
                 write_archive(paths, output_plan.archive_members(paths, plan, result.deliveries))
             except OSError as exc:
@@ -747,22 +803,23 @@ def retry_postprocess(
             result.partial_failures.append(f"Repetição do resumo: {summary.reason}")
         # Commit this completed stage before another optional HTTP request.
         write_json(saved, result)
-    if options.auto_title:
-        result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith("Nome da pasta:")]
+    if options.auto_title or options.ai_file_naming:
+        result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Nome da pasta:", "Nome dos arquivos:"))]
         with _summary_progress(report, "title", "título", engine_label=ollama_label, scale=scale):
             title, reason = suggest_title(title_source(result.text, result.summary.summary if result.summary.available else ""), options)
         result.processing.title_runtime = {**(inference.last.get() or {}), "suggested_title": title, "reason": reason}
         if title is None:
             result.partial_failures.append(f"Nome da pasta: repetição falhou ({reason})")
+        else:
+            result.subject = title
         # Existing folders/archives keep their identity; no second move of the media.
     for key, file in result.outputs.items():
         if key == "report.txt":
             write_report(Path(file), result)
     write_json(saved, result)
     if result.outputs.get("zip"):
-        archive = Path(result.outputs["zip"])
         stem = saved.name.removesuffix(".data.json")
-        job_paths = OutputPaths(base_dir=saved.parent, stem=stem, job_dir=archive.parent, job_name=archive.stem)
+        job_paths = locate_job(saved.parent, stem)
         members = (
             output_plan.archive_members(job_paths, output_plan.plan_of_effective_options(saved_options), result.deliveries)
             if result.deliveries else None

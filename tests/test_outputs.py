@@ -170,6 +170,7 @@ def test_uma_saida_so_entrega_ela_e_json_interno_fica_fora_do_zip(tone_wav: Path
     options = JobOptions(
         input_path=tone_wav, output_dir=tmp_path / "saida",
         output_plan=[{"content": "transcript", "format": "txt"}],
+        create_zip=True,
     )
     result = pipeline.process_media(options, checkpoint_root=tmp_path / "cp")
 
@@ -205,7 +206,7 @@ def test_varias_saidas_falha_parcial_e_repeticao_sem_retranscrever(tone_wav: Pat
     monkeypatch.setattr(subtitles, "write_vtt", quebra_vtt)
     vistos: list = []
     result = pipeline.process_media(
-        JobOptions(input_path=tone_wav, output_dir=tmp_path / "saida", output_plan=plano),
+        JobOptions(input_path=tone_wav, output_dir=tmp_path / "saida", output_plan=plano, create_zip=True),
         checkpoint_root=tmp_path / "cp",
         on_outputs=lambda outputs, deliveries: vistos.append(deliveries),
     )

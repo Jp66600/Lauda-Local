@@ -94,7 +94,11 @@ class JobOptions:
     #: Nome da pasta do trabalho pelo assunto (Ollama). Desligado na biblioteca
     #: e nos testes; o app e a CLI ligam.
     auto_title: bool = False
-    #: Leva o original para a pasta do trabalho depois do zip pronto.
+    #: Nomeia os arquivos finais visíveis com título curto por IA (< 15 palavras).
+    ai_file_naming: bool = False
+    #: Empacota também um .zip ao lado dos arquivos visíveis (opcional).
+    create_zip: bool = False
+    #: Leva o original para a pasta do trabalho depois das saídas prontas.
     move_original: bool = False
 
     # Diarização
@@ -275,7 +279,8 @@ class JobOptions:
         if 0 < self.asr_chunk_seconds < 30:
             raise ValueError("Janela ASR mínima: 30 segundos")
         for name in (
-            "diarize", "force_num_speakers", "visual", "summarize", "auto_title", "move_original",
+            "diarize", "force_num_speakers", "visual", "summarize", "auto_title",
+            "ai_file_naming", "create_zip", "move_original",
             "vad", "word_timestamps", "write_txt", "write_transcript",
             "write_json", "write_srt", "write_vtt", "condition_on_previous_text",
             "ollama_allow_fallback", "ollama_unload", "ollama_autostart",
@@ -390,9 +395,11 @@ class JobOptions:
         return None if self.language in ("auto", "", None) else self.language
 
 
-#: Subpasta da pasta de saída com os arquivos soltos que as abas do app leem. À
-#: vista do usuário fica só o .zip de cada trabalho.
+#: Subpasta legada na raiz de saída com os arquivos soltos antigos.
 WORK_DIRNAME = ".arquivos"
+
+#: Subpasta discreta dentro de cada trabalho para metadados internos (.data.json/.assets).
+LAUDA_META_DIRNAME = ".lauda"
 
 
 @dataclass(frozen=True)
@@ -405,14 +412,30 @@ class OutputPaths:
     #: elas, o zip fica no formato antigo: `<saída>/<stem>.zip`.
     job_dir: Path | None = None
     job_name: str | None = None
+    #: Pasta onde ficam as entregas visíveis (no layout novo é `job_dir`; no legado é `base_dir`).
+    visible_dir: Path | None = None
+    #: Nome-base legível dos arquivos visíveis (ex.: título por IA + data).
+    file_stem: str | None = None
+
+    @property
+    def effective_visible_dir(self) -> Path:
+        if self.visible_dir is not None:
+            return self.visible_dir
+        if self.base_dir.name == LAUDA_META_DIRNAME:
+            return self.job_dir or self.base_dir.parent
+        return self.base_dir
+
+    @property
+    def effective_file_stem(self) -> str:
+        return self.file_stem or self.stem
 
     @property
     def report_txt(self) -> Path:
-        return self.base_dir / f"{self.stem}.report.txt"
+        return self.effective_visible_dir / f"{self.effective_file_stem}.report.txt"
 
     @property
     def transcript_txt(self) -> Path:
-        return self.base_dir / f"{self.stem}.transcript.txt"
+        return self.effective_visible_dir / f"{self.effective_file_stem}.transcript.txt"
 
     @property
     def data_json(self) -> Path:
@@ -420,11 +443,11 @@ class OutputPaths:
 
     @property
     def srt(self) -> Path:
-        return self.base_dir / f"{self.stem}.srt"
+        return self.effective_visible_dir / f"{self.effective_file_stem}.srt"
 
     @property
     def vtt(self) -> Path:
-        return self.base_dir / f"{self.stem}.vtt"
+        return self.effective_visible_dir / f"{self.effective_file_stem}.vtt"
 
     @property
     def sidecar_dir(self) -> Path:

@@ -561,8 +561,8 @@ def stop_ollama(proc: subprocess.Popen[bytes] | None) -> None:
 
 
 @inference.stage("title")
-def suggest_title(text: str, options: JobOptions) -> tuple[str | None, str]:
-    """Título curto do assunto principal, para nomear a pasta. Nunca levanta."""
+def suggest_title(text: str, options: JobOptions, *, max_words: int = 14) -> tuple[str | None, str]:
+    """Título curto (< 15 palavras) do assunto principal, para pasta e arquivos. Nunca levanta."""
     if len(text.split()) < _TITLE_MIN_WORDS:
         return None, "transcrição curta demais para descobrir o assunto."
 
@@ -580,9 +580,10 @@ def suggest_title(text: str, options: JobOptions) -> tuple[str | None, str]:
         if modelo is None:
             return None, motivo
         prompt = (
-            "Dê um título de 3 a 6 palavras, em português do Brasil, que diga o "
-            "assunto principal desta transcrição. Sem data, sem aspas. Responda "
-            'só com {"titulo": "..."}.\n\nTRANSCRIÇÃO:\n' + text[:min(_TITLE_CHARS, options.ollama_num_ctx // 2) if options.ollama_num_ctx else _TITLE_CHARS]
+            f"Dê um título claro e descritivo de até {max_words} palavras, em português do Brasil, "
+            "que diga o assunto principal desta transcrição. Sem data, sem aspas, sem extensão de arquivo. "
+            'Responda só com {"titulo": "..."}.\n\nTRANSCRIÇÃO:\n'
+            + text[:min(_TITLE_CHARS, options.ollama_num_ctx // 2) if options.ollama_num_ctx else _TITLE_CHARS]
         )
         try:
             resposta = _parse_json_block(
@@ -591,7 +592,11 @@ def suggest_title(text: str, options: JobOptions) -> tuple[str | None, str]:
         except Exception as exc:  # nunca derruba o trabalho por causa do nome
             return None, f"o modelo não respondeu direito ({exc.__class__.__name__}: {str(exc)[:300]})."
         bruto = resposta.get("titulo") if isinstance(resposta, dict) else None
-        titulo = str(bruto or "").strip()
+        titulo = str(bruto or "").strip().strip('"\'“”`').strip()
+        if max_words > 0 and titulo:
+            palavras = titulo.split()
+            if len(palavras) > max_words:
+                titulo = " ".join(palavras[:max_words])
         if not titulo:
             return None, "o modelo não devolveu um título."
         current = inference.state.get()
