@@ -71,7 +71,7 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
-const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'rename-job']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'rename-job', 'export-video-clip']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
   backfill: new Set(['output_dir', 'data_path', 'formats', 'density']),
@@ -81,6 +81,7 @@ const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'apply-migration': new Set(['planToken']),
   'edit-transcript': new Set(['subtitle_cues', 'expected_revision', 'data_path', 'expected_segment_count', 'edits', 'speaker_renames', 'include_vtt', 'density']),
   'rename-job': new Set(['data_path', 'title', 'use_ai', 'options']),
+  'export-video-clip': new Set(['data_path', 'subtitle_cues', 'name', 'output_dir', 'margin', 'burn_subtitles', 'video_style', 'density']),
 };
 
 function cloneDefined<T extends Record<string, any>>(data: T): T {
@@ -536,16 +537,69 @@ export function parseScheduleReconcileAction(value: unknown): ScheduleReconcileA
   return value as ScheduleReconcileAction;
 }
 
+function parseSubtitleCues(rawCues: unknown, allowOverlap = false) {
+  if (!Array.isArray(rawCues) || rawCues.length > 50_000) throw new Error('Lista de legendas inválida.');
+  let previousBoundary = 0;
+  const ids = new Set<number>();
+  const fields = new Set(['id', 'start', 'end', 'text', 'speaker', 'style_override']);
+  return rawCues.map(raw => {
+    const cue = object(raw, 'Legenda inválida.');
+    assertKnownKeys(cue, fields, 'legenda');
+    if (!Number.isSafeInteger(cue.id) || cue.id < 0 || ids.has(cue.id)) throw new Error('ID de legenda inválido.');
+    if (!Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < previousBoundary ||
+        cue.end <= cue.start || (!allowOverlap && cue.end - cue.start < 0.019999)) {
+      throw new Error('Tempos de legenda inválidos ou sobrepostos.');
+    }
+    previousBoundary = allowOverlap ? cue.start : cue.end;
+    ids.add(cue.id);
+    return {
+      id: cue.id, start: cue.start, end: cue.end,
+      text: string(cue.text, 'texto', 32768, { nonEmpty: true }),
+      speaker: cue.speaker == null ? null : string(cue.speaker, 'falante', 128, { singleLine: true }),
+      style_override: normalizeCueStyle(cue.style_override ?? {}),
+    };
+  });
+}
+
+function parseClipName(raw: unknown): string {
+  const name = string(raw, 'nome do clipe', 128, { nonEmpty: true, singleLine: true }).trim().replace(/\.mp4$/i, '');
+  const reserved = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?:\s*\.|$)/i;
+  if (!name || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) || reserved.test(name)) {
+    throw new Error('Escolha um nome de arquivo MP4 válido.');
+  }
+  return name + '.mp4';
+}
+
 export function parseTaskPayload(action: unknown, rawPayload: unknown): { action: TaskAction; payload: Record<string, unknown> } {
   if (typeof action !== 'string' || !ALLOWED_TASK_ACTIONS.has(action as TaskAction)) {
     throw new Error('Operação inválida.');
   }
   const typedAction = action as TaskAction;
   const payload = object(rawPayload, 'Payload da operação inválido.');
-  const maxBytes = typedAction === 'edit-transcript' ? MAX_TRANSCRIPT_EDIT_BYTES : MAX_OPTIONS_BYTES;
+  const maxBytes = typedAction === 'edit-transcript' || typedAction === 'export-video-clip' ? MAX_TRANSCRIPT_EDIT_BYTES : MAX_OPTIONS_BYTES;
   assertMaxJsonBytes(payload, maxBytes, 'Payload da operação excede o tamanho permitido.');
   assertKnownKeys(payload, ALLOWED_TASK_PAYLOAD_KEYS[typedAction], `operação ${typedAction}`);
   if (typedAction === 'voice-profiles') return { action: typedAction, payload: parseVoiceTask(payload) };
+
+  if (typedAction === 'export-video-clip') {
+    const dataPath = parseMediaStreamRequest(payload.data_path);
+    const cues = parseSubtitleCues(payload.subtitle_cues, true);
+    if (!cues.length) throw new Error('Selecione pelo menos uma legenda.');
+    if (typeof payload.margin !== 'number' || !Number.isFinite(payload.margin) || payload.margin < 0 || payload.margin > 10) {
+      throw new Error('A margem do clipe deve estar entre 0 e 10 segundos.');
+    }
+    if (payload.density !== undefined && !OPTION_ENUMS.subtitle_density.includes(payload.density)) throw new Error('Densidade de legenda inválida.');
+    return { action: typedAction, payload: {
+      data_path: dataPath,
+      subtitle_cues: cues,
+      name: parseClipName(payload.name),
+      margin: payload.margin,
+      burn_subtitles: parseBoolean(payload.burn_subtitles, 'burn_subtitles'),
+      ...(payload.output_dir !== undefined ? { output_dir: parseAbsolutePath(payload.output_dir, 'output_dir') } : {}),
+      ...(payload.video_style !== undefined ? { video_style: normalizeVideoStyle(payload.video_style) } : {}),
+      ...(payload.density !== undefined ? { density: payload.density } : {}),
+    } };
+  }
 
   if (typedAction === 'rename-job') {
     const dataPath = parseAbsolutePath(payload.data_path, 'data_path');
@@ -621,18 +675,7 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
     if (payload.subtitle_cues !== undefined) {
       const revision = string(payload.expected_revision, 'expected_revision', 64);
       if (!/^[a-f0-9]{64}$/.test(revision)) throw new Error('Revisão inválida.');
-      if (!Array.isArray(payload.subtitle_cues) || payload.subtitle_cues.length > 50_000) throw new Error('Lista de legendas inválida.');
-      let previousEnd = 0;
-      const ids = new Set<number>();
-      out.subtitle_cues = payload.subtitle_cues.map(raw => {
-        const cue = object(raw, 'Legenda inválida.');
-        assertKnownKeys(cue, new Set(['id','start','end','text','speaker','style_override']), 'legenda');
-        if (!Number.isSafeInteger(cue.id) || cue.id < 0 || ids.has(cue.id)) throw new Error('ID de legenda inválido.');
-        if (typeof cue.start !== 'number' || typeof cue.end !== 'number' || !Number.isFinite(cue.end) || !Number.isFinite(cue.start) || cue.start < previousEnd || cue.end - cue.start < 0.019999) throw new Error('Tempos de legenda inválidos ou sobrepostos.');
-        previousEnd = cue.end;
-        ids.add(cue.id);
-        return { id: cue.id, start: cue.start, end: cue.end, text: string(cue.text, 'texto', 32768, { nonEmpty: true }), speaker: cue.speaker == null ? null : string(cue.speaker, 'falante', 128, { singleLine: true }), style_override: normalizeCueStyle(cue.style_override ?? {}) };
-      });
+      out.subtitle_cues = parseSubtitleCues(payload.subtitle_cues);
       out.expected_revision = revision;
     }
     if (payload.expected_segment_count !== undefined) {

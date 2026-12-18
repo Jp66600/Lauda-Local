@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { EditableSubtitle, JobOptions, OutputDataSummary, OutputWork, VideoSubtitleStyle } from '../../electron/contracts';
+import type { EditableSubtitle, JobOptions, OutputDataSummary, OutputWork, VideoClipRequest, VideoSubtitleStyle } from '../../electron/contracts';
 import { DEFAULT_VIDEO_STYLE } from '../../electron/video-style';
 import { api, buttonClass, cardClass, defaults, fieldClass, primaryClass, useDesktop } from '../desktop';
 import { shouldHandleGlobalPlayShortcut, formatMediaClock } from '../components/mediaSyncModel';
 import { useMediaSyncPlayer } from '../components/MediaSyncPlayer';
 import { editTiming, millisecond, readingRate, VideoTimeline } from '../components/VideoTimeline';
+import { VideoClipDialog, type VideoClipOptions } from '../components/VideoClipDialog';
 
 const STYLE_TEXT = [
   ['font_family', 'Família da fonte'], ['font_size', 'Tamanho da fonte', 12, 140],
@@ -69,6 +70,7 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
   const [speaker, setSpeaker] = useState('');
   const [speakerFilter, setSpeakerFilter] = useState('*');
   const [status, setStatus] = useState('');
+  const [clipPath, setClipPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [size, setSize] = useState({ width: 16, height: 9 });
   const [preview, setPreview] = useState('');
@@ -82,6 +84,8 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
   const active = cues.find(cue => cue.start <= player.currentTime && player.currentTime < cue.end);
   const selected = cues.filter(cue => selection.has(cue.id));
   const first = selected[0];
+  const last = selected.at(-1);
+  const contiguous = first && last && cues.indexOf(last) - cues.indexOf(first) + 1 === selected.length;
   const base = saved.videoStyle || DEFAULT_VIDEO_STYLE;
   const style = { ...base, ...active?.style_override };
   const duration = player.duration || saved.duration || cues.at(-1)?.end || 0;
@@ -190,6 +194,24 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
     await api().startQueue();
     setStatus('Exportação de vídeo iniciada na fila.');
   }
+  async function exportClip(options: VideoClipOptions) {
+    setClipPath('');
+    const request: VideoClipRequest = {
+      ...options,
+      data_path: dataPath,
+      subtitle_cues: selected,
+      video_style: base,
+      density: saved.subtitleDensity,
+    };
+    const result = await desktop.runTask('export-video-clip', { ...request });
+    if (result.cancelled) {
+      setStatus('Exportação do clipe cancelada.');
+      return;
+    }
+    if (!result.ok || typeof result.path !== 'string') throw new Error(result.error || 'Falha ao exportar o clipe.');
+    setClipPath(result.path);
+    setStatus('Clipe exportado.');
+  }
   async function exactPreview() {
     if (!active) return;
     player.pause();
@@ -220,7 +242,10 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
       <select aria-label="Formato de exportação" className={`${fieldClass} !w-auto`} value={format} onChange={e => setFormat(e.target.value as typeof format)}><option value="mp4">MP4</option><option value="mkv">MKV</option></select>
       <button className={buttonClass} disabled={disabled || !saved.mediaAvailable || cues.length === 0} onClick={() => attempt(exportVideo)}>Exportar vídeo legendado</button>
     </div>
-    {status && <p role="status" className="text-sm text-lauda-ink">{status}</p>}
+    {status && <div className="flex flex-wrap items-center gap-2 text-sm text-lauda-ink">
+      <p role="status">{status}</p>
+      {clipPath && status === 'Clipe exportado.' && <button type="button" className={buttonClass} onClick={() => { void api().revealPath(clipPath).catch(desktop.error); }}>Mostrar clipe na pasta</button>}
+    </div>}
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_270px]">
       <div className="min-w-0 space-y-3">
         <section aria-label="Player do editor de vídeo" className={`${cardClass} !p-3`}>
@@ -254,6 +279,13 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
         <h3 className="font-semibold">{selected.length} selecionada(s)</h3>
         <label className="block">Selecionar falante<select className={fieldClass} value={speakerFilter} onChange={e => { setSpeakerFilter(e.target.value); setSelection(new Set(cues.filter(c => (c.speaker || '') === e.target.value).map(c => c.id))); }}><option value="*">Escolher falante</option>{speakers.map(name => <option key={name} value={name}>{name || 'Sem falante'}</option>)}</select></label>
         <fieldset disabled={disabled || !first} className="space-y-2">
+          {contiguous && saved.mediaAvailable && selected.every(cue => cue.text.trim()) && <VideoClipDialog
+            start={first.start}
+            end={selected.reduce((end, cue) => Math.max(end, cue.end), 0)}
+            duration={duration}
+            onExport={options => attempt(() => exportClip(options))}
+          />}
+          {selected.length > 1 && !contiguous && <p>Selecione legendas consecutivas para exportar um clipe.</p>}
           {first && selected.length === 1 && <>
             <label className="block">Texto<textarea className={fieldClass} rows={3} value={first.text} onChange={e => apply({ text: e.target.value })} /></label>
             {(['start','end'] as const).map(key => <label key={key} className="block">{key === 'start' ? 'Início (ms)' : 'Fim (ms)'}<input key={`${first.id}-${first[key]}`} type="number" min={0} step={1} className={fieldClass} defaultValue={Math.round(first[key] * 1000)} onBlur={e => { if (e.target.value !== '') { const next = editTiming(cues, first.id, key, Number(e.target.value) / 1000, duration); commit(next); e.target.value = String(Math.round((next.find(c => c.id === first.id) || first)[key] * 1000)); } }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></label>)}

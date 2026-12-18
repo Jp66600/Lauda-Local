@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -944,6 +945,72 @@ def _populate_fonts_dir(target_dir: Path, font_path: Path, symbol_path: Path | N
             shutil.copy2(src, dst)
 
 
+def write_styled_subtitle_filter(work: Path, compositions: list[CompositionResult]) -> str:
+    fonts = work / "fonts"
+    for comp in compositions:
+        if not comp.fits:
+            raise VideoSubtitleError(comp.reason)
+        _populate_fonts_dir(fonts, comp.font_path, comp.symbol_path)
+    ass = work / "subtitles.ass"
+    ass.write_text(render_styled_ass(compositions), encoding="utf-8")
+    return f"ass='{_escape_filter_path(ass)}':fontsdir='{_escape_filter_path(fonts)}'"
+
+
+class VideoEncodeCancelled(VideoSubtitleError):
+    pass
+
+
+def run_video_encode(
+    cmd: list[str], progress: Callable[[float], None], cancel: threading.Event | None,
+) -> None:
+    """Encaminha o relógio do FFmpeg em segundos e aguarda o processo antes de limpar saídas."""
+    if cancel is not None and cancel.is_set():
+        raise VideoEncodeCancelled("Renderização do vídeo cancelada.")
+
+    startupinfo, creationflags = hidden_console()
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8", errors="replace",
+        startupinfo=startupinfo, creationflags=creationflags,
+    ) as proc:
+        stopped = threading.Event()
+
+        def terminate() -> None:
+            if proc.poll() is None:
+                terminate_descendants(proc.pid)
+                proc.kill()
+
+        def watch_cancel() -> None:
+            while not stopped.wait(0.05):
+                if cancel is not None and cancel.is_set():
+                    terminate()
+                    return
+
+        watcher = threading.Thread(target=watch_cancel, daemon=True)
+        watcher.start()
+        try:
+            block_position: float | None = None
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    key, _, val = line.strip().partition("=")
+                    if key in ("out_time_us", "out_time_ms") and val.isdigit():
+                        block_position = int(val) / 1_000_000
+                    elif key == "progress" and block_position is not None:
+                        progress(block_position)
+                        block_position = None
+            code = proc.wait()
+            if cancel is not None and cancel.is_set():
+                raise VideoEncodeCancelled("Renderização do vídeo cancelada.")
+            if code:
+                errors.seek(max(0, errors.seek(0, os.SEEK_END) - 8192))
+                tail = errors.read().decode("utf-8", errors="replace").splitlines()[-5:]
+                detail = "\n".join(tail) or f"código {code}"
+                raise VideoSubtitleError(f"Falha ao renderizar vídeo: {detail}")
+        finally:
+            stopped.set()
+            watcher.join()
+            terminate()
+
+
 @lru_cache(maxsize=4)
 def _cached_ffmpeg_capabilities(ffmpeg_bin: str, version: str | None) -> dict[str, Any]:
     filters_proc = run_ffmpeg([ffmpeg_bin, "-hide_banner", "-filters"], timeout=20)
@@ -1282,17 +1349,27 @@ def render_subtitled_video(
 
     tools = resolve_tools()
     tmp_out = target_path.with_name(f".{target_path.stem}.tmp.{os.getpid()}{target_path.suffix}")
-    ass_text = render_styled_ass(compositions)
+
+    def report(pos_s: float) -> None:
+        if progress is None:
+            return
+        total_s = probe.duration or 0.0
+        frac = min(0.99, pos_s / (total_s or 1.0))
+        msg = (
+            f"Gravando vídeo legendado ({format_clock(pos_s)} / {format_clock(total_s)})"
+            if total_s > 0
+            else f"Gravando vídeo legendado ({round(frac * 100)}%)..."
+        )
+        if hasattr(progress, "report_stage"):
+            progress.report_stage(
+                "video", frac, msg, substage="video", indeterminate=False,
+                audio_pos=pos_s, audio_total=total_s or None,
+            )
+        else:
+            progress("video", 0.92 + frac * 0.07, msg)
 
     with tempfile.TemporaryDirectory(prefix="lauda-video-") as td:
-        work = Path(td)
-        fdir = work / "fonts"
-        for comp in compositions:
-            _populate_fonts_dir(fdir, comp.font_path, comp.symbol_path)
-        ass_path = work / "subtitles.ass"
-        ass_path.write_text(ass_text, encoding="utf-8")
-
-        vf = f"ass='{_escape_filter_path(ass_path)}':fontsdir='{_escape_filter_path(fdir)}'"
+        vf = write_styled_subtitle_filter(Path(td), compositions)
         cmd: list[str] = [
             tools.ffmpeg, "-hide_banner", "-nostdin", "-y",
             "-progress", "pipe:1", "-nostats", "-v", "error",
@@ -1312,86 +1389,8 @@ def render_subtitled_video(
             cmd.extend(["-movflags", "+faststart"])
         cmd.extend(["-map_metadata", "0", str(tmp_out)])
 
-        startupinfo, creationflags = hidden_console()
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            startupinfo=startupinfo,
-            creationflags=creationflags,
-        )
-        stderr_lines: list[str] = []
-
-        def drain_err() -> None:
-            if proc.stderr is None:
-                return
-            for line in proc.stderr:
-                stderr_lines.append(line.rstrip())
-                if len(stderr_lines) > 40:
-                    stderr_lines.pop(0)
-
-        err_thread = threading.Thread(target=drain_err, daemon=True)
-        err_thread.start()
-
-        stop_watch = threading.Event()
-        if cancel is not None:
-            def watch_cancel() -> None:
-                while not stop_watch.is_set():
-                    if cancel.is_set() and proc.poll() is None:
-                        terminate_descendants(proc.pid)
-                        try:
-                            proc.kill()
-                        except OSError:
-                            pass
-                        return
-                    stop_watch.wait(0.1)
-
-            threading.Thread(target=watch_cancel, daemon=True).start()
-
-        total_us = max(1.0, (probe.duration or 1.0) * 1_000_000.0)
         try:
-            if proc.stdout is not None:
-                for line in proc.stdout:
-                    if cancel is not None and cancel.is_set():
-                        terminate_descendants(proc.pid)
-                        proc.kill()
-                        raise VideoSubtitleError("Renderização do vídeo cancelada.")
-                    key, sep, val = line.strip().partition("=")
-                    if sep and key in ("out_time_us", "out_time_ms") and val.isdigit():
-                        pos_s = int(val) / 1_000_000.0
-                        frac = min(0.99, max(0.0, int(val) / total_us))
-                        if progress is not None:
-                            total_s = probe.duration or 0.0
-                            msg = (
-                                f"Gravando vídeo legendado ({format_clock(pos_s)} / {format_clock(total_s)})"
-                                if total_s > 0
-                                else f"Gravando vídeo legendado ({round(frac * 100)}%)..."
-                            )
-                            if hasattr(progress, "report_stage"):
-                                progress.report_stage(
-                                    "video",
-                                    frac,
-                                    msg,
-                                    substage="video",
-                                    indeterminate=False,
-                                    audio_pos=pos_s,
-                                    audio_total=total_s or None,
-                                )
-                            else:
-                                progress("video", 0.92 + frac * 0.07, msg)
-            if cancel is not None and cancel.is_set():
-                terminate_descendants(proc.pid)
-                proc.kill()
-                raise VideoSubtitleError("Renderização do vídeo cancelada.")
-            rc = proc.wait()
-            stop_watch.set()
-            err_thread.join(timeout=2)
-            if rc != 0:
-                detail = "\n".join(stderr_lines[-5:]) or f"código {rc}"
-                raise VideoSubtitleError(f"Falha ao renderizar vídeo legendado: {detail}")
+            run_video_encode(cmd, report, cancel)
 
             out_probe = probe_media(tmp_out)
             out_geom = display_geometry_from_probe(out_probe)
@@ -1407,12 +1406,9 @@ def render_subtitled_video(
                     raise VideoSubtitleError(
                         f"Duração do vídeo final divergiu ({out_probe.duration:.2f}s vs {probe.duration:.2f}s)."
                     )
+            if cancel is not None and cancel.is_set():
+                raise VideoEncodeCancelled("Renderização do vídeo cancelada.")
             tmp_out.replace(target_path)
             return target_path
-        except Exception:
-            if proc.poll() is None:
-                terminate_descendants(proc.pid)
-                proc.kill()
-                proc.wait(timeout=5)
+        finally:
             tmp_out.unlink(missing_ok=True)
-            raise

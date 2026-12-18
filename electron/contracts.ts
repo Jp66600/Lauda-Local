@@ -493,7 +493,17 @@ export interface QueueState {
   stopped?: boolean;
   scheduleWaitReason?: ScheduleWaitReason | null;
 }
-export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'rename-job';
+export interface VideoClipRequest {
+  data_path: string;
+  subtitle_cues: EditableSubtitle[];
+  name: string;
+  output_dir?: string;
+  margin: number;
+  burn_subtitles: boolean;
+  video_style?: VideoSubtitleStyle;
+  density?: JobOptions['subtitle_density'];
+}
+export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'rename-job' | 'export-video-clip';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface MediaInputInfo { path: string; kind: 'Áudio' | 'Vídeo'; sizeBytes: number | null }

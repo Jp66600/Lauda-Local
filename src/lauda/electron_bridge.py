@@ -192,6 +192,41 @@ def _handle_video_info(payload: dict) -> dict:
     raise ValueError(f"Operação de vídeo desconhecida: {op!r}")
 
 
+def _listen_for_control(cancel: threading.Event, pause: threading.Event) -> None:
+    try:
+        for line in sys.stdin:
+            command = line.strip()
+            if command == "cancel":
+                break
+            if command == "pause":
+                pause.set()
+            elif command == "resume":
+                pause.clear()
+    except OSError:
+        pass
+    cancel.set()  # O Electron encerrou o canal ou solicitou cancelamento.
+
+
+def _export_clip(payload: dict, cancel: threading.Event) -> dict:
+    from .types import SegmentInfo
+    from .video_clip import render_video_clip
+    from .video_subtitle import VideoEncodeCancelled
+
+    def report(fraction: float) -> None:
+        emit({"t": "task-progress", "fraction": fraction, "message": "Exportando clipe de vídeo..."})
+
+    cues = [SegmentInfo(**cue) for cue in payload["subtitle_cues"]]
+    try:
+        path = render_video_clip(
+            Path(payload["source_path"]), Path(payload["target_path"]), cues,
+            margin=payload["margin"], burn_subtitles=payload["burn_subtitles"],
+            style=payload.get("video_style"), density=payload.get("density"), progress=report, cancel=cancel,
+        )
+    except VideoEncodeCancelled:
+        return {"ok": False, "cancelled": True, "message": "Exportação do clipe cancelada."}
+    return {"ok": True, "path": str(path)}
+
+
 def main(argv: list[str] | None = None) -> int:
     from dotenv import load_dotenv
 
@@ -217,7 +252,8 @@ def main(argv: list[str] | None = None) -> int:
         from .win_process import assign_self_to_kill_on_close_job
 
         bridge_job = assign_self_to_kill_on_close_job()
-    _start_parent_watchdog(cancel if args and args[0] == "run" else None)
+    if not (len(args) == 2 and args[0] == "task"):
+        _start_parent_watchdog(cancel if args and args[0] == "run" else None)
     try:
         if args and args[0] == "voices":
             from .voice_profiles import load
@@ -248,15 +284,21 @@ def main(argv: list[str] | None = None) -> int:
             emit({"models": diagnosis["models"], "available": diagnosis["available"], "reason": reason, "diagnosis": diagnosis})
             return 0
         if len(args) == 2 and args[0] == "task":
-            from .desktop_services import run_task
-
             task = json.loads(Path(args[1]).read_text(encoding="utf-8"))
             if not isinstance(task, dict) or type(task.get("action")) is not str:
                 raise ValueError("Payload inválido para task: esperado objeto com action.")
             task_payload = task.get("payload", {})
             if not isinstance(task_payload, dict):
                 raise ValueError("Payload inválido para task: payload deve ser objeto.")
-            result = run_task(task["action"], task_payload)
+            if task["action"] == "export-video-clip":
+                _start_parent_watchdog(cancel)
+                threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
+                result = _export_clip(task_payload, cancel)
+            else:
+                from .desktop_services import run_task
+
+                _start_parent_watchdog()
+                result = run_task(task["action"], task_payload)
             emit({"t": "task-done", "result": result})
             return 0
         if len(args) != 2 or args[0] != "run":
@@ -265,21 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(payload, dict):
             raise ValueError("Payload inválido para run: esperado objeto.")
 
-        def listen() -> None:
-            try:
-                for line in sys.stdin:
-                    if line.strip() == "cancel":
-                        cancel.set()
-                        return
-                    if line.strip() == "pause":
-                        pause.set()
-                    elif line.strip() == "resume":
-                        pause.clear()
-            except OSError:
-                pass
-            cancel.set()  # O Electron fechou ou o canal quebrou: encerra o worker também.
-
-        threading.Thread(target=listen, daemon=True).start()
+        threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
         return run_job(payload, cancel, pause)
     except Exception as exc:
         emit({"t": "error", "message": str(exc), "kind": type(exc).__name__})

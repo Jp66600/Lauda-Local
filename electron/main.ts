@@ -304,6 +304,7 @@ function startBackend(action: string, payload: unknown, event: (value: any) => v
     proc.once('close', (code, signal) => finalize(code, signal));
   });
   return {
+    requestCancel: () => sendControl('cancel'),
     control: (command: 'pause' | 'resume' | 'cancel') => {
       if (command === 'cancel') { cancelWorker(); return; }
       if (cancelling) return;
@@ -534,13 +535,26 @@ async function info(action: string, overrides: Record<string, any> = {}) {
 async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>): Promise<TaskResult> {
   const { action, payload: validatedPayload } = parseTaskPayload(rawAction, rawPayload);
   idle();
-  if (action === 'edit-transcript' && validatedPayload.subtitle_cues && !isKnownWorkDataPath(String(validatedPayload.data_path), collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
+  const usesWorkSubtitles = action === 'export-video-clip' || (action === 'edit-transcript' && validatedPayload.subtitle_cues);
+  if (usesWorkSubtitles && !isKnownWorkDataPath(String(validatedPayload.data_path), collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
   let payload = validatedPayload;
   maintenance = true;
   let result: TaskResult = { ok: false, error: 'A operação encerrou sem resultado.' };
   let received = false;
   let planToken: string | undefined;
   try {
+    if (action === 'export-video-clip') {
+      const { data_path, output_dir, name, ...options } = payload;
+      const dataPath = String(data_path);
+      const mediaPath = await resolveMediaSourceForData(dataPath);
+      if (!mediaPath) throw new Error('Vídeo original indisponível.');
+      const workFolder = resolveVisibleJobFolder({ 'data.json': dataPath })!;
+      payload = {
+        ...options,
+        source_path: mediaPath,
+        target_path: path.join(typeof output_dir === 'string' ? output_dir : path.join(workFolder, 'Clipes'), String(name)),
+      };
+    }
     if (action === 'apply-migration') {
       planToken = String(payload.planToken || '');
       const plan = migrationPlans.get(planToken);
@@ -927,6 +941,7 @@ handle('video-action', async raw => {
   return info('video', { ...payload, op: 'preview', media_path: mediaPath, render_frame: true });
 });
 handle('cancel-task', () => {
+  if (taskWorker?.action === 'export-video-clip') return taskWorker.worker.requestCancel();
   if (!taskWorker || !['pull-model', 'benchmark', 'plan-migration'].includes(taskWorker.action)) return false;
   taskWorker.cancelled = true;
   void terminateTree(taskWorker.worker.process);

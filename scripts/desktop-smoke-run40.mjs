@@ -71,7 +71,7 @@ write_json(data,r)`, [original, data]);
     await click('Refazer');
     await ui(`document.querySelector('[aria-label^="Selecionar legenda 2,"]').dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true}))`);
     await wait(`document.querySelector('aside[aria-label="Inspetor de legendas"] h3')?.textContent.startsWith('2')`, 'seleção em grupo');
-    await input('input[maxlength="128"]', 'Equipe');
+    await input('aside[aria-label="Inspetor de legendas"] fieldset > label > input[maxlength="128"]', 'Equipe');
     await click('Aplicar à seleção');
     await input('input[type="color"]', '#00ff00');
     const font = `input[type=text]:not([maxlength])`;

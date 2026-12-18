@@ -66,6 +66,7 @@ ocultos += [
     "lauda.gpu_bench",
     "lauda.fonts",
     "lauda.video_subtitle",
+    "lauda.video_clip",
     "lauda.video_presets",
 ]
 
