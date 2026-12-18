@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
+import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
 import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
@@ -48,18 +49,21 @@ OPTION_BOOLEANS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('asr_review_model');
 ALLOWED_OPTION_KEYS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('meeting_preset');
+ALLOWED_OPTION_KEYS.add('output_plan');
+OPTION_BOOLEANS.add('retry_outputs');
+ALLOWED_OPTION_KEYS.add('retry_outputs');
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
 const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
 const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule']);
-const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs']);
+const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs', 'deliveries']);
 const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
   'startsAt', 'launchWhenClosed', 'wakeComputer',
   'recurrence', 'daysOfWeek', 'localStartTime', 'windowEndTime',
   'pauseAtWindowEnd', 'requireAcPower', 'requireIdle', 'idleMinutes', 'pauseWhenConditionsLost',
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
-const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result']);
+const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries']);
 const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
@@ -144,6 +148,7 @@ export function parseOptions(value: unknown, partial = false): JobOptions {
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Opções excedem o tamanho permitido.');
   assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
   if (data.meeting_preset != null) parseMeetingPreset(data.meeting_preset);
+  if (data.output_plan != null) normalizeOutputPlan(data.output_plan, OPTION_ENUMS.subtitle_density.includes(data.subtitle_density) ? data.subtitle_density : 'equilibrada');
 
   for (const [key, val] of Object.entries(data)) {
     if (val === undefined) continue;
@@ -310,6 +315,7 @@ export function migrateStore(value: unknown): { store: QueueStore; migrated: boo
       throw new Error('Progresso persistido inválido.');
     }
     if (item.outputs !== undefined) parseOutputsMap(item.outputs, 'outputs');
+    if (item.deliveries !== undefined) parseDeliveries(item.deliveries, 'item.deliveries');
     parseOptions(item.options);
     if (!['pending', 'running', 'paused', 'done', 'error', 'cancelled'].includes(item.status)) {
       throw new Error('Status da fila inválido.');
@@ -341,6 +347,10 @@ export function parseEvent(value: unknown): WorkerEvent {
     string(data.kind, 'kind', 128, { nonEmpty: true, singleLine: true });
   }
   if (data.t === 'done' || data.t === 'outputs') parseOutputsMap(data.result, 'result');
+  if (data.deliveries !== undefined) {
+    if (data.t !== 'done' && data.t !== 'outputs') throw new Error('Evento do worker inválido.');
+    parseDeliveries(data.deliveries, 'evento');
+  }
   return structuredClone(data) as WorkerEvent;
 }
 

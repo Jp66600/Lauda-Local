@@ -1,0 +1,105 @@
+import React, { useId } from 'react';
+import type { Density, JobOptions, OutputDelivery, OutputPlanEntry } from '../types';
+import { DENSITIES, entryId, entryLabel, legacyFlags, normalizeOutputPlan, OUTPUT_CATALOG, PLAN_ORDER, planFromLegacy, planWarnings } from '../../electron/output-plan';
+import { fieldClass } from '../desktop';
+
+const DENSITY_LABELS: Record<Density, string> = { curta: 'Curtas (1–2 s)', equilibrada: 'Equilibradas (5–8 s)', longa: 'Blocos longos' };
+const ORDER = PLAN_ORDER;
+
+/** Plano do formulário: o explícito, ou o migrado dos write_* antigos. Pode estar vazio. */
+export function formPlan(form: Partial<JobOptions>): OutputPlanEntry[] {
+  if (!Array.isArray(form.output_plan)) return planFromLegacy(form);
+  if (form.output_plan.length === 0) return [];
+  // Preferências podem guardar entregas sem `options`; a UI sempre trabalha com o plano canônico.
+  try { return normalizeOutputPlan(form.output_plan, form.subtitle_density); }
+  catch { return form.output_plan.filter(entry => entry && typeof entry === 'object').map(entry => ({ ...entry, options: { ...(entry.options ?? {}) } })); }
+}
+
+/** Aplica um plano ao formulário, mantendo write_* e subtitle_density coerentes. */
+export function withPlan<T extends Partial<JobOptions>>(form: T, plan: OutputPlanEntry[]): T {
+  const sorted = [...plan].sort((a, b) => ORDER.indexOf(entryId(a)) - ORDER.indexOf(entryId(b)));
+  const density = sorted.find(entry => entry.content === 'subtitles')?.options.density;
+  return { ...form, ...legacyFlags(sorted), output_plan: sorted, ...(density ? { subtitle_density: density } : {}) };
+}
+
+export function describeEntry(entry: OutputPlanEntry): string {
+  const density = entry.options.density ? ` — legendas ${DENSITY_LABELS[entry.options.density].toLowerCase()}` : '';
+  const speech = entry.content === 'speech' ? ` — ${[entry.options.times !== false && 'horários', entry.options.speakers !== false && 'falantes'].filter(Boolean).join(' e ') || 'só o texto'}` : '';
+  return `${entryLabel(entry)}${density}${speech}`;
+}
+
+export const OutputPlanPicker: React.FC<{ form: Partial<JobOptions>; onChange(plan: OutputPlanEntry[]): void }> = ({ form, onChange }) => {
+  const plan = formPlan(form);
+  const ids = new Set(plan.map(entryId));
+  const summaryId = useId();
+  const errorId = useId();
+  const warnings = planWarnings(plan, form);
+  const defaultDensity = (form.subtitle_density as Density) || 'equilibrada';
+  const toggle = (content: OutputPlanEntry['content'], format: string, checked: boolean) => {
+    const others = plan.filter(entry => entryId(entry) !== `${content}.${format}`);
+    const sibling = plan.find(entry => entry.content === 'speech');
+    const options = content === 'subtitles' ? { density: defaultDensity } : content === 'speech' ? { times: sibling?.options.times ?? true, speakers: sibling?.options.speakers ?? true } : {};
+    onChange(checked ? [...others, { content, format, options }] : others);
+  };
+  const setSpeechFlag = (flag: 'times' | 'speakers', value: boolean) => onChange(plan.map(entry => entry.content === 'speech' ? { ...entry, options: { ...entry.options, [flag]: value } } : entry));
+  const speechEntry = plan.find(entry => entry.content === 'speech');
+  const setDensity = (id: string, density: Density) => onChange(plan.map(entry => entryId(entry) === id ? { ...entry, options: { ...entry.options, density } } : entry));
+
+  return <fieldset className="space-y-3" aria-describedby={`${summaryId}${plan.length ? '' : ` ${errorId}`}`}>
+    <legend className="mb-1 text-xs font-semibold">Saídas esperadas</legend>
+    <p className="text-[11px] text-lauda-inkSoft">Escolha uma ou várias entregas para cada arquivo. Todas saem do mesmo resultado; uma falha numa delas não apaga as outras.</p>
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {OUTPUT_CATALOG.map(item => {
+        const descId = `${summaryId}-${item.content}`;
+        return <fieldset key={item.content} aria-describedby={descId} className={`rounded-lg border border-lauda-line p-3 ${item.available ? '' : 'opacity-70'}`}>
+          <legend className="px-1 text-xs font-semibold">{item.label}{!item.available && <span className="ml-1 font-normal text-lauda-inkSoft">(planejado)</span>}</legend>
+          <p id={descId} className="mb-2 text-[11px] text-lauda-inkSoft">{item.description}</p>
+          <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+            {item.formats.map(format => {
+              const id = `${item.content}.${format}`;
+              const checked = ids.has(id);
+              return <div key={format} className="flex flex-wrap items-center gap-2">
+                <label className="flex min-h-6 items-center gap-2">
+                  <input type="checkbox" className="h-4 w-4 accent-teal-600" disabled={!item.available} checked={item.available && checked}
+                    aria-label={`${item.label} em ${format.toUpperCase()}${item.available ? '' : ' (planejado, indisponível)'}`}
+                    onChange={event => toggle(item.content, format, event.target.checked)} />
+                  {format.toUpperCase()}
+                </label>
+                {item.options.includes('density') && checked && <select aria-label={`Tamanho das legendas ${format.toUpperCase()}`} className={`${fieldClass} !w-auto !py-1 !text-xs`}
+                  value={plan.find(entry => entryId(entry) === id)?.options.density ?? defaultDensity}
+                  onChange={event => setDensity(id, event.target.value as Density)}>
+                  {DENSITIES.map(value => <option key={value} value={value}>{DENSITY_LABELS[value]}</option>)}
+                </select>}
+              </div>;
+            })}
+            {Object.entries(item.plannedFormats ?? {}).map(([format, reason]) => <label key={format} className="flex min-h-6 items-center gap-2 opacity-70" title={reason}>
+              <input type="checkbox" className="h-4 w-4" disabled checked={false} aria-label={`${item.label} em ${format.toUpperCase()} (planejado, indisponível)`} />{format.toUpperCase()} (planejado)
+            </label>)}
+          </div>
+          {item.content === 'speech' && speechEntry && <div className="mt-2 flex flex-wrap gap-4 text-xs">
+            <label className="flex min-h-6 items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-teal-600" checked={speechEntry.options.times !== false} onChange={event => setSpeechFlag('times', event.target.checked)} />Incluir horários</label>
+            <label className="flex min-h-6 items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-teal-600" checked={speechEntry.options.speakers !== false} onChange={event => setSpeechFlag('speakers', event.target.checked)} />Incluir falantes</label>
+          </div>}
+        </fieldset>;
+      })}
+    </div>
+    <div id={summaryId} role="status" className="rounded-lg bg-lauda-surface p-3 text-xs">
+      <p className="font-semibold">O que será gerado ({plan.length} {plan.length === 1 ? 'entrega' : 'entregas'})</p>
+      {plan.length > 0 ? <ul className="mt-1 list-disc pl-5">{[...plan].sort((a, b) => ORDER.indexOf(entryId(a)) - ORDER.indexOf(entryId(b))).map(entry => <li key={entryId(entry)}>{describeEntry(entry)}</li>)}</ul> : null}
+      <p className="mt-1 text-[11px] text-lauda-inkSoft">Também: um ZIP com essas entregas e os dados internos da pasta de trabalho (para retomar, editar e repetir sem transcrever de novo), que só entram no ZIP se “Dados estruturados” estiver marcado.</p>
+    </div>
+    {plan.length === 0 && <p id={errorId} role="alert" className="text-xs font-semibold text-lauda-danger">Escolha ao menos uma saída para processar.</p>}
+    {warnings.length > 0 && <ul className="list-disc pl-5 text-[11px] text-lauda-inkSoft">{warnings.map(text => <li key={text}>{text}</li>)}</ul>}
+  </fieldset>;
+};
+
+export const DeliveryList: React.FC<{ deliveries: OutputDelivery[]; name: string; onReveal(path: string): void }> = ({ deliveries, name, onReveal }) => {
+  const stateLabel: Record<OutputDelivery['status'], string> = { done: 'concluída', failed: 'falhou', skipped: 'sem conteúdo', pending: 'aguardando', cancelled: 'cancelada' };
+  return <ul aria-label={`Saídas de ${name}`} className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+    {deliveries.map(item => <li key={item.id} className={item.status === 'failed' ? 'text-lauda-danger' : 'text-lauda-inkSoft'}>
+      {item.status === 'done' && item.path
+        ? <button type="button" className="underline decoration-dotted min-h-6" aria-label={`Mostrar ${item.label ?? entryLabel(item.id)} de ${name}`} title={item.path} onClick={() => onReveal(item.path!)}>{item.label ?? entryLabel(item.id)}: {stateLabel[item.status]}</button>
+        : <span title={item.error}>{item.label ?? entryLabel(item.id)}: {stateLabel[item.status]}{item.error ? ` — ${item.error}` : ''}</span>}
+    </li>)}
+  </ul>;
+};

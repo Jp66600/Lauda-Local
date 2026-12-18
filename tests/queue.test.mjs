@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import { JobQueue } from '../dist/electron/jobs.js';
+import { captureOutputPlan } from '../dist/electron/output-plan.js';
 const opts = name => ({ input_path: path.resolve(name), output_dir: path.resolve('saida'), model: 'small', word_timestamps: true, limits: { cpu_percent: 25, ram_percent: 50, gpu_percent: 0, vram_percent: 80 } });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 class Clock {
@@ -139,7 +140,7 @@ test('arquivo antigo da fila continua legível e uma fila pausada persiste sem a
   const restored = harness(original.queue.persisted()); restored.queue.activateScheduling();
   assert.equal(restored.queue.snapshot().paused, true); assert.equal(restored.workers.length, 0);
   const legacy = harness(original.queue.snapshot().items);
-  assert.deepEqual(legacy.queue.snapshot().items[0].options, opts('a.wav'));
+  assert.deepEqual(legacy.queue.snapshot().items[0].options, captureOutputPlan(opts('a.wav')));
 });
 test('reabrir após o horário recupera o agendamento persistido e a ordem', () => {
   const first = harness(); first.queue.enqueue(['a.wav','b.wav'].map(opts)); first.queue.setSchedule(plan(first.queue, first.clock)); first.queue.reorderPending(pending(first.queue).reverse());
@@ -150,7 +151,7 @@ test('reabrir após o horário recupera o agendamento persistido e a ordem', () 
 test('fechar durante pausa agendada põe o atual de volta na fila com opções e progresso', async () => {
   const { queue, clock, workers } = harness(); queue.enqueue(['a.wav','b.wav'].map(opts)); queue.start(); workers[0].event({ t: 'progress', stage: 'asr', fraction: .51 }); queue.setSchedule(plan(queue, clock));
   const schedule = queue.snapshot().schedule; queue.shutdown(); workers[0].event({ t: 'cancelled' }); workers[0].finish(); await settle();
-  const store = queue.persisted(); assert.equal(store.items[0].status, 'pending'); assert.equal(store.items[0].fraction, .51); assert.deepEqual(store.items[0].options, opts('a.wav')); assert.deepEqual(store.schedule, schedule);
+  const store = queue.persisted(); assert.equal(store.items[0].status, 'pending'); assert.equal(store.items[0].fraction, .51); assert.deepEqual(store.items[0].options, captureOutputPlan(opts('a.wav'))); assert.deepEqual(store.schedule, schedule);
 });
 test('horário inválido, horário passado e fila vazia não criam agendamento', () => {
   const { queue, clock } = harness(); assert.throws(() => plan(queue, clock)); queue.enqueue([opts('a.wav')]);

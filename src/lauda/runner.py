@@ -35,6 +35,7 @@ from .checkpoint import CheckpointStore, job_key
 from .config import JobOptions
 from .errors import LaudaError
 from .ffmpeg_tools import hidden_console
+from .outputs import notify as notify_outputs
 from .serialize import read_json, write_json
 from .types import JobResult
 from .utils import sha256_file
@@ -144,11 +145,13 @@ def run_with_recovery(
     checkpoint_root: Path | None = None,
     cancel: threading.Event | None = None,
     pause: threading.Event | None = None,
-    on_outputs: Callable[[dict[str, str]], None] | None = None,
+    on_outputs: Callable[..., None] | None = None,
 ) -> tuple[JobResult, list[Attempt]]:
     """Processa com supervisão. Devolve o resultado e o histórico de tentativas."""
     report = progress or (lambda stage, fraction, message: None)
     notify = on_event or (lambda kind, message: None)
+    if not options.output_plan:
+        raise ValueError("Escolha ao menos uma saída para o processamento.")
 
     # Calculado UMA vez e repassado ao filho: reler um arquivo de 4 GB duas
     # vezes por execucao era desperdicio puro.
@@ -160,10 +163,9 @@ def run_with_recovery(
     etapa_ruim = ""
     latest_outputs: dict[str, str] = {}
 
-    def remember_outputs(outputs: dict[str, str]) -> None:
+    def remember_outputs(outputs: dict[str, str], deliveries: list | None = None) -> None:
         latest_outputs.update(outputs)
-        if on_outputs:
-            on_outputs(outputs)
+        notify_outputs(on_outputs, outputs, deliveries or [])
 
     with tempfile.TemporaryDirectory(prefix="lauda_run_") as workdir:
         work = Path(workdir)
@@ -250,7 +252,7 @@ def _run_once(
     cancel: threading.Event | None,
     pause: threading.Event | None = None,
     notify: EventFn | None = None,
-    on_outputs: Callable[[dict[str, str]], None] | None = None,
+    on_outputs: Callable[..., None] | None = None,
 ) -> str:
     """Uma tentativa. Devolve "ok", "travou", "falhou" ou "cancelado"."""
     command = _worker_command(job_path)
@@ -445,7 +447,8 @@ def _run_once(
                 elif kind == "done":
                     outcome, done = "ok", True
                 elif kind == "outputs" and on_outputs:
-                    on_outputs(event["result"])
+                    deliveries = event.get("deliveries")
+                    on_outputs(event["result"], deliveries if isinstance(deliveries, list) else [])
                 elif kind == "error":
                     attempt.reason = str(event.get("message", ""))[:500]
                     outcome, done = "falhou", True

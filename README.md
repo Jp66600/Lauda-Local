@@ -329,6 +329,28 @@ copy .env.example .env
 
 ## O aplicativo (janela própria, sem navegador)
 
+### Saídas esperadas (1 a N por processamento)
+
+Em **Novo trabalho → Saídas esperadas**, escolha uma ou várias entregas para o
+mesmo processamento: laudo técnico (TXT), texto corrido (TXT), legendas (SRT
+e/ou VTT, cada uma com seu tamanho de legenda), dados estruturados (JSON) e
+**falas com horários e falantes** em TXT, Markdown, JSON, CSV, DOCX e/ou PDF (com as
+opções "Incluir horários" e "Incluir falantes"). Nas falas, um nome só aparece
+quando a voz foi confirmada ou revisada no editor; sugestões saem como
+"possível" e trechos sem falante como "Sem falante atribuído". O resumo **O que
+será gerado** mostra o plano antes de enfileirar; sem nenhuma saída, o botão
+fica bloqueado. "Vídeo com legenda gravada" aparece desabilitado: está planejado
+para a próxima etapa e ainda não funciona.
+
+O plano é capturado em cada item da fila. Na fila, cada entrega mostra seu
+estado (concluída, falhou, cancelada, sem conteúdo) e caminho; uma falha numa
+entrega não apaga as outras, e **Repetir saídas que faltaram** regrava só o que
+falhou a partir da transcrição salva, sem transcrever de novo nem precisar da
+mídia original. O `.data.json` da pasta de trabalho é sempre gravado (é ele que
+permite retomar, editar e repetir), mas só entra no ZIP se "Dados estruturados"
+estiver marcado. Preferências antigas (Laudo/Texto/JSON/SRT/VTT) são migradas
+automaticamente.
+
 Crie o atalho uma única vez:
 
 ```bash
@@ -494,6 +516,7 @@ lauda run <arquivo> [opções]
 | `--vtt` | desligado | Gerar também a legenda `.vtt` (vídeo na web) |
 | `--legenda-tamanho` | `equilibrada` | Tamanho das legendas: `curta` (1–2 s), `equilibrada` (5–8 s) ou `longa` (blocos de até 1 min) |
 | `--no-json` | — | Não gerar o `.data.json` |
+| `--saidas` | — | Plano de entregas, separado por vírgula (substitui `--srt`/`--vtt`/`--json`): `report.txt`, `transcript.txt`, `subtitles.srt`, `subtitles.vtt`, `data.json` |
 | `--visual` | desligado | Cortes de cena + thumbnails (só vídeo) |
 | `--summarize` | desligado | Bloco de resumo via Ollama local |
 | `--batch-size` | `0` | Modo rápido: transcreve em lotes (0 = desligado) |

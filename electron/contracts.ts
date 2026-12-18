@@ -18,7 +18,15 @@ export interface JobOptions {
   asr_second_pass?: boolean; asr_review_model?: string; asr_review_logprob?: number;
   asr_review_no_speech?: number; asr_review_compression?: number;
   meeting_preset?: MeetingPreset | null;
+  /** RUN-31: 1 a N entregas; sem ele, o plano nasce dos write_* (migração). */
+  output_plan?: OutputPlanEntry[] | null;
+  /** Com postprocess_from: regrava só as entregas que faltaram, sem ASR. */
+  retry_outputs?: boolean;
 }
+export type OutputContent = 'report' | 'transcript' | 'subtitles' | 'data' | 'speech' | 'video';
+export interface OutputPlanEntry { content: OutputContent; format: string; options: { density?: Density; times?: boolean; speakers?: boolean } }
+export type DeliveryState = 'done' | 'failed' | 'skipped' | 'pending' | 'cancelled';
+export interface OutputDelivery { id: string; content?: string; format?: string; label?: string; status: DeliveryState; path?: string; error?: string }
 export interface VoicePerson { id: string; name: string; embedding: number[] | null; samples: number; model: string }
 export interface MeetingPreset { id: string; name: string; participants: VoicePerson[] }
 export interface VoiceLibrary { version: 1; people: VoicePerson[]; presets: { id: string; name: string; person_ids: string[] }[] }
@@ -201,9 +209,9 @@ export interface CheckpointDeleteResult {
   missingKeys: string[];
   errors: string[];
 }
-export interface WorkerEvent { t: string; stage?: string; fraction?: number; message?: string; kind?: string; result?: Record<string, string> }
+export interface WorkerEvent { t: string; stage?: string; fraction?: number; message?: string; kind?: string; result?: Record<string, string>; deliveries?: OutputDelivery[] }
 export type JobStatus = 'pending' | 'running' | 'paused' | 'done' | 'error' | 'cancelled';
-export interface QueueItem { id: string; name: string; options: JobOptions; status: JobStatus; stage: string; fraction: number; message: string; outputs?: Record<string, string> }
+export interface QueueItem { id: string; name: string; options: JobOptions; status: JobStatus; stage: string; fraction: number; message: string; outputs?: Record<string, string>; deliveries?: OutputDelivery[] }
 export type ScheduleRecurrence = 'once' | 'daily' | 'weekly';
 export type ScheduleWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type ScheduleWaitReason = 'time' | 'maintenance' | 'battery' | 'idle' | 'outside-window';

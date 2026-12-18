@@ -53,6 +53,7 @@ import {
   parseTaskPayload,
 } from './validation.js';
 import { JobQueue } from './jobs.js';
+import { captureOutputPlan } from './output-plan.js';
 import { resolveScheduleOccurrence } from './schedule-rules.js';
 import { taskName, WindowsQueueScheduler } from './windows-scheduler.js';
 import type { JobOptions, Preferences, QueueItem, QueueStore, QueueSchedule, ScheduleReconcileAction, ScheduleReconciliation, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
@@ -678,7 +679,9 @@ handle('enqueue-jobs', (jobs: unknown) => {
     const cleanOption = parseOptions(rawOption, true);
     const options = { ...saved.options, limits: saved.limits, ollama_model: saved.ollama_model, ollama_think: saved.ollama_think, ...cleanOption };
     options.input_path = absolute(options.input_path); options.output_dir = absolute(options.output_dir || saved.options.output_dir || OUTPUT_DIR);
-    return parseOptions(options) as JobOptions;
+    // Plano explícito do pedido vence o das preferências; sem nenhum, migra os write_*.
+    if (cleanOption.output_plan === undefined && (['write_txt', 'write_transcript', 'write_json', 'write_srt', 'write_vtt'] as const).some(key => key in cleanOption)) delete options.output_plan;
+    return captureOutputPlan(parseOptions(options) as JobOptions);
   });
   return queue.enqueue(prepared);
 });

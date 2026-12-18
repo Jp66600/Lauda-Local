@@ -1,6 +1,7 @@
-import type { JobOptions, QueueControlState, QueueItem, QueueState, QueueSchedule, QueueScheduleOptions, QueueStore, ScheduleWaitReason, WorkerEvent } from './contracts.js';
+import type { JobOptions, OutputDelivery, QueueControlState, QueueItem, QueueState, QueueSchedule, QueueScheduleOptions, QueueStore, ScheduleWaitReason, WorkerEvent } from './contracts.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { captureOutputPlan, pendingDeliveries, settleDeliveries } from './output-plan.js';
 import {
   alignStartToRecurrence,
   DEFAULT_IDLE_MINUTES,
@@ -31,9 +32,18 @@ function cloneQueueItem(item: QueueItem): QueueItem {
       ...item.options,
       ...(item.options.limits ? { limits: { ...item.options.limits } } : {}),
       ...(item.options.meeting_preset ? { meeting_preset: structuredClone(item.options.meeting_preset) } : {}),
+      ...(item.options.output_plan ? { output_plan: item.options.output_plan.map(entry => ({ ...entry, options: { ...entry.options } })) } : {}),
     },
     ...(item.outputs ? { outputs: { ...item.outputs } } : {}),
+    ...(item.deliveries ? { deliveries: item.deliveries.map(delivery => ({ ...delivery })) } : {}),
   };
+}
+/** Estado das entregas: o worker informa o que gravou; o plano capturado guarda as demais. */
+function mergeDeliveries(current: OutputDelivery[] | undefined, incoming: OutputDelivery[]): OutputDelivery[] {
+  const byId = new Map(incoming.map(item => [item.id, { ...item }]));
+  const merged = (current ?? []).map(item => byId.get(item.id) ?? { ...item });
+  for (const item of incoming) if (!merged.some(existing => existing.id === item.id)) merged.push({ ...item });
+  return merged;
 }
 function cloneSchedule(schedule: QueueSchedule | null): QueueSchedule | null {
   return schedule ? structuredClone(schedule) : null;
@@ -436,13 +446,17 @@ export class JobQueue {
   }
   enqueue(options: JobOptions[]) {
     // Valida o lote inteiro antes de alterar a fila.
-    for (const option of options) if (!option.input_path || !path.isAbsolute(option.input_path)) throw new Error('Escolha um arquivo de mídia com caminho completo.');
+    for (const option of options) {
+      if (!option.input_path || !path.isAbsolute(option.input_path)) throw new Error('Escolha um arquivo de mídia com caminho completo.');
+      captureOutputPlan(option);
+    }
     const previous = { items: [...this.items], stopped: this.stopped };
     this.stopped = false;
     for (const option of options) {
       const key = path.resolve(option.input_path).toLowerCase();
       if (this.items.some(item => !finished.has(item.status) && path.resolve(item.options.input_path).toLowerCase() === key)) continue;
-      this.items.push({ id: randomUUID(), name: path.basename(option.input_path), options: structuredClone(option), status: 'pending', stage: 'probe', fraction: 0, message: 'Na fila' });
+      const captured = captureOutputPlan(structuredClone(option));
+      this.items.push({ id: randomUUID(), name: path.basename(option.input_path), options: captured, status: 'pending', stage: 'probe', fraction: 0, message: 'Na fila', deliveries: pendingDeliveries(captured.output_plan ?? []) });
     }
     try { this.publish(); } catch (error) { Object.assign(this, previous); throw error; }
     return this.snapshot();
@@ -599,10 +613,10 @@ export class JobQueue {
         }
       }
       item.message = event.message || item.message;
-    } else if (event.t === 'outputs' && !finished.has(item.status)) { item.outputs = event.result; }
-    else if (event.t === 'done') { item.status = 'done'; item.fraction = 1; item.outputs = event.result; item.message = event.message || 'Concluído'; }
-    else if (event.t === 'error') { item.status = 'error'; item.message = event.message || 'Falha no processamento.'; }
-    else if (event.t === 'cancelled') { item.status = 'cancelled'; item.message = 'Cancelado. O ponto de retomada (checkpoint em disco) foi preservado.' + (['summarize','title'].includes(item.stage) ? ' Parada da inferência no servidor Ollama não confirmada; o serviço compartilhado continua ativo.' : ''); }
+    } else if (event.t === 'outputs' && !finished.has(item.status)) { item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); }
+    else if (event.t === 'done') { item.status = 'done'; item.fraction = 1; item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); item.message = event.message || 'Concluído'; }
+    else if (event.t === 'error') { item.status = 'error'; item.deliveries = settleDeliveries(item.deliveries, 'failed'); item.message = event.message || 'Falha no processamento.'; }
+    else if (event.t === 'cancelled') { item.status = 'cancelled'; item.deliveries = settleDeliveries(item.deliveries, 'cancelled'); item.message = 'Cancelado. O ponto de retomada (checkpoint em disco) foi preservado.' + (['summarize','title'].includes(item.stage) ? ' Parada da inferência no servidor Ollama não confirmada; o serviço compartilhado continua ativo.' : ''); }
     try { this.publish('transition'); }
     catch (error) {
       for (const key of Object.keys(item)) if (!(key in previous)) delete (item as any)[key];

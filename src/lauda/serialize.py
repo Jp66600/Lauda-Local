@@ -81,6 +81,7 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
         "diagnostics": asdict(result.diagnostics),
         "partial_failures": list(result.partial_failures),
         "outputs": dict(result.outputs),
+        "deliveries": [dict(item) for item in result.deliveries],
     }
 
 
@@ -232,6 +233,15 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
     outputs = _expect_dict(payload.get("outputs"), "outputs")
     if any(type(k) is not str or type(v) is not str for k, v in outputs.items()):
         raise ValueError("Resultado JSON inválido: outputs deve mapear strings.")
+    deliveries = _expect_list(payload.get("deliveries"), "deliveries")
+    for item in deliveries:
+        if (
+            not isinstance(item, dict)
+            or type(item.get("id")) is not str
+            or item.get("status") not in ("done", "failed", "skipped", "pending", "cancelled")
+            or any(type(v) is not str for v in item.values())
+        ):
+            raise ValueError("Resultado JSON inválido: deliveries.")
 
     return JobResult(
         source=_build(SourceInfo, _expect_dict(payload.get("source"), "source")),
@@ -248,6 +258,7 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         partial_failures=list(partial_failures),
         outputs=dict(outputs),
         asr_reviews=_expect_list(payload.get("asr_reviews"), "asr_reviews"),
+        deliveries=[dict(item) for item in deliveries],
     )
 
 

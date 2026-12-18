@@ -9,20 +9,18 @@ from pathlib import Path
 from .config import OutputPaths
 
 
-def write_archive(paths: OutputPaths) -> Path:
+def write_archive(paths: OutputPaths, members: list[Path] | None = None) -> Path:
     """Grava `<stem>.zip` com os arquivos do trabalho dentro da pasta `<stem>/`.
 
     A escrita passa por um temporário: um zip anterior só é trocado quando o
     novo está completo. Os nomes vêm de `OutputPaths`, nunca de um glob, para
-    `aula` não levar junto os arquivos de `aula.2`.
+    `aula` não levar junto os arquivos de `aula.2`. Com `members`, leva só
+    esses arquivos finais (as entregas escolhidas no plano de saídas).
     """
-    arquivos = [
-        caminho
-        for caminho in (
-            paths.report_txt, paths.transcript_txt, paths.data_json, paths.srt, paths.vtt
-        )
-        if caminho.is_file()
-    ]
+    candidatos = members if members is not None else (
+        paths.report_txt, paths.transcript_txt, paths.data_json, paths.srt, paths.vtt
+    )
+    arquivos = [caminho for caminho in candidatos if caminho.is_file()]
     if paths.sidecar_dir.is_dir():
         arquivos += sorted(item for item in paths.sidecar_dir.rglob("*") if item.is_file())
 

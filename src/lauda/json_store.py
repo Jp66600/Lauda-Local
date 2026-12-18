@@ -104,6 +104,22 @@ def atomic_write_text(path: Path, text: str, *, newline: str = "\n") -> Path:
     return path
 
 
+def atomic_write_bytes(path: Path, data: bytes) -> Path:
+    """Grava bytes de forma atômica (temporário exclusivo + fsync + replace)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    name = path.with_name(f"{path.name}.{uuid4()}.tmp")
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return path
+
+
 def update(path: Path, default: Any, change: Callable[[Any], Any]) -> Any:
     with locked(path):
         previous = _read(path, default)

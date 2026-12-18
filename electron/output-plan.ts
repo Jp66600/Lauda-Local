@@ -1,0 +1,159 @@
+// Plano de saídas esperadas (RUN-31 / GI-35). Espelha src/lauda/outputs.py:
+// o mesmo catálogo, as mesmas regras de validação e a mesma migração dos
+// campos antigos write_*. O Python continua sendo a validação final.
+import type { Density, DeliveryState, JobOptions, OutputContent, OutputDelivery, OutputPlanEntry } from './contracts.js';
+
+export interface OutputCatalogItem {
+  content: OutputContent;
+  label: string;
+  description: string;
+  formats: string[];
+  /** Opções próprias desta entrega. */
+  options: ('density' | 'times' | 'speakers')[];
+  /** `speech`: precisa de fala transcrita; `video`: precisa de vídeo na entrada. */
+  requires: ('speech' | 'video')[];
+  available: boolean;
+  reason?: string;
+  /** Formatos ainda não entregues de um conteúdo disponível. */
+  plannedFormats?: Record<string, string>;
+}
+
+export const OUTPUT_CATALOG: OutputCatalogItem[] = [
+  { content: 'report', label: 'Laudo técnico', description: 'Relatório completo: fonte, processamento, diagnóstico, resumo e transcrição com tempos.', formats: ['txt'], options: [], requires: [], available: true },
+  { content: 'transcript', label: 'Texto corrido', description: 'Só o texto transcrito, sem tempos nem cabeçalhos.', formats: ['txt'], options: [], requires: [], available: true },
+  { content: 'subtitles', label: 'Legendas', description: 'Legenda sincronizada para players (SRT) ou páginas web (VTT).', formats: ['srt', 'vtt'], options: ['density'], requires: ['speech'], available: true },
+  { content: 'data', label: 'Dados estruturados', description: 'Resultado completo em JSON, para outras ferramentas.', formats: ['json'], options: [], requires: [], available: true },
+  { content: 'speech', label: 'Falas com horários e falantes', description: 'Reunião fala a fala: horário, falante e texto de cada trecho (sem inventar identidades).', formats: ['txt', 'md', 'json', 'csv', 'docx', 'pdf'], options: ['times', 'speakers'], requires: ['speech'], available: true },
+  { content: 'video', label: 'Vídeo com legenda gravada', description: 'Planejado para a RUN-33 (GI-37); ainda não disponível.', formats: ['mp4'], options: [], requires: ['video'], available: false, reason: 'Planejado para a RUN-33 (GI-37); ainda não disponível.' },
+];
+
+export const DENSITIES: Density[] = ['curta', 'equilibrada', 'longa'];
+export const SPEECH_FORMATS = ['txt', 'md', 'json', 'csv', 'docx', 'pdf'];
+export const PLAN_ORDER = ['report.txt', 'transcript.txt', ...SPEECH_FORMATS.map(format => `speech.${format}`), 'subtitles.srt', 'subtitles.vtt', 'data.json'];
+const LEGACY_FLAGS: Record<string, 'write_txt' | 'write_transcript' | 'write_json' | 'write_srt' | 'write_vtt'> = {
+  'report.txt': 'write_txt', 'transcript.txt': 'write_transcript', 'data.json': 'write_json',
+  'subtitles.srt': 'write_srt', 'subtitles.vtt': 'write_vtt',
+};
+const LEGACY_DEFAULTS = { write_txt: true, write_transcript: true, write_json: true, write_srt: true, write_vtt: false };
+export const DELIVERY_STATES: DeliveryState[] = ['done', 'failed', 'skipped', 'pending', 'cancelled'];
+export const MAX_PLAN_ENTRIES = PLAN_ORDER.length;
+
+export function entryId(entry: Pick<OutputPlanEntry, 'content' | 'format'>): string { return `${entry.content}.${entry.format}`; }
+
+export function entryLabel(entry: Pick<OutputPlanEntry, 'content' | 'format'> | string): string {
+  const id = typeof entry === 'string' ? entry : entryId(entry);
+  const [content, format = ''] = id.split('.');
+  const meta = OUTPUT_CATALOG.find(item => item.content === content);
+  return `${meta?.label ?? content} (${format.toUpperCase()})`;
+}
+
+/** Valida e devolve uma cópia canônica do plano; recusa vazio, duplicado, planejado e incompatível. */
+export function normalizeOutputPlan(raw: unknown, defaultDensity: Density = 'equilibrada'): OutputPlanEntry[] {
+  if (!Array.isArray(raw)) throw new Error('Plano de saídas inválido: esperado uma lista.');
+  if (raw.length === 0) throw new Error('Escolha ao menos uma saída para o processamento.');
+  if (raw.length > MAX_PLAN_ENTRIES) throw new Error(`Plano de saídas excede ${MAX_PLAN_ENTRIES} entregas.`);
+  const seen = new Set<string>();
+  const plan: OutputPlanEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !['content', 'format', 'options'].includes(key))) {
+      throw new Error('Entrega inválida no plano de saídas.');
+    }
+    const { content, format } = item as Record<string, unknown>;
+    if (typeof content !== 'string' || typeof format !== 'string') throw new Error('Entrega inválida no plano de saídas.');
+    const meta = OUTPUT_CATALOG.find(entry => entry.content === content);
+    if (!meta) throw new Error(`Conteúdo de saída desconhecido: ${content}.`);
+    if (!meta.available) throw new Error(`${meta.label}: ${meta.reason}`);
+    if (meta.plannedFormats?.[format]) throw new Error(`${meta.label} em ${format.toUpperCase()}: ${meta.plannedFormats[format]}`);
+    if (!meta.formats.includes(format)) throw new Error(`${meta.label} não tem o formato ${format}.`);
+    const id = `${content}.${format}`;
+    if (seen.has(id)) throw new Error(`Saída repetida no plano: ${entryLabel(id)}.`);
+    seen.add(id);
+    const rawOptions = (item as Record<string, unknown>).options ?? {};
+    if (!rawOptions || typeof rawOptions !== 'object' || Array.isArray(rawOptions) || Object.keys(rawOptions).some(key => !(meta.options as string[]).includes(key))) {
+      throw new Error(`Opções inválidas para ${entryLabel(id)}.`);
+    }
+    const options: OutputPlanEntry['options'] = {};
+    if (meta.options.includes('density')) {
+      const density = (rawOptions as Record<string, unknown>).density ?? defaultDensity;
+      if (!DENSITIES.includes(density as Density)) throw new Error(`Densidade de legenda inválida em ${entryLabel(id)}.`);
+      options.density = density as Density;
+    }
+    for (const flag of ['times', 'speakers'] as const) {
+      if (!meta.options.includes(flag)) continue;
+      const value = (rawOptions as Record<string, unknown>)[flag] ?? true;
+      if (typeof value !== 'boolean') throw new Error(`Opção ${flag} inválida em ${entryLabel(id)}.`);
+      options[flag] = value;
+    }
+    plan.push({ content: content as OutputContent, format, options });
+  }
+  return plan.sort((a, b) => PLAN_ORDER.indexOf(entryId(a)) - PLAN_ORDER.indexOf(entryId(b)));
+}
+
+/** Plano equivalente aos campos write_* (mesmos padrões do Python). */
+export function planFromLegacy(options: Partial<JobOptions>): OutputPlanEntry[] {
+  const density = DENSITIES.includes(options.subtitle_density as Density) ? options.subtitle_density as Density : 'equilibrada';
+  return PLAN_ORDER.filter(id => {
+    const flag = LEGACY_FLAGS[id];
+    return (options[flag] ?? LEGACY_DEFAULTS[flag]) === true;
+  }).map(id => {
+    const [content, format] = id.split('.') as [OutputContent, string];
+    return { content, format, options: content === 'subtitles' ? { density } : {} };
+  });
+}
+
+export function legacyFlags(plan: OutputPlanEntry[]): Pick<JobOptions, 'write_txt' | 'write_transcript' | 'write_json' | 'write_srt' | 'write_vtt'> {
+  const ids = new Set(plan.map(entryId));
+  return Object.fromEntries(Object.entries(LEGACY_FLAGS).map(([id, flag]) => [flag, ids.has(id)])) as any;
+}
+
+/** Plano efetivo de um conjunto de opções (explícito ou migrado), sem validar vazio. */
+export function effectivePlan(options: Partial<JobOptions>): OutputPlanEntry[] {
+  return options.output_plan !== undefined && options.output_plan !== null
+    ? normalizeOutputPlan(options.output_plan, options.subtitle_density)
+    : planFromLegacy(options);
+}
+
+/** Captura o plano completo no item da fila: plano canônico + write_* espelhados. */
+export function captureOutputPlan<T extends Partial<JobOptions>>(options: T): T {
+  const plan = effectivePlan(options);
+  if (plan.length === 0) throw new Error('Escolha ao menos uma saída para o processamento.');
+  return { ...options, ...legacyFlags(plan), output_plan: structuredClone(plan) };
+}
+
+/** Avisos de compatibilidade de cada entrega com as opções atuais (não impedem). */
+export function planWarnings(plan: OutputPlanEntry[], options: Partial<JobOptions>): string[] {
+  const warnings: string[] = [];
+  if (plan.some(entry => entry.content === 'subtitles')) {
+    warnings.push('Legendas só saem quando houver fala transcrita; sem fala, a entrega fica como "sem conteúdo".');
+    if (!options.diarize) warnings.push('Sem diarização, as legendas não indicam quem fala.');
+  }
+  return warnings;
+}
+
+export function parseDeliveries(value: unknown, label = 'deliveries'): OutputDelivery[] {
+  if (!Array.isArray(value) || value.length > MAX_PLAN_ENTRIES * 4) throw new Error(`Entregas inválidas: ${label}`);
+  return value.map(raw => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`Entrega inválida: ${label}`);
+    const item = raw as Record<string, unknown>;
+    for (const [key, val] of Object.entries(item)) {
+      if (!['id', 'content', 'format', 'label', 'status', 'path', 'error'].includes(key)) throw new Error(`Campo desconhecido em ${label}: ${key}`);
+      if (typeof val !== 'string' || val.length > 4096 || val.includes('\0')) throw new Error(`Entrega inválida: ${label}.${key}`);
+    }
+    if (!item.id || !DELIVERY_STATES.includes(item.status as DeliveryState)) throw new Error(`Entrega inválida: ${label}`);
+    return { ...item } as unknown as OutputDelivery;
+  });
+}
+
+/** Estado inicial das entregas de um item recém-enfileirado. */
+export function pendingDeliveries(plan: OutputPlanEntry[]): OutputDelivery[] {
+  return plan.map(entry => ({ id: entryId(entry), content: entry.content, format: entry.format, label: entryLabel(entry), status: 'pending' }));
+}
+
+/** Fecha as entregas não concluídas quando o item termina em erro ou cancelamento. */
+export function settleDeliveries(deliveries: OutputDelivery[] | undefined, status: 'failed' | 'cancelled'): OutputDelivery[] | undefined {
+  return deliveries?.map(item => item.status === 'pending' ? { ...item, status } : item);
+}
+
+export function missingDeliveries(deliveries: OutputDelivery[] | undefined): OutputDelivery[] {
+  return (deliveries ?? []).filter(item => item.status === 'failed' || item.status === 'cancelled' || item.status === 'pending');
+}

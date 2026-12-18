@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from . import archive, json_store
+from . import outputs as output_plan
 from .cues import DEFAULT_DENSITY
 from .diarize import speaker_stats
 from .report import render_plain_transcript, render_report
@@ -247,6 +248,21 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
         if do_zip:
             outputs["zip"] = str(paths.archive)
         result.outputs = outputs
+        regenerated = {
+            "report.txt": (do_report, paths.report_txt),
+            "transcript.txt": (do_transcript, paths.transcript_txt),
+            "subtitles.srt": (do_srt, paths.srt),
+            "subtitles.vtt": (do_vtt, paths.vtt),
+        }
+        for delivery in result.deliveries:
+            flag, target = regenerated.get(delivery.get("id", ""), (False, None))
+            if flag and target is not None:
+                delivery.update(status="done", path=str(target))
+                delivery.pop("error", None)
+        plan_ids = {output_plan.entry_id(entry) for entry in output_plan.plan_of_effective_options(eff)}
+        zip_members = [target for flag, target in regenerated.values() if flag]
+        if "data.json" in plan_ids:
+            zip_members.append(data_path)
 
         backup_path = Path(str(data_path) + ".bak")
         json_store._atomic(backup_path, raw_data)
@@ -267,8 +283,25 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
             )
         if do_report:
             json_store.atomic_write_text(paths.report_txt, render_report(result))
+        # Falas (RUN-32): re-exporta do resultado revisado, sem Whisper/diarização.
+        for entry in output_plan.plan_of_effective_options(eff):
+            if entry["content"] != "speech":
+                continue
+            from .speech_export import write_speech
+
+            target = paths.base_dir / f"{stem}.falas.{entry['format']}"
+            write_speech(target, result, entry["format"], times=entry["options"].get("times", True), speakers=entry["options"].get("speakers", True))
+            key = output_plan.entry_id(entry)
+            result.outputs[key] = str(target)
+            zip_members.append(target)
+            for delivery in result.deliveries:
+                if delivery.get("id") == key:
+                    delivery.update(status="done", path=str(target))
+                    delivery.pop("error", None)
+        if any(entry["content"] == "speech" for entry in output_plan.plan_of_effective_options(eff)):
+            json_store._atomic(data_path, to_json_dict(result))
         if do_zip:
-            archive.write_archive(paths)
+            archive.write_archive(paths, zip_members)
 
         return {
             "ok": True,

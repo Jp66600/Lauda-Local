@@ -81,7 +81,9 @@ def main(argv: list[str] | None = None) -> int:
             resume=bool(job.get("resume", True)),
             checkpoint_root=checkpoint_root,
             known_sha256=job.get("sha256"),
-            on_outputs=lambda outputs: emit({"t": "outputs", "result": outputs}),
+            on_outputs=lambda outputs, deliveries: emit(
+                {"t": "outputs", "result": outputs, "deliveries": deliveries}
+            ),
         )
     except LaudaError as exc:
         emit({"t": EVENT_ERROR, "message": str(exc), "kind": type(exc).__name__})

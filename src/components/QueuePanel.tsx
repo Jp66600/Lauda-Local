@@ -4,6 +4,8 @@ import type { Preferences, QueueItem, QueueScheduleRequest, ScheduleRecurrence, 
 import { api, useDesktop, buttonClass, iconButtonClass, primaryClass, fieldClass, cardClass, Field, Toggle } from '../desktop';
 import { formatDisplayDateTime, formatSpokenDateTime, handleLinearKeyNavigation } from '../accessibility';
 import { ProgressBar } from './ProgressBar';
+import { DeliveryList } from './OutputPlanPicker';
+import { missingDeliveries } from '../../electron/output-plan';
 import { capturedJobOptions, describeQueueState, formatCapturedOptions, formatScheduleSummary, WEEKDAY_FULL_NAMES, WEEKDAY_SHORT_NAMES } from './queueState';
 export const QUEUE_PAGE_SIZE = 100;
 const labels = { pending: 'Na fila', running: 'Processando', paused: 'Pausado', done: 'Concluído', error: 'Erro', cancelled: 'Cancelado' };
@@ -76,6 +78,7 @@ const QueueRow = memo<QueueRowProps>(({
         <p className="truncate font-semibold" title={item.options.input_path}>{item.name}</p>
         <p className="mt-1 select-text text-lauda-inkSoft">{item.message}</p>
         {capturedSummary && <p className="mt-0.5 text-[11px] text-lauda-inkSoft">Opções capturadas: {capturedSummary}</p>}
+        {item.deliveries && item.deliveries.length > 0 && <DeliveryList deliveries={item.deliveries} name={item.name} onReveal={file => onAction(() => api().revealPath(file))} />}
       </div>
       {movable && (
         <div className="flex gap-1">
@@ -86,6 +89,9 @@ const QueueRow = memo<QueueRowProps>(({
       {!isActive && ['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'] && (['resumo', 'título'] as const).map(kind => (
         <button key={kind} type="button" aria-label={`Repetir ${kind} de ${item.name}`} title="Reaproveita a transcrição salva com as configurações atuais do Ollama." className={buttonClass} disabled={saving || taskBusy} onClick={() => onAction(async () => { await api().enqueueJobs([{ ...item.options, ...prefs.options, input_path: item.options.input_path, output_dir: item.options.output_dir, ollama_model: prefs.ollama_model, ollama_think: prefs.ollama_think, postprocess_from: item.outputs!['data.json'], summarize: kind === 'resumo', auto_title: kind === 'título', move_original: false }]); await api().startQueue(); })}>Repetir {kind}</button>
       ))}
+      {!isActive && ['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'] && missingDeliveries(item.deliveries).length > 0 && (
+        <button type="button" aria-label={`Repetir saídas que faltaram de ${item.name}`} title="Regrava só as entregas que falharam ou foram canceladas, a partir da transcrição salva, sem transcrever de novo." className={buttonClass} disabled={saving || taskBusy} onClick={() => onAction(async () => { await api().enqueueJobs([{ ...capturedJobOptions(item.options), postprocess_from: item.outputs!['data.json'], retry_outputs: true, summarize: false, auto_title: false, move_original: false }]); await api().startQueue(); })}>Repetir saídas que faltaram</button>
+      )}
       {item.outputs?.zip && <button type="button" aria-label={`Mostrar ZIP de ${item.name}`} className={buttonClass} onClick={() => onAction(() => api().revealPath(item.outputs!.zip))}>Mostrar ZIP</button>}
       {['error', 'cancelled'].includes(item.status) && <button type="button" aria-label={`Retomar ${item.name}`} title="Reenfileira com as opções capturadas originalmente e retoma pelos checkpoints salvos." className={buttonClass} disabled={saving || taskBusy} onClick={() => onAction(async () => { await api().enqueueJobs([capturedJobOptions(item.options)]); await api().startQueue(); })}><RotateCcw aria-hidden="true" size={14} />Retomar</button>}
       {!isActive && <button type="button" className={iconButtonClass} disabled={saving} aria-label={`Remover ${item.name} da fila`} title={`Remover ${item.name} da fila`} onClick={() => onAction(() => api().removeJob(item.id))}><X aria-hidden="true" size={15} /></button>}

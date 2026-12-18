@@ -107,7 +107,9 @@ def run_job(
             options, progress=progress, cancel=cancel_event, pause=pause_event,
             checkpoint_root=checkpoint.CHECKPOINT_ROOT,
             on_event=lambda kind, message: emit({"t": "state", "kind": kind, "message": message}),
-            on_outputs=lambda outputs: emit({"t": "outputs", "result": outputs}),
+            on_outputs=lambda outputs, deliveries: emit(
+                {"t": "outputs", "result": outputs, "deliveries": deliveries}
+            ),
         )
     except Exception as exc:
         if cancel_event.is_set():
@@ -117,7 +119,7 @@ def run_job(
         emit({"t": "error", "message": str(exc), "kind": type(exc).__name__})
         return 1
     history.record(history.entry_from_result(result, options.output_dir))
-    event = {"t": "done", "result": result.outputs}
+    event = {"t": "done", "result": result.outputs, "deliveries": result.deliveries}
     if result.partial_failures:
         event["message"] = "Concluído com avisos: " + "; ".join(result.partial_failures)[:4000]
     emit(event)

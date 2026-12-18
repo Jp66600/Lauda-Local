@@ -10,8 +10,8 @@ process.once('SIGTERM', stop);
 try {
   const report = await runDesktopHarness(process.execPath, [path.join(root, 'scripts/desktop-smoke-scenarios.mjs'), ...process.argv.slice(2)], {
     cwd: root, signal: controller.signal,
-    // RUN-30 carrega torch/ECAPA reais no aprendizado de voz.
-    ...(process.argv.includes('--run30') ? { timeoutMs: 480000 } : {}),
+    // RUN-30 carrega torch/ECAPA reais; RUN-31 roda ASR tiny real em CPU.
+    ...(['--run30', '--run31', '--run32'].some(flag => process.argv.includes(flag)) ? { timeoutMs: 480000 } : {}),
     env: { ...process.env, PYTHONPATH: path.join(root, 'src') },
   });
   console.log(report);

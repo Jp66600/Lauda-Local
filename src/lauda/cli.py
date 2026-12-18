@@ -53,6 +53,21 @@ def _load_dotenv() -> None:
         logging.getLogger("lauda.cli").debug("Sem .env (%s).", exc)
 
 
+def _plan_from_cli(raw: str | None, density: str) -> list[dict] | None:
+    """`--saidas report.txt,subtitles.srt` -> plano de saídas (None = flags antigas)."""
+    if raw is None:
+        return None
+    plan: list[dict] = []
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        content, dot, fmt = item.partition(".")
+        if not dot:
+            raise ValueError(f"Saída inválida: {item!r}. Use conteúdo.formato, ex.: subtitles.srt")
+        plan.append({"content": content, "format": fmt, "options": {"density": density} if content == "subtitles" else {}})
+    return plan
+
+
 def _fix_console_encoding() -> None:
     """Evita UnicodeEncodeError no console legado do Windows (cp1252)."""
     for stream in (sys.stdout, sys.stderr):
@@ -130,6 +145,11 @@ def run_command(
         help="Tamanho das legendas: curta (1-2 s), equilibrada (5-8 s) ou longa.",
     ),
     json_out: bool = typer.Option(True, "--json/--no-json", help="Gerar o .data.json."),
+    saidas: str | None = typer.Option(
+        None, "--saidas",
+        help="Entregas separadas por vírgula (substitui --srt/--vtt/--json): "
+        "report.txt, transcript.txt, subtitles.srt, subtitles.vtt, data.json.",
+    ),
     visual: bool = typer.Option(
         False, "--visual", help="Camada visual leve (cortes de cena + thumbnails)."
     ),
@@ -226,6 +246,7 @@ def run_command(
             write_vtt=vtt,
             subtitle_density=densidade,
             write_json=json_out,
+            output_plan=_plan_from_cli(saidas, densidade),
             visual=visual,
             summarize=summarize,
             ollama_think=think if think is not None else os.environ.get("OLLAMA_THINK", "off"),

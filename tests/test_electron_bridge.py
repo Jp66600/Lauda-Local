@@ -32,7 +32,7 @@ def test_ponte_usa_supervisor_e_registra_resultado(tmp_path, monkeypatch, capsys
     assert electron_bridge.run_job({"input_path": str(tmp_path / "audio.wav"), "output_dir": str(tmp_path)}, cancel) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert received["cancel"] is cancel
-    assert events[-1] == {"t": "done", "result": result.outputs}
+    assert events[-1] == {"t": "done", "result": result.outputs, "deliveries": []}
     assert history.load()[0].file_name == "entrada.wav"
 
 

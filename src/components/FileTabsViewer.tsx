@@ -89,7 +89,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [filePage, setFilePage] = useState(0);
   const [contentPage, setContentPage] = useState(0);
   const filterKey = fileExtensions.join('|');
-  const currentDataPath = current.replace(/\.(report|transcript)\.txt$|\.(srt|vtt)$/i, '.data.json');
+  const currentDataPath = current.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt)$/i, '.data.json');
 
   async function refresh() {
     if (!outputDir) {
@@ -138,7 +138,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       .then(value => { if (!signal?.cancelled) setContent(value); })
       .catch(error => { if (!signal?.cancelled) desktop.error(error); })
       .finally(() => { if (!signal?.cancelled) setLoading(false); });
-    const dataPath = targetPath.replace(/\.(report|transcript)\.txt$|\.(srt|vtt)$/i, '.data.json');
+    const dataPath = targetPath.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt)$/i, '.data.json');
     const summaryLoader: Promise<OutputDataSummary | null> = api().readOutputSummary
       ? api().readOutputSummary!(dataPath)
       : api().readFile(dataPath).then((value): OutputDataSummary => {
@@ -181,7 +181,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   }
 
   const selected = useMemo(() => files.find(file => file.path === current), [files, current]);
-  const isTranscript = current.endsWith('.transcript.txt');
+  const isTranscript = /\.(transcript|falas)\.txt$/i.test(current);
   const isSubtitle = /\.(srt|vtt)$/i.test(current);
   const canEdit = Boolean(allowEdit && isTranscript && segments.length > 0);
   const dirtyCount = useMemo(

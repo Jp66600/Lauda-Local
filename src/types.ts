@@ -1,6 +1,7 @@
 import type { LaudaAPI } from '../electron/contracts';
 export type { VoicePerson, VoiceLibrary, MeetingPreset, VoiceMatch } from '../electron/contracts';
 export type { EnvironmentCheck, EnvironmentReport } from '../electron/contracts';
+export type { OutputPlanEntry, OutputDelivery, OutputContent, DeliveryState } from '../electron/contracts';
 export type { JobOptions, ResourceLimits, Preferences, HardwareInfo, OutputFileEntry, OutputFilesQueryOptions, OutputSpeechSegment, OutputDiarizationSummary, OutputDataSummary, AudioClipResult, TranscriptSegmentEdit, EditTranscriptPayload, LogCursor, LogCursorEntry, LogsResponse, HistoryItem, HistoryImportMode, HistoryImportPreview, HistoryImportResult, HistoryRetentionResult, CheckpointEntry, CheckpointListResponse, CheckpointDeletePreview, CheckpointDeleteResult, QueueState, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ScheduleRecurrence, ScheduleWeekday, ScheduleWaitReason, QueueControlState, ScheduleReconciliation, ScheduleReconciliationStatus, ScheduleReconcileAction, TaskAction, TaskProgress, TaskResult, Density, ThinkLevel } from '../electron/contracts';
 declare global { interface Window { laudaAPI?: LaudaAPI } }
 export type PageKey = 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help';

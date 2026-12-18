@@ -311,6 +311,8 @@ class JobResult:
     partial_failures: list[str] = field(default_factory=list)
     outputs: dict[str, str] = field(default_factory=dict)
     asr_reviews: list[dict[str, Any]] = field(default_factory=list)
+    #: Estado de cada entrega escolhida no plano de saídas (ver outputs.py).
+    deliveries: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

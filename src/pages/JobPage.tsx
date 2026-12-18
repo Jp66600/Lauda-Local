@@ -6,6 +6,7 @@ import { handleLinearKeyNavigation } from '../accessibility';
 import { QueuePanel } from '../components/QueuePanel';
 import { EnvironmentPanel } from '../components/EnvironmentPanel';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
+import { formPlan, OutputPlanPicker, withPlan } from '../components/OutputPlanPicker';
 
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
 
@@ -14,7 +15,7 @@ export const JobPage: React.FC = () => {
   const voices = useVoiceLibrary();
   const [presetId, setPresetId] = useState('');
   const [files, setFiles] = useState<string[]>([]);
-  const [form, setForm] = useState<JobOptions>({ ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' });
+  const [form, setForm] = useState<JobOptions>(() => { const initial: JobOptions = { ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' }; return withPlan(initial, formPlan(initial)); });
   const [drag, setDrag] = useState(false);
   const [adding, setAdding] = useState(false);
   const hydrated = useRef(false);
@@ -27,7 +28,8 @@ export const JobPage: React.FC = () => {
     if (hydrated.current || !desktop.outputDir) return;
     // O snapshot com vetores pertence só ao item da fila; preferências guardam o id escolhido.
     const { meeting_preset: legacyPreset, ...saved } = desktop.prefs.options;
-    setForm(old => ({ ...old, ...saved }));
+    // Migração: preferências antigas só têm write_*; o plano nasce deles.
+    setForm(old => { const merged = { ...old, ...saved, output_plan: saved.output_plan }; return withPlan(merged, formPlan(merged)); });
     setPresetId(desktop.prefs.meeting_preset_id || legacyPreset?.id || '');
     hydrated.current = true;
   }, [desktop.prefs, desktop.outputDir]);
@@ -39,8 +41,10 @@ export const JobPage: React.FC = () => {
   async function selectFiles() { try { await addPaths(await api().selectFiles()); } catch (error) { desktop.error(error); } }
   async function selectFolder() { try { const folder = await api().selectFolder(); if (folder) await addPaths([folder]); } catch (error) { desktop.error(error); } }
   async function chooseOutput() { try { const folder = await api().selectFolder(); if (folder) update('output_dir', folder); } catch (error) { desktop.error(error); } }
+  const plan = formPlan(form);
   async function enqueue(start: boolean) {
     if (!files.length || !formRef.current?.reportValidity()) return;
+    if (!plan.length) { desktop.error('Escolha ao menos uma saída para processar.'); return; }
     setAdding(true);
     try {
       const meeting_preset = presetId ? captureMeeting(await voices.refresh(), presetId) : null;
@@ -69,7 +73,6 @@ export const JobPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Field label="Qualidade da transcrição"><select aria-label="Qualidade da transcrição" className={fieldClass} value={form.model} onChange={event => update('model', event.target.value)}>{models.map(model => <option key={model}>{model}</option>)}</select></Field>
         <Field label="Idioma"><select className={fieldClass} value={form.language || 'auto'} onChange={event => update('language', event.target.value)}>{[['auto','Detectar automaticamente'],['pt','Português'],['en','Inglês'],['es','Espanhol'],['fr','Francês'],['de','Alemão'],['it','Italiano']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
-        <Field label="Tamanho das legendas"><select className={fieldClass} value={form.subtitle_density} onChange={event => update('subtitle_density', event.target.value as JobOptions['subtitle_density'])}><option value="curta">Curtas (1–2 segundos)</option><option value="equilibrada">Equilibradas (5–8 segundos)</option><option value="longa">Blocos longos</option></select></Field>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Toggle label="Identificar quem fala" checked={form.diarize} onChange={value => update('diarize', value)} hint="Diarização com SpeechBrain ou pyannote." />
@@ -80,7 +83,7 @@ export const JobPage: React.FC = () => {
         <Toggle label="Marcar tempo de cada palavra" checked={!!form.word_timestamps} onChange={value => update('word_timestamps', value)} hint="O motor DirectML avisa quando não suporta esse recurso." />
       </div>
       <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Cada trabalho terá sua pasta e seu ZIP. O original só é movido se a opção acima estiver marcada."><div className="flex gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={fieldClass} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button></div></Field>
-      <fieldset className="space-y-2"><legend className="mb-2 text-xs font-semibold">Formatos de saída</legend><div className="flex flex-wrap gap-4 text-xs">{([['write_txt','Laudo TXT'],['write_transcript','Texto corrido'],['write_json','JSON'],['write_srt','SRT'],['write_vtt','VTT']] as const).map(([key,label]) => <label key={key} className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-teal-600" checked={!!form[key]} onChange={event => update(key, event.target.checked)} />{label}</label>)}</div></fieldset>
+      <OutputPlanPicker form={form} onChange={next => setForm(old => withPlan(old, next))} />
       <details className="rounded-lg border border-lauda-line p-4"><summary className="cursor-pointer text-xs font-semibold">Opções avançadas e identificação de falantes</summary><div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <div className="space-y-2"><Field label="Preset de reunião" hint="Crie pessoas e presets em Configurações. Nomes e perfis são capturados ao enfileirar; identificar vozes requer diarização e ECAPA instalado."><select className={fieldClass} value={presetId} onChange={e => setPresetId(e.target.value)}><option value="">Sem preset</option>{presetId && !voices.library.presets.some(p => p.id === presetId) && <option value={presetId}>Preset indisponível — atualize a lista</option>}{voices.library.presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><button type="button" className={buttonClass} disabled={voices.loading} onClick={() => void voices.refresh().catch(desktop.error)}>Atualizar presets</button>{voices.error && <p role="alert" className="text-xs">{voices.error}</p>}</div>
         <Field label="Dispositivo" hint={form.processing_profile === 'cpu_only' ? 'Definido pelo perfil Somente CPU salvo em Configurações.' : undefined}><select aria-label="Dispositivo da transcrição" className={fieldClass} disabled={form.processing_profile === 'cpu_only'} value={form.processing_profile === 'cpu_only' ? 'cpu' : form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option></select></Field>
@@ -106,7 +109,7 @@ export const JobPage: React.FC = () => {
         <div className="sm:col-span-2 lg:col-span-3"><Field label="Glossário e contexto inicial"><textarea className={fieldClass} rows={2} placeholder="Nomes próprios, siglas e termos técnicos..." value={form.initial_prompt || ''} onChange={event => update('initial_prompt', event.target.value)} /></Field></div>
       </div></details>
       <p className="text-[11px] text-lauda-inkSoft">Cada arquivo capturará as opções deste formulário, os limites de Desempenho e o modelo Ollama atuais ao entrar na fila; mudanças futuras nas Configurações não alteram itens já enfileirados.</p>
-      <div className="flex flex-wrap justify-end gap-2"><button type="button" className={buttonClass} disabled={!files.length || disabled} onClick={() => void enqueue(false)}><Plus aria-hidden="true" size={14} />Adicionar à fila</button><button type="submit" className={primaryClass} disabled={!files.length || disabled}><Play aria-hidden="true" size={14} />Processar seleção</button></div>
+      <div className="flex flex-wrap justify-end gap-2"><button type="button" className={buttonClass} disabled={!files.length || !plan.length || disabled} onClick={() => void enqueue(false)}><Plus aria-hidden="true" size={14} />Adicionar à fila</button><button type="submit" className={primaryClass} disabled={!files.length || !plan.length || disabled}><Play aria-hidden="true" size={14} />Processar seleção</button></div>
     </form>
 
   </div>;

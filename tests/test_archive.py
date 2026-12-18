@@ -167,7 +167,7 @@ def test_original_nao_sobrescreve_quem_ja_esta_na_pasta(silent_video: Path, tmp_
 
 @ffmpeg_required
 def test_falha_ao_zipar_nao_custa_o_trabalho(silent_video: Path, tmp_path: Path, monkeypatch):
-    def quebra(_paths: OutputPaths) -> Path:
+    def quebra(_paths: OutputPaths, _members: object = None) -> Path:
         raise OSError("disco cheio")
 
     monkeypatch.setattr(pipeline, "write_archive", quebra)

@@ -120,6 +120,11 @@ class JobOptions:
     write_vtt: bool = False
     #: Tamanho das legendas: "curta", "equilibrada" ou "longa" (ver cues.py).
     subtitle_density: str = DEFAULT_DENSITY
+    #: Plano de 1 a N entregas (ver outputs.py). None = derivado dos `write_*`;
+    #: com plano, os `write_*` passam a espelhá-lo.
+    output_plan: list[dict] | None = None
+    #: Com `postprocess_from`: regrava só as entregas do plano que faltaram.
+    retry_outputs: bool = False
 
     # Diversos
     top_words: int = 25
@@ -195,6 +200,23 @@ class JobOptions:
             raise ValueError("Perfil/dispositivo Ollama inválido")
         if self.subtitle_density not in ("curta", "equilibrada", "longa"):
             raise ValueError(f"Densidade de legenda inválida: {self.subtitle_density!r}")
+        from .outputs import flags_from_plan, normalize_plan, plan_from_flags
+
+        legacy = ("write_txt", "write_transcript", "write_json", "write_srt", "write_vtt")
+        for name in legacy:
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"Booleano inválido: {name}")
+        if self.output_plan is None:
+            # Migração: o plano nasce dos campos antigos. Vazio só é recusado
+            # ao processar (`ensure_processable`), para não quebrar leitura.
+            self.output_plan = plan_from_flags(
+                {name: getattr(self, name) for name in legacy},
+                default_density=self.subtitle_density,
+            )
+        else:
+            self.output_plan = normalize_plan(self.output_plan, default_density=self.subtitle_density)
+            for name, value in flags_from_plan(self.output_plan).items():
+                setattr(self, name, value)
         for name, low, high in (
             ("beam_size", 1, 20),
             ("ollama_num_ctx", 0, 131072),
@@ -226,7 +248,7 @@ class JobOptions:
             "vad", "word_timestamps", "write_txt", "write_transcript",
             "write_json", "write_srt", "write_vtt", "condition_on_previous_text",
             "ollama_allow_fallback", "ollama_unload", "ollama_autostart",
-            "asr_second_pass",
+            "asr_second_pass", "retry_outputs",
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Booleano inválido: {name}")

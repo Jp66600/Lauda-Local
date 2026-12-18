@@ -44,6 +44,8 @@ const run25 = process.argv.includes('--run25');
 const run28 = process.argv.includes('--run28');
 const run27 = process.argv.includes('--run27') || run28;
 const run30 = process.argv.includes('--run30');
+const run31 = process.argv.includes('--run31');
+const run32 = process.argv.includes('--run32');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -2859,6 +2861,294 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
       suggestionAcceptedWithScorePreserved: true, correctionFocusesRename: Boolean(correctFocus30),
       realEcapaLearning: { samples: learned30.samples, heldOutMatch: { hazel: [hazel30.status, hazel30.similarity], zira: [zira30.status, zira30.similarity] } },
       resultAndMediaUntouched: true, noAudioRetained: true,
+    };
+  }
+  if (run31) {
+    console.error('[run31] plano de 1 a N saídas: migração, UI, captura, falha parcial e repetição');
+    const wait31 = async (fn, label, ms = 30000) => {
+      const limit = Date.now() + ms;
+      while (Date.now() < limit) { const value = await fn(); if (value) return value; await sleep(150); }
+      throw new Error(`Timeout RUN-31 (${label})`);
+    };
+    // ASR real (faster-whisper tiny em CPU) sobre fala sintética local; nada é baixado.
+    const models31 = path.resolve(process.env.LAUDA_MODELS_SOURCE || path.join(root, 'models'));
+    const voices31 = path.resolve(process.env.LAUDA_VOICE_FIXTURES || path.join(root, 'build', 'run29-media'));
+    const speech31 = path.join(voices31, 'voice-1-0.wav');
+    if (!fs.existsSync(path.join(models31, 'models--Systran--faster-whisper-tiny')) || !fs.existsSync(speech31)) {
+      throw new Error('RUN-31 exige o modelo faster-whisper tiny local (LAUDA_MODELS_SOURCE) e falas de scripts/voice-test-fixtures.ps1 (LAUDA_VOICE_FIXTURES).');
+    }
+    const profile31 = path.join(temporary, 'profile-run31');
+    const outDir31 = path.join(temporary, 'out-run31');
+    fs.mkdirSync(profile31, { recursive: true });
+    // Preferências antigas: só write_* (sem plano). A UI precisa migrar sem perder escolhas.
+    fs.writeFileSync(path.join(profile31, 'ui.json'), JSON.stringify({ options: { output_dir: outDir31, write_txt: false, write_transcript: true, write_json: false, write_srt: false, write_vtt: true, subtitle_density: 'longa', processing_profile: 'cpu_only', model: 'tiny', device: 'cpu', compute_type: 'int8', language: 'pt', beam_size: 1, models_dir: models31 } }, null, 2), 'utf8');
+    const media31 = path.join(temporary, 'reuniao31.wav');
+    const single31 = path.join(temporary, 'unica31.wav');
+    fs.copyFileSync(speech31, media31); fs.copyFileSync(speech31, single31);
+    const sha31 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const mediaSha31 = sha31(media31);
+
+    const child31 = launch(profile31);
+    const ui31 = await connect(profile31, child31);
+    const box31 = label => ui31(`(() => { const el = document.querySelector('input[aria-label=${JSON.stringify(label)}]'); return el ? { checked: el.checked, disabled: el.disabled } : null; })()`);
+    const mouse31 = async selector => {
+      const point = await ui31(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      if (!point) return false;
+      for (const type of ['mousePressed', 'mouseReleased']) await ui31.cdp('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      return true;
+    };
+    const toggle31 = label => mouse31(`input[aria-label=${JSON.stringify(label)}]`);
+    const buttonByText31 = text => ui31(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(text)}); return b ? { disabled: b.disabled } : null; })()`);
+
+    console.error('[run31] step 1: preferências antigas migradas para o plano na JobPage');
+    await wait31(() => ui31(`document.body.innerText.includes('Saídas esperadas')`), 'seletor de saídas');
+    await wait31(async () => (await box31('Texto corrido em TXT'))?.checked, 'migração texto corrido');
+    assert.deepEqual(await box31('Legendas em VTT'), { checked: true, disabled: false });
+    assert.deepEqual(await box31('Laudo técnico em TXT'), { checked: false, disabled: false });
+    assert.deepEqual(await box31('Dados estruturados em JSON'), { checked: false, disabled: false });
+    assert.equal(await ui31(`document.querySelector('select[aria-label="Tamanho das legendas VTT"]').value`), 'longa');
+    assert.deepEqual(await box31('Falas com horários e falantes em PDF'), { checked: false, disabled: false });
+    assert.deepEqual(await box31('Falas com horários e falantes em DOCX'), { checked: false, disabled: false });
+    assert.deepEqual(await box31('Vídeo com legenda gravada em MP4 (planejado, indisponível)'), { checked: false, disabled: true });
+
+    console.error('[run31] step 2: zero saídas bloqueia; várias saídas por mouse/teclado');
+    const drop31 = await ui31(`(() => { const area = document.querySelector('section[aria-label="Selecionar arquivos para a fila"]'); area.scrollIntoView({ block: 'center' }); const r = area.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await ui31.cdp('Input.dispatchDragEvent', { type, x: drop31.x, y: drop31.y, data: { items: [], files: [media31], dragOperationsMask: 1 } });
+    await wait31(() => ui31(`document.body.innerText.includes('1 arquivo(s) selecionado(s)')`), 'arquivo solto');
+    await toggle31('Texto corrido em TXT'); await toggle31('Legendas em VTT');
+    await wait31(() => ui31(`[...document.querySelectorAll('[role="alert"]')].some(n => n.textContent.includes('Escolha ao menos uma saída'))`), 'alerta de zero saídas');
+    assert.equal((await buttonByText31('Adicionar à fila')).disabled, true, 'zero saídas deveria bloquear Adicionar à fila');
+    assert.equal((await buttonByText31('Processar seleção')).disabled, true, 'zero saídas deveria bloquear Processar');
+    // Teclado: foco no checkbox e Espaço.
+    await ui31(`document.querySelector('input[aria-label="Laudo técnico em TXT"]').focus()`);
+    await ui31.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' });
+    await ui31.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    await wait31(async () => (await box31('Laudo técnico em TXT'))?.checked, 'laudo por teclado');
+    for (const label of ['Texto corrido em TXT', 'Legendas em SRT', 'Legendas em VTT', 'Dados estruturados em JSON']) await toggle31(label);
+    await wait31(() => ui31(`document.body.innerText.includes('O que será gerado (5 entregas)')`), 'resumo de 5 entregas');
+    await ui31(`(() => { const el = document.querySelector('select[aria-label="Tamanho das legendas SRT"]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(el, 'curta'); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await wait31(() => ui31(`document.body.innerText.includes('Legendas (SRT) — legendas curtas')`), 'densidade própria do SRT');
+    await wait31(async () => { const b = await buttonByText31('Adicionar à fila'); if (b && !b.disabled) { await ui31(`[...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Adicionar à fila').click()`); return true; } return false; }, 'adicionar à fila');
+    const queued31 = await wait31(async () => { const q = await ui31('window.laudaAPI.getQueue()'); return q.items.find(i => i.options.input_path === media31) ? q : null; }, 'item enfileirado');
+    const item31 = queued31.items.find(i => i.options.input_path === media31);
+    const planIds31 = item31.options.output_plan.map(e => `${e.content}.${e.format}`);
+    assert.deepEqual(planIds31, ['report.txt', 'transcript.txt', 'subtitles.srt', 'subtitles.vtt', 'data.json']);
+    assert.equal(item31.options.output_plan[2].options.density, 'curta');
+    assert.equal(item31.options.output_plan[3].options.density, 'longa');
+    assert.deepEqual(item31.deliveries.map(d => d.status), ['pending', 'pending', 'pending', 'pending', 'pending']);
+    const prefs31 = await ui31('window.laudaAPI.getPrefs()');
+    assert.equal(prefs31.options.output_plan.length, 5, 'preferência guarda o novo plano');
+
+    console.error('[run31] step 3: mudar a UI não altera o item capturado; IPC recusa zero saídas');
+    await toggle31('Dados estruturados em JSON');
+    await wait31(() => ui31(`document.body.innerText.includes('O que será gerado (4 entregas)')`), 'UI alterada');
+    assert.equal((await ui31('window.laudaAPI.getQueue()')).items.find(i => i.id === item31.id).options.output_plan.length, 5);
+    const before31 = JSON.stringify((await ui31('window.laudaAPI.getQueue()')).items);
+    const base31 = { output_dir: outDir31, model: 'tiny', device: 'cpu', compute_type: 'int8', language: 'pt', beam_size: 1, temperature: 0, diarize: false, summarize: false, auto_title: false, visual: false, subtitle_density: 'equilibrada', models_dir: models31 };
+    for (const bad of [{ output_plan: [] }, { output_plan: [{ content: 'video', format: 'mp4' }] }, { output_plan: null, write_txt: false, write_transcript: false, write_json: false, write_srt: false, write_vtt: false }]) {
+      const refused = await ui31(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...base31, ...bad, input_path: single31 })}]).then(() => '', e => String(e.message || e))`);
+      assert.ok(refused, `IPC aceitou plano inválido: ${JSON.stringify(bad)}`);
+    }
+    assert.equal(JSON.stringify((await ui31('window.laudaAPI.getQueue()')).items), before31, 'recusa mutou a fila');
+
+    // Uma única saída, enfileirada pela IPC com o mesmo motor real.
+    await ui31(`window.laudaAPI.enqueueJobs([${JSON.stringify({ ...base31, input_path: single31, output_plan: [{ content: 'transcript', format: 'txt' }] })}])`);
+    // Falha parcial real: o destino do VTT é ocupado por uma pasta.
+    const work31 = path.join(outDir31, 'Lauda-Transcrições', '.arquivos');
+    fs.mkdirSync(path.join(work31, 'reuniao31.vtt'), { recursive: true });
+
+    console.error('[run31] step 4: processar com ASR real; VTT falha sem apagar as demais');
+    assert.equal(item31.options.model, 'tiny');
+    assert.equal(item31.options.models_dir, models31);
+    await ui31('window.laudaAPI.startQueue()');
+    const done31 = await wait31(async () => { const q = await ui31('window.laudaAPI.getQueue()'); return q.items.length >= 2 && q.items.every(i => ['done', 'error', 'cancelled'].includes(i.status)) ? q : null; }, 'processamento real', 240000);
+    const multi31 = done31.items.find(i => i.options.input_path === media31);
+    const one31 = done31.items.find(i => i.options.input_path === single31);
+    assert.equal(multi31.status, 'done', multi31.message);
+    assert.equal(one31.status, 'done', one31.message);
+    const states31 = Object.fromEntries(multi31.deliveries.map(d => [d.id, d.status]));
+    assert.deepEqual(states31, { 'report.txt': 'done', 'transcript.txt': 'done', 'subtitles.srt': 'done', 'subtitles.vtt': 'failed', 'data.json': 'done' });
+    assert.match(multi31.message, /Legendas \(VTT\): falhou/);
+    for (const d of multi31.deliveries.filter(x => x.status === 'done')) assert.ok(fs.statSync(d.path).size > 0, d.path);
+    const data31 = JSON.parse(fs.readFileSync(multi31.outputs['data.json'], 'utf8'));
+    const text31 = data31.text.trim();
+    assert.ok(text31.length > 5, 'ASR real deveria produzir texto');
+    const srtBefore31 = fs.statSync(multi31.outputs.srt).mtimeMs;
+    assert.deepEqual(one31.deliveries.map(d => [d.id, d.status]), [['transcript.txt', 'done']]);
+    assert.ok(!one31.outputs['report.txt'] && !one31.outputs.srt, 'saída única gerou extras');
+    const zipList31 = file => execFileSync(python, ['-c', 'import sys, zipfile; print("\\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))', file], { encoding: 'utf8' }).trim().split(/\r?\n/);
+    assert.deepEqual(zipList31(one31.outputs.zip).map(n => n.split('.').slice(-2).join('.')), ['transcript.txt']);
+    assert.ok(!zipList31(multi31.outputs.zip).some(n => n.endsWith('.vtt')), 'VTT falho não deve estar no ZIP');
+    await wait31(() => ui31(`document.body.innerText.includes('Legendas (VTT): falhou')`), 'estado por entrega na fila');
+
+    console.error('[run31] step 5: repetir só o que faltou, sem mídia original e sem ASR');
+    fs.rmSync(path.join(work31, 'reuniao31.vtt'), { recursive: true });
+    const moved31 = media31 + '.longe';
+    fs.renameSync(media31, moved31);
+    await wait31(() => mouse31(`button[aria-label="Repetir saídas que faltaram de reuniao31.wav"]`), 'botão Repetir saídas que faltaram');
+    const retry31 = await wait31(async () => { const q = await ui31('window.laudaAPI.getQueue()'); const r = q.items.filter(i => i.options.retry_outputs); return r.length && r.every(i => ['done', 'error'].includes(i.status)) ? r[0] : null; }, 'repetição', 60000);
+    assert.equal(retry31.status, 'done', retry31.message);
+    assert.equal(retry31.options.postprocess_from, multi31.outputs['data.json']);
+    assert.equal(Object.fromEntries(retry31.deliveries.map(d => [d.id, d.status]))['subtitles.vtt'], 'done');
+    assert.ok(fs.readFileSync(retry31.outputs.vtt, 'utf8').startsWith('WEBVTT'));
+    assert.equal(fs.statSync(multi31.outputs.srt).mtimeMs, srtBefore31, 'SRT válido foi regravado');
+    const dataAfter31 = JSON.parse(fs.readFileSync(multi31.outputs['data.json'], 'utf8'));
+    assert.equal(dataAfter31.text.trim(), text31, 'texto mudou na repetição');
+    assert.deepEqual(dataAfter31.segments.map(s => s.text), data31.segments.map(s => s.text));
+    assert.ok(zipList31(multi31.outputs.zip).some(n => n.endsWith('.vtt')), 'ZIP não recebeu o VTT repetido');
+    assert.ok(!fs.existsSync(media31), 'mídia original não deveria ter sido usada');
+    fs.renameSync(moved31, media31);
+    assert.equal(sha31(media31), mediaSha31);
+
+    await terminateTree(child31);
+    await wait31(() => child31.exitCode !== null, 'encerrar RUN-31');
+    report.run31 = {
+      status: 'aprovado',
+      legacyPrefsMigrated: true, plannedOutputsDisabled: true, zeroOutputsBlockedUiAndIpc: true,
+      fiveOutputsSelectedByMouseAndKeyboard: true, perOutputDensity: ['curta', 'longa'],
+      capturedPlanImmutable: true, singleOutputJob: one31.deliveries.length === 1,
+      realAsr: { model: 'tiny', device: 'cpu', chars: text31.length },
+      partialFailure: states31, retryOnlyMissingWithoutMedia: true, textPreserved: true,
+    };
+  }
+  if (run32) {
+    console.error('[run32] falas com horários e falantes em TXT/MD/JSON/CSV/DOCX/PDF com diarização e preset reais');
+    const wait32 = async (fn, label, ms = 30000) => {
+      const limit = Date.now() + ms;
+      while (Date.now() < limit) { const value = await fn(); if (value) return value; await sleep(150); }
+      throw new Error(`Timeout RUN-32 (${label})`);
+    };
+    const models32 = path.resolve(process.env.LAUDA_MODELS_SOURCE || path.join(root, 'models'));
+    const ecapa32 = path.resolve(process.env.LAUDA_ECAPA_DIR || path.join(models32, 'speechbrain', 'spkrec-ecapa-voxceleb'));
+    const voices32 = path.resolve(process.env.LAUDA_VOICE_FIXTURES || path.join(root, 'build', 'run29-media'));
+    const speech32 = [path.join(voices32, 'voice-0-0.wav'), path.join(voices32, 'voice-1-0.wav')];
+    const learnSample32 = path.join(voices32, 'voice-0-1.wav');
+    const ecapaFiles32 = ['hyperparams.yaml', 'embedding_model.ckpt', 'mean_var_norm_emb.ckpt', 'classifier.ckpt', 'label_encoder.ckpt'];
+    if (!fs.existsSync(path.join(models32, 'models--Systran--faster-whisper-tiny')) || !ecapaFiles32.every(n => fs.existsSync(path.join(ecapa32, n))) || !speech32.every(f => fs.existsSync(f)) || !fs.existsSync(learnSample32)) {
+      throw new Error('RUN-32 exige faster-whisper tiny local, pesos ECAPA locais e falas de scripts/voice-test-fixtures.ps1.');
+    }
+    const profile32 = path.join(temporary, 'profile-run32');
+    const outDir32 = path.join(temporary, 'out-run32');
+    fs.mkdirSync(profile32, { recursive: true });
+    // Semeia banco de voz com Ana (embedding real de voice-0-1) + Bia (sem amostra) num preset de reunião.
+    const seedVoice32 = `
+import json, sys
+from pathlib import Path
+from lauda import voice_profiles
+from lauda.config import JobOptions
+from lauda.diarize import encode_segments
+from lauda.extract import wav_duration_seconds
+from lauda.types import SegmentInfo
+
+profile_dir = Path(sys.argv[1])
+sample_wav = Path(sys.argv[2])
+models_dir = Path(sys.argv[3])
+bank_file = profile_dir / "voice_profiles.json"
+bank = voice_profiles.change("save-person", {"name": "Ana"}, path=bank_file)
+ana = bank["people"][0]
+bank = voice_profiles.change("save-person", {"name": "Bia"}, path=bank_file)
+bia = [p for p in bank["people"] if p["name"] == "Bia"][0]
+opts = JobOptions(input_path=sample_wav, output_dir=profile_dir, processing_profile="cpu_only", cpu_threads=2, models_dir=models_dir)
+dur = wav_duration_seconds(sample_wav)
+matrix, _ = encode_segments(sample_wav, opts, [SegmentInfo(id=0, start=0.0, end=dur, text="amostra")])
+vec = voice_profiles.normalize(matrix[0].tolist())
+bank = voice_profiles.change("learn", {"id": ana["id"], "embedding": vec, "confirmed": True}, path=bank_file)
+bank = voice_profiles.change("save-preset", {"name": "Equipe32", "person_ids": [ana["id"], bia["id"]]}, path=bank_file)
+preset = bank["presets"][0]
+print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
+`;
+    const seeded32 = JSON.parse(execFileSync(python, ['-c', seedVoice32, profile32, learnSample32, models32], { cwd: root, env: { ...process.env, PYTHONPATH: path.join(root, 'src'), PYTHONUTF8: '1', HF_HUB_OFFLINE: '1', LAUDA_OFFLINE: '1' }, encoding: 'utf8', windowsHide: true }).trim().split('\n').pop());
+    fs.writeFileSync(path.join(profile32, 'ui.json'), JSON.stringify({
+      meeting_preset_id: seeded32.preset_id,
+      options: {
+        output_dir: outDir32, processing_profile: 'cpu_only', model: 'tiny', device: 'cpu', compute_type: 'int8',
+        language: 'en', beam_size: 1, models_dir: models32, diarize: true, diarize_backend: 'ecapa',
+        output_plan: [{ content: 'report', format: 'txt' }],
+      },
+    }, null, 2), 'utf8');
+    const ffmpeg32 = execFileSync(python, ['-c', 'from lauda.ffmpeg_tools import resolve_tools; print(resolve_tools().ffmpeg)'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, PYTHONPATH: path.join(root, 'src') } }).trim();
+    const media32 = path.join(temporary, 'reuniao32.wav');
+    execFileSync(ffmpeg32, ['-y', '-v', 'error', '-i', speech32[0], '-i', speech32[1], '-filter_complex', '[0:a][1:a]concat=n=2:v=0:a=1[a]', '-map', '[a]', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', media32], { windowsHide: true });
+    const child32 = launch(profile32);
+    const ui32 = await connect(profile32, child32);
+    const box32 = label => ui32(`(() => { const el = document.querySelector('input[aria-label=${JSON.stringify(label)}]'); return el ? { checked: el.checked, disabled: el.disabled } : null; })()`);
+    const mouse32 = async selector => {
+      const point = await ui32(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      if (!point) return false;
+      for (const type of ['mousePressed', 'mouseReleased']) await ui32.cdp('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      return true;
+    };
+    await wait32(() => ui32(`document.body.innerText.includes('Saídas esperadas')`), 'seletor').catch(async error => { throw new Error(`${error.message}: ${(await ui32('document.body.innerText')).slice(0, 600)}`); });
+    assert.deepEqual(await box32('Falas com horários e falantes em PDF'), { checked: false, disabled: false });
+    for (const fmt of ['TXT', 'MD', 'JSON', 'CSV', 'DOCX', 'PDF']) await mouse32(`input[aria-label="Falas com horários e falantes em ${fmt}"]`);
+    await wait32(() => ui32(`document.body.innerText.includes('O que será gerado (7 entregas)')`), '7 entregas');
+    // Opção própria: CSV/JSON sempre trazem colunas; TXT sem horários.
+    await wait32(() => ui32(`(() => { const input = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Incluir horários')?.querySelector('input'); if (!input) return false; input.dataset.run32 = 'times'; return true; })()`), 'opção incluir horários');
+    await mouse32('input[data-run32="times"]');
+    await wait32(async () => (await ui32(`[...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Incluir horários')?.querySelector('input')?.checked`)) === false, 'horários desligados');
+    const drop32 = await ui32(`(() => { const area = document.querySelector('section[aria-label="Selecionar arquivos para a fila"]'); area.scrollIntoView({ block: 'center' }); const r = area.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await ui32.cdp('Input.dispatchDragEvent', { type, x: drop32.x, y: drop32.y, data: { items: [], files: [media32], dragOperationsMask: 1 } });
+    await wait32(() => ui32(`document.body.innerText.includes('1 arquivo(s) selecionado(s)')`), 'arquivo solto');
+    await wait32(() => ui32(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Processar seleção'); if (!b || b.disabled) return false; b.click(); return true; })()`), 'processar');
+    const item32 = await wait32(async () => { const q = await ui32('window.laudaAPI.getQueue()'); const i = q.items.find(x => x.options.input_path === media32); return i && ['done', 'error', 'cancelled'].includes(i.status) ? i : null; }, 'processamento real', 240000);
+    assert.equal(item32.status, 'done', item32.message);
+    const speechIds32 = ['txt', 'md', 'json', 'csv', 'docx', 'pdf'].map(f => `speech.${f}`);
+    assert.deepEqual(item32.options.output_plan.filter(e => e.content === 'speech').map(e => e.options), Array(6).fill({ times: false, speakers: true }));
+    const del32 = Object.fromEntries(item32.deliveries.map(d => [d.id, d]));
+    for (const id of speechIds32) assert.equal(del32[id]?.status, 'done', id);
+    const data32 = JSON.parse(fs.readFileSync(item32.outputs['data.json'], 'utf8'));
+    assert.equal(data32.diarization.available, true, 'diarização ECAPA deve rodar');
+    assert.ok(data32.diarization.speaker_count >= 2, `esperados >=2 falantes, obtido ${data32.diarization.speaker_count}`);
+    const texts32 = data32.segments.map(s => s.text);
+    assert.ok(texts32.join('').trim().length > 5, 'ASR real deveria produzir texto');
+    const json32 = JSON.parse(fs.readFileSync(del32['speech.json'].path, 'utf8'));
+    assert.deepEqual(json32.turns.map(t => t.text), texts32);
+    assert.ok(json32.turns.some(t => t.speaker.includes('Ana')), `preset deve identificar Ana: ${JSON.stringify(json32.speakers)}`);
+    assert.ok(json32.turns.some(t => t.speaker.includes('SPEAKER_')), `outra voz deve permanecer anônima/convidado: ${JSON.stringify(json32.speakers)}`);
+    const txt32 = fs.readFileSync(del32['speech.txt'].path, 'utf8');
+    assert.ok(!/\[\d\d:\d\d/.test(txt32), 'TXT sem horários pedido');
+    for (const t of texts32) assert.ok(txt32.includes(t), t);
+    const csvRows32 = execFileSync(python, ['-c', 'import csv,json,sys; rows=list(csv.reader(open(sys.argv[1], encoding="utf-8-sig", newline=""))); print(json.dumps(rows))', del32['speech.csv'].path], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(csvRows32).slice(1).map(r => r.at(-1)), texts32);
+    const docx32 = execFileSync(python, ['-c', 'import sys,zipfile,re; x=zipfile.ZipFile(sys.argv[1]).read("word/document.xml").decode(); print("".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", x)))', del32['speech.docx'].path], { encoding: 'utf8' });
+    for (const t of texts32) assert.ok(docx32.includes(t.replace(/&/g, '&amp;').replace(/</g, '&lt;')), t);
+    const pdfBytes32 = fs.readFileSync(del32['speech.pdf'].path);
+    assert.ok(pdfBytes32.subarray(0, 8).toString('latin1').startsWith('%PDF-1.4'), 'PDF cabeçalho inválido');
+    assert.ok(pdfBytes32.subarray(-32).toString('latin1').includes('%%EOF'), 'PDF sem EOF');
+
+    console.error('[run32] re-exportação pela UI do TranscriptEditor, sem Whisper');
+    await ui32(`[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Transcrição')).click()`);
+    await wait32(() => ui32(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar'))`), 'botão Editar na Transcrição');
+    await ui32(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar').click()`);
+    await wait32(() => ui32(`Boolean([...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Fala do trecho 1'))`), 'campo fala 1 no editor');
+    await ui32(`(() => {
+      const setVal = (el, val, proto) => {
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const txtLbl = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Fala do trecho 1');
+      setVal(document.getElementById(txtLbl.htmlFor), 'Fala revisada — ção 🎙️', HTMLTextAreaElement.prototype);
+      const spkLbl = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Falante do trecho 1');
+      setVal(document.getElementById(spkLbl.htmlFor), 'Ana Revisada', HTMLInputElement.prototype);
+    })()`);
+    await ui32(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Salvar e regerar saídas')).click()`);
+    await wait32(() => ui32(`document.body.innerText.includes('Transcrição salva')`), 're-exportação concluída pela UI', 60000);
+    const json32b = JSON.parse(fs.readFileSync(del32['speech.json'].path, 'utf8'));
+    assert.equal(json32b.turns[0].text, 'Fala revisada — ção 🎙️');
+    assert.equal(json32b.turns[0].speaker, 'Ana Revisada');
+    assert.deepEqual(json32b.turns.slice(1).map(t => t.text), texts32.slice(1));
+    assert.ok(fs.readFileSync(del32['speech.md'].path, 'utf8').includes('**Ana Revisada**'));
+    const pdfReexported32 = fs.readFileSync(del32['speech.pdf'].path);
+    assert.ok(pdfReexported32.subarray(0, 8).toString('latin1').startsWith('%PDF-1.4'));
+
+    await terminateTree(child32);
+    await wait32(() => child32.exitCode !== null, 'encerrar RUN-32');
+    report.run32 = {
+      status: 'aprovado', formats: speechIds32, pdfEnabled: true, timesOptionOff: true,
+      realAsr: { model: 'tiny', device: 'cpu', segments: texts32.length },
+      realDiarizeSpeakers: data32.diarization.speaker_count,
+      matchesCanonical: true, noInventedSpeakers: true, reexportViaEditorUi: true,
     };
   }
   console.log(JSON.stringify(report));
