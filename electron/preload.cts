@@ -6,6 +6,7 @@ function subscribe(channel: string, callback: (data: any) => void) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 const api: LaudaAPI = {
+  getVoiceProfiles: () => ipcRenderer.invoke('get-voice-profiles'),
   getPathForFile: file => webUtils.getPathForFile(file),
   selectFile: filters => ipcRenderer.invoke('select-file', filters),
   selectFiles: () => ipcRenderer.invoke('select-files'), selectFolder: () => ipcRenderer.invoke('select-folder'),

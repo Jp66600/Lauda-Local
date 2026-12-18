@@ -712,6 +712,7 @@ handle('schedule-queue', async (rawOptions: unknown) => {
 handle('pause-job', paused => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.pause(parseBoolean(paused, 'paused')); }); handle('cancel-job', () => queue.cancel()); handle('stop-queue', () => { if (schedulingEdit) throw new Error('Aguarde o agendamento terminar.'); return queue.stop(); });
 handle('remove-job', id => queue.remove(parseJobId(id))); handle('clear-finished', () => queue.clearFinished());
 handle('run-task', task);
+handle('get-voice-profiles', async () => (await info('voices')).library);
 handle('cancel-task', () => {
   if (!taskWorker || !['pull-model', 'benchmark', 'plan-migration'].includes(taskWorker.action)) return false;
   taskWorker.cancelled = true;

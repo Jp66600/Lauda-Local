@@ -5,11 +5,14 @@ import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, button
 import { handleLinearKeyNavigation } from '../accessibility';
 import { QueuePanel } from '../components/QueuePanel';
 import { EnvironmentPanel } from '../components/EnvironmentPanel';
+import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
 
 export const JobPage: React.FC = () => {
   const desktop = useDesktop();
+  const voices = useVoiceLibrary();
+  const [presetId, setPresetId] = useState('');
   const [files, setFiles] = useState<string[]>([]);
   const [form, setForm] = useState<JobOptions>({ ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' });
   const [drag, setDrag] = useState(false);
@@ -20,7 +23,14 @@ export const JobPage: React.FC = () => {
   const outputDirId = useId();
   const outputDirHintId = useId();
 
-  useEffect(() => { if (!hydrated.current && desktop.outputDir) { setForm(old => ({ ...old, ...desktop.prefs.options })); hydrated.current = true; } }, [desktop.prefs, desktop.outputDir]);
+  useEffect(() => {
+    if (hydrated.current || !desktop.outputDir) return;
+    // O snapshot com vetores pertence só ao item da fila; preferências guardam o id escolhido.
+    const { meeting_preset: legacyPreset, ...saved } = desktop.prefs.options;
+    setForm(old => ({ ...old, ...saved }));
+    setPresetId(desktop.prefs.meeting_preset_id || legacyPreset?.id || '');
+    hydrated.current = true;
+  }, [desktop.prefs, desktop.outputDir]);
   const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => setForm(old => ({ ...old, [key]: value }));
   async function addPaths(paths: string[]) {
     try { const found = await api().mediaFromPaths(paths); setFiles(old => [...new Set([...old, ...found])]); if (!found.length && paths.length) desktop.error('Nenhum arquivo de áudio ou vídeo encontrado na pasta.'); }
@@ -33,8 +43,9 @@ export const JobPage: React.FC = () => {
     if (!files.length || !formRef.current?.reportValidity()) return;
     setAdding(true);
     try {
-      await desktop.save({ options: { ...form, input_path: undefined } });
-      await api().enqueueJobs(files.map(input_path => ({ ...form, input_path, limits: desktop.prefs.limits })));
+      const meeting_preset = presetId ? captureMeeting(await voices.refresh(), presetId) : null;
+      await desktop.save({ options: { ...form, meeting_preset: null, input_path: undefined }, meeting_preset_id: presetId });
+      await api().enqueueJobs(files.map(input_path => ({ ...form, meeting_preset, input_path, limits: desktop.prefs.limits })));
       setFiles([]);
       if (start) await api().startQueue();
     } catch (error) { desktop.error(error); }
@@ -71,6 +82,7 @@ export const JobPage: React.FC = () => {
       <Field label="Pasta de saída" inputId={outputDirId} hintId={outputDirHintId} hint="Cada trabalho terá sua pasta e seu ZIP. O original só é movido se a opção acima estiver marcada."><div className="flex gap-2"><input id={outputDirId} aria-describedby={outputDirHintId} required className={fieldClass} value={form.output_dir} onChange={event => update('output_dir', event.target.value)} /><button type="button" className={buttonClass} onClick={() => void chooseOutput()}><FolderOpen aria-hidden="true" size={16} />Alterar</button></div></Field>
       <fieldset className="space-y-2"><legend className="mb-2 text-xs font-semibold">Formatos de saída</legend><div className="flex flex-wrap gap-4 text-xs">{([['write_txt','Laudo TXT'],['write_transcript','Texto corrido'],['write_json','JSON'],['write_srt','SRT'],['write_vtt','VTT']] as const).map(([key,label]) => <label key={key} className="flex items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-teal-600" checked={!!form[key]} onChange={event => update(key, event.target.checked)} />{label}</label>)}</div></fieldset>
       <details className="rounded-lg border border-lauda-line p-4"><summary className="cursor-pointer text-xs font-semibold">Opções avançadas e identificação de falantes</summary><div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="space-y-2"><Field label="Preset de reunião" hint="Crie pessoas e presets em Configurações. Nomes e perfis são capturados ao enfileirar; identificar vozes requer diarização e ECAPA instalado."><select className={fieldClass} value={presetId} onChange={e => setPresetId(e.target.value)}><option value="">Sem preset</option>{presetId && !voices.library.presets.some(p => p.id === presetId) && <option value={presetId}>Preset indisponível — atualize a lista</option>}{voices.library.presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><button type="button" className={buttonClass} disabled={voices.loading} onClick={() => void voices.refresh().catch(desktop.error)}>Atualizar presets</button>{voices.error && <p role="alert" className="text-xs">{voices.error}</p>}</div>
         <Field label="Dispositivo" hint={form.processing_profile === 'cpu_only' ? 'Definido pelo perfil Somente CPU salvo em Configurações.' : undefined}><select aria-label="Dispositivo da transcrição" className={fieldClass} disabled={form.processing_profile === 'cpu_only'} value={form.processing_profile === 'cpu_only' ? 'cpu' : form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option></select></Field>
         <Field label="Precisão numérica"><select className={fieldClass} value={form.compute_type} onChange={event => update('compute_type', event.target.value)}>{['auto','int8','int8_float16','int8_float32','float16','float32'].map(value => <option key={value}>{value}</option>)}</select></Field>
         <Field label="Inferência em lote" hint="0 usa o modo sequencial, com menor uso de memória."><input className={fieldClass} type="number" min={0} max={32} value={form.batch_size || 0} onChange={event => update('batch_size', Number(event.target.value))} /></Field>

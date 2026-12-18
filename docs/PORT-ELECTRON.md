@@ -201,3 +201,30 @@ retomar checkpoints preserva esse registro.
 o mini-player e a preservação das duas hipóteses após editar e salvar pelo
 backend Python. Usa fixtures isoladas, sem inferência ou downloads; a evidência
 de inferência real deve ser registrada separadamente.
+
+### Presets de reunião e aprendizado de voz (RUN-29/RUN-30)
+
+`Configurações` gerencia pessoas e presets pela operação de manutenção
+`voice-profiles` (`save-person`, `save-preset`, `delete-person`,
+`delete-preset`, `learn-result`, `learn-sample`), validada em
+`electron/voices.ts` e executada por `src/lauda/voice_tasks.py`. A leitura usa
+`get-voice-profiles` (bridge `voices`). As operações seguem a regra de
+manutenção: só com a fila ociosa ou pausada. A exclusão usa `<dialog>` nativo
+com foco inicial em Cancelar; `Esc` não exclui.
+
+A `JobPage` captura o snapshot do preset (`meeting_preset`) em cada item da
+fila; `JobQueue` clona participantes e vetores, e a preferência
+`meeting_preset_id` guarda só o id. No Editor, aceitar/corrigir sugestões altera
+rascunhos; ao salvar, `transcript_edit.py` registra `reviewed_name` e
+`review_status` sem mudar escore nem status originais. Salvar recarrega o
+resumo sem fechar o Editor. Associar voz exige revisão salva, confirmação e
+trechos inalterados (o hash do `.data.json` é conferido antes e depois da
+inferência); o perfil guarda só o vetor normalizado.
+
+`npm run test:voices` (`desktop-smoke.mjs --run30`) cria pessoas por teclado,
+exclui pelo diálogo, salva o preset, enfileira por arrastar e soltar, confere a
+imutabilidade do snapshot, aceita uma sugestão, corrige identificação e
+associa voz com ECAPA real. Exige pesos locais (`LAUDA_ECAPA_DIR`, padrão
+`models/speechbrain/spkrec-ecapa-voxceleb`) e as falas de
+`scripts/voice-test-fixtures.ps1` (`LAUDA_VOICE_FIXTURES`, padrão
+`build/run29-media`); nunca baixa modelos e não altera o perfil pessoal.

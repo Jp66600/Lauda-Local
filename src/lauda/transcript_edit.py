@@ -139,6 +139,7 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
                     f"Segmento #{idx} não corresponde ao ID esperado ({entry['id']})."
                 )
 
+        original_speakers = [segment.speaker for segment in result.segments]
         changed_indices: set[int] = set()
         if speaker_renames:
             for idx, segment in enumerate(result.segments):
@@ -159,6 +160,15 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
             if "speaker" in entry and entry["speaker"] != segment.speaker:
                 segment.speaker = entry["speaker"]
                 changed_indices.add(idx)
+
+        for identity in result.diarization.voice_matches:
+            previous_label = identity.get("reviewed_name") or identity.get("label")
+            affected = [i for i, name in enumerate(original_speakers) if name == previous_label]
+            names = {result.segments[i].speaker for i in affected}
+            if affected and any(i in changed_indices and result.segments[i].speaker != original_speakers[i] for i in affected):
+                reviewed = next(iter(names)) if len(names) == 1 else None
+                identity["reviewed_name"] = reviewed
+                identity["review_status"] = "accepted" if reviewed and reviewed == identity.get("name") else "corrected" if len(names) == 1 else "mixed"
 
         result.text = " ".join(
             segment.text.strip() for segment in result.segments if segment.text.strip()

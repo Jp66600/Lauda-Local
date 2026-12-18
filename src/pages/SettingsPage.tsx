@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
+import { VoiceProfilesPanel } from '../components/VoiceProfilesPanel';
 import { RefreshCw, Download, Save } from 'lucide-react';
 import type { ThinkLevel, Preferences, JobOptions } from '../types';
 import { api, useDesktop, Field, Toggle, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
@@ -36,6 +37,7 @@ export const SettingsPage: React.FC = () => {
   }
   async function pull() { const result = await desktop.runTask('pull-model', { model: download, options: desktop.prefs.options }); setMessage(String(result.message || result.error || '')); await refresh(); }
   return <div className="mx-auto max-w-4xl space-y-5">
+    <VoiceProfilesPanel />
     <section className={cardClass}><h2 className="text-sm font-bold">Aparência e comportamento</h2><Field label="Tema"><select className={fieldClass} value={theme} onChange={event => setTheme(event.target.value as Preferences['theme'])}><option value="auto">Acompanhar o Windows</option><option value="claro">Claro</option><option value="escuro">Escuro</option></select></Field><Toggle label="Mostrar a pasta ao concluir" checked={openFolder} onChange={setOpenFolder} hint="Abre a pasta do trabalho depois que o arquivo termina." /></section>
     <section className={cardClass}><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-bold">Resumo e títulos com Ollama</h2><button type="button" className={buttonClass} onClick={() => void refresh()}><RefreshCw aria-hidden="true" size={14} />Verificar</button></div><p role="status" className={`text-xs ${available ? 'text-lauda-accent' : 'text-lauda-inkSoft'}`}>{reason}</p>
       <Field label="Perfil de processamento" hint="Somente CPU prevalece sobre o dispositivo da transcrição, da diarização e do Ollama, inclusive com GPU presente. Os limites de memória continuam sendo estimativas."><select aria-label="Perfil de processamento" className={fieldClass} value={options.processing_profile || 'auto'} onChange={e => patch({ processing_profile: e.target.value as 'auto' | 'cpu_only' })}><option value="auto">Escolhas independentes por motor</option><option value="cpu_only">Somente CPU: transcrição e Ollama</option></select></Field>

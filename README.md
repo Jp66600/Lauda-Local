@@ -741,6 +741,33 @@ inventando falantes, suba.
 **Limite honesto**: a diarização só rotula o que o Whisper transcreveu. Fala
 sobreposta vira um falante só, e vozes parecidas podem ser fundidas.
 
+### Pessoas, presets de reunião e perfis de voz
+
+Em **Configurações → Pessoas e presets de reunião** cadastre pessoas e monte
+presets com os participantes esperados. O banco fica em `voice_profiles.json`
+no perfil local e guarda só vetores ECAPA normalizados (192 valores) e
+metadados — nunca cópia do áudio. Excluir uma pessoa remove o vetor e as
+referências nos presets.
+
+Em **Novo trabalho → Opções avançadas**, escolha o **Preset de reunião**. Ao
+enfileirar, nomes e vetores são capturados no item da fila: editar o banco
+depois não altera itens já enfileirados nem resultados anteriores. As
+preferências guardam apenas o id do último preset. Com diarização ligada, cada
+falante é comparado só com o preset (atribuição 1-para-1): cosseno >= 0,80 com
+margem 0,08 confirma; >= 0,60 vira **sugestão**, sem renomear; o restante fica
+`Convidado / SPEAKER_nn`. O cosseno não é probabilidade de identidade. Os nomes
+do preset entram como contexto no Whisper e no Ollama (um endpoint externo os
+recebe); os vetores, não.
+
+No **Editor** da Transcrição, o painel **Identificação e aprendizado de voz**
+mostra escore e situação por falante, com **Aceitar sugestão** e **Corrigir
+identificação** (registrados como `review_status` no JSON). Depois de salvar,
+selecione até 20 trechos de um único falante (0,6 a 30 s cada, até 60 s),
+confirme que ouviu uma voz limpa e use `Associar voz ao perfil de <Pessoa>`.
+Também é possível importar uma amostra curta em Configurações. O aprendizado
+exige os pesos ECAPA já instalados em `models/speechbrain/spkrec-ecapa-voxceleb`
+(nada é baixado) e só vale para novos itens da fila.
+
 ### Ligando o pyannote (opcional)
 
 1. `pip install "pyannote.audio>=3.3,<4"`

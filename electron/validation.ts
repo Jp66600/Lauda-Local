@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
 import type { HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, OutputFilesQueryOptions, Preferences, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
@@ -46,8 +47,9 @@ OPTION_STRINGS.add('asr_review_model');
 OPTION_BOOLEANS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('asr_review_model');
 ALLOWED_OPTION_KEYS.add('asr_second_pass');
+ALLOWED_OPTION_KEYS.add('meeting_preset');
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
-const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries']);
+const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
 const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule']);
 const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs']);
@@ -58,8 +60,9 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result']);
-const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
+  'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
   backfill: new Set(['output_dir', 'formats', 'density']),
   benchmark: new Set(['options']),
   'pull-model': new Set(['model', 'options']),
@@ -140,6 +143,7 @@ export function parseOptions(value: unknown, partial = false): JobOptions {
   const data = object(value, 'Opções inválidas.');
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Opções excedem o tamanho permitido.');
   assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
+  if (data.meeting_preset != null) parseMeetingPreset(data.meeting_preset);
 
   for (const [key, val] of Object.entries(data)) {
     if (val === undefined) continue;
@@ -204,6 +208,7 @@ export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false }
   if (data.theme !== undefined && !['auto', 'claro', 'escuro'].includes(data.theme)) throw new Error('Tema inválido.');
   if (data.open_folder !== undefined) parseBoolean(data.open_folder, 'open_folder');
   if (data.history_max_entries !== undefined) normalizeHistoryRetention(data.history_max_entries);
+  if (data.meeting_preset_id !== undefined) string(data.meeting_preset_id, 'meeting_preset_id', 128, { singleLine: true });
   if (data.options !== undefined) parseOptions(data.options, true);
   if (allowLegacyDiskKeys) {
     if (data.job !== undefined) object(data.job, 'Preferências legadas (job) inválidas.');
@@ -353,6 +358,7 @@ export function parseTaskEvent(value: unknown): Record<string, any> {
     assertKnownKeys(data, new Set(['t', 'result']), 'resultado de manutenção');
     const result = object(data.result, 'Resultado de manutenção inválido.') as TaskResult;
     parseBoolean(result.ok, 'result.ok');
+    if (result.library !== undefined) parseVoiceLibrary(result.library);
   } else {
     assertKnownKeys(data, new Set(['t', 'message', 'kind']), 'erro de manutenção');
     if (data.message !== undefined) string(data.message, 'message', 100_000);
@@ -365,6 +371,7 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
   const data = object(value, `Resposta inválida de ${action}.`);
   assertMaxJsonBytes(data, MAX_TASK_EVENT_BYTES, `Resposta de ${action} excede o tamanho permitido.`);
   if (data.t === 'error') return data;
+  if (action === 'voices') parseVoiceLibrary(data.library);
   if (action === 'models') {
     if (!Array.isArray(data.models) || typeof data.available !== 'boolean') {
       throw new Error('Resposta inválida da listagem de modelos.');
@@ -434,6 +441,7 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
   const maxBytes = typedAction === 'edit-transcript' ? MAX_TRANSCRIPT_EDIT_BYTES : MAX_OPTIONS_BYTES;
   assertMaxJsonBytes(payload, maxBytes, 'Payload da operação excede o tamanho permitido.');
   assertKnownKeys(payload, ALLOWED_TASK_PAYLOAD_KEYS[typedAction], `operação ${typedAction}`);
+  if (typedAction === 'voice-profiles') return { action: typedAction, payload: parseVoiceTask(payload) };
 
   if (typedAction === 'backfill') {
     const out: Record<string, unknown> = { output_dir: parseAbsolutePath(payload.output_dir, 'output_dir') };

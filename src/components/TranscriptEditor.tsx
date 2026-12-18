@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Volume2, X, Save, RotateCcw } from 'lucide-react';
-import type { Density, OutputSpeechSegment, TaskResult } from '../types';
+import type { Density, OutputSpeechSegment, TaskResult, VoiceMatch } from '../types';
+import { VoiceLearningPanel } from './VoiceLearningPanel';
 import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } from '../desktop';
 import { formatSpokenClockRange } from '../accessibility';
 import {
@@ -21,6 +22,7 @@ interface ActiveClip {
 }
 
 interface Props {
+  voiceMatches?: VoiceMatch[];
   fileName: string;
   dataPath: string;
   segments: OutputSpeechSegment[];
@@ -58,6 +60,7 @@ export const TranscriptEditor: React.FC<Props> = ({
   onDraftsChange,
   onDiscardAll,
   onSaveSuccess,
+  voiceMatches = [],
 }) => {
   const desktop = useDesktop();
   const baseId = useId();
@@ -285,6 +288,9 @@ export const TranscriptEditor: React.FC<Props> = ({
           <option key={entry.speaker} value={entry.speaker} />
         ))}
       </datalist>
+      <VoiceLearningPanel dataPath={dataPath} segments={segments} indices={[...selectedIndices].sort((a,b) => a-b)} dirty={pendingEdits.length > 0} busy={busy || saving} matches={voiceMatches}
+        onRename={(from, to) => { const { next, changed } = renameSpeakerInDrafts(drafts, from, to); onDraftsChange(next); setEditorMessage(`${changed} trecho(s) atualizados. Salve para confirmar a identificação.`); }}
+        onCorrect={from => { setRenameFrom(from); setRenameTo(''); document.getElementById(renameToId)?.focus(); }} />
 
       <section aria-label="Ferramentas de edição da transcrição" className={`${cardClass} !p-4 text-xs`}>
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

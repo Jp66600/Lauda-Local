@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseVoiceMatches } from './voices.js';
 import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment } from './contracts.js';
 
 const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json)$/i;
@@ -151,6 +152,8 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
       (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
     );
     const summary: OutputDataSummary = diarization ? { segments, zip, diarization } : { segments, zip };
+    const voiceMatches = parseVoiceMatches(data.diarization?.voice_matches);
+    if (voiceMatches.length) summary.voiceMatches = voiceMatches;
     if (Array.isArray(data.asr_reviews)) summary.asrReviews = data.asr_reviews.filter((item: any) =>
       item && Number.isInteger(item.segment_index) && Number.isFinite(item.start) && Number.isFinite(item.end)
       && Array.isArray(item.reasons) && item.reasons.every((reason: unknown) => typeof reason === 'string')

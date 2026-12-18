@@ -43,6 +43,7 @@ const run24 = process.argv.includes('--run24');
 const run25 = process.argv.includes('--run25');
 const run28 = process.argv.includes('--run28');
 const run27 = process.argv.includes('--run27') || run28;
+const run30 = process.argv.includes('--run30');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22;
 const deadline = Date.now() + 120000;
@@ -2591,6 +2592,273 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
       unsavedDialogGuardVerified: true,
       backupAndAllOutputsRegeneratedInZip: true,
       originalMediaUntouched: true,
+    };
+  }
+  if (run30) {
+    console.error('[run30] presets de reunião, fila capturada e aprendizado de voz');
+    const wait30 = async (fn, label, ms = 20000) => {
+      const limit = Date.now() + ms;
+      while (Date.now() < limit) {
+        const value = await fn();
+        if (value) return value;
+        await sleep(100);
+      }
+      throw new Error(`Timeout RUN-30 (${label})`);
+    };
+    // Pesos e falas locais explícitos: o cenário nunca baixa modelos.
+    const ecapa30 = path.resolve(process.env.LAUDA_ECAPA_DIR || path.join(root, 'models', 'speechbrain', 'spkrec-ecapa-voxceleb'));
+    const voices30 = path.resolve(process.env.LAUDA_VOICE_FIXTURES || path.join(root, 'build', 'run29-media'));
+    const ecapaFiles30 = ['hyperparams.yaml', 'embedding_model.ckpt', 'mean_var_norm_emb.ckpt', 'classifier.ckpt', 'label_encoder.ckpt'];
+    const speech30 = ['voice-0-0.wav', 'voice-0-1.wav', 'voice-1-0.wav', 'voice-1-1.wav'].map(name => path.join(voices30, name));
+    if (!ecapaFiles30.every(name => fs.existsSync(path.join(ecapa30, name))) || !speech30.every(file => fs.existsSync(file))) {
+      throw new Error('RUN-30 exige pesos ECAPA locais (LAUDA_ECAPA_DIR) e falas de scripts/voice-test-fixtures.ps1 (LAUDA_VOICE_FIXTURES).');
+    }
+    const models30 = path.join(temporary, 'models', 'speechbrain', 'spkrec-ecapa-voxceleb');
+    fs.mkdirSync(models30, { recursive: true });
+    for (const name of ecapaFiles30) fs.copyFileSync(path.join(ecapa30, name), path.join(models30, name));
+
+    const profile30 = path.join(temporary, 'profile-run30');
+    const outDir30 = path.join(temporary, 'out-run30');
+    const jobDir30 = path.join(outDir30, 'reuniao30');
+    const workDir30 = path.join(jobDir30, '.arquivos');
+    fs.mkdirSync(profile30, { recursive: true });
+    fs.mkdirSync(workDir30, { recursive: true });
+    fs.writeFileSync(path.join(profile30, 'ui.json'), JSON.stringify({ options: { output_dir: outDir30 } }, null, 2), 'utf8');
+    const ffmpeg30 = execFileSync(python, ['-c', 'from lauda.ffmpeg_tools import resolve_tools; print(resolve_tools().ffmpeg)'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, PYTHONPATH: path.join(root, 'src') } }).trim();
+    // Reunião sintética: Hazel (voz 0) seguida de Zira (voz 1).
+    const media30 = path.join(jobDir30, 'reuniao30.wav');
+    execFileSync(ffmpeg30, ['-y', '-v', 'error', '-i', speech30[0], '-i', speech30[2], '-filter_complex', '[0:a][1:a]concat=n=2:v=0:a=1[a]', '-map', '[a]', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', media30], { windowsHide: true });
+    const queued30 = path.join(temporary, 'run30-entrada.wav');
+    fs.copyFileSync(speech30[1], queued30);
+    const sha30 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+    const child30 = launch(profile30);
+    const ui30 = await connect(profile30, child30);
+    const sendKey30 = async (key, code, windowsVirtualKeyCode) => {
+      await ui30.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) });
+      await ui30.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
+    };
+    const typeInto30 = async (selector, text) => {
+      await ui30(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.focus(); el.select?.(); return document.activeElement === el; })()`);
+      await ui30.cdp('Input.insertText', { text });
+    };
+    const setValue30 = (labelText, value) => ui30(`(() => {
+      const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === ${JSON.stringify(labelText)});
+      const el = document.getElementById(label.htmlFor);
+      const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return el.value === ${JSON.stringify(value)};
+    })()`);
+    const clickButton30 = text => ui30(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)}); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    const library30 = () => ui30('window.laudaAPI.getVoiceProfiles()');
+    const nav30 = async (label, title) => {
+      await ui30(`[...document.querySelectorAll('nav button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+      await wait30(() => ui30(`document.querySelector('header h2')?.textContent === ${JSON.stringify(title)}`), `página ${title}`);
+    };
+
+    console.error('[run30] step 1: pessoas por teclado e exclusão com <dialog>');
+    await nav30('Configurações', 'Configurações');
+    await wait30(() => ui30(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Atualizar pessoas e presets'); return Boolean(b && !b.disabled); })()`), 'banco de voz carregado');
+    for (const name of ['Ana', 'Bia', 'Temporário']) {
+      await typeInto30('input[aria-label="Nome da pessoa"]', name);
+      await sendKey30('Enter', 'Enter', 13);
+      await wait30(async () => (await library30()).people.some(p => p.name === name), `pessoa ${name} salva`);
+      await wait30(() => ui30(`document.querySelector('input[aria-label="Nome da pessoa"]').value === ''`), `formulário limpo após ${name}`);
+    }
+    const temp30 = (await library30()).people.find(p => p.name === 'Temporário');
+    await wait30(() => setValue30('Pessoa para editar', temp30.id), 'selecionar Temporário');
+    await wait30(() => clickButton30('Excluir pessoa'), 'abrir exclusão');
+    await wait30(() => ui30(`Boolean(document.querySelector('dialog[open]')?.textContent.includes('Excluir Temporário?'))`), 'diálogo de exclusão');
+    const dialogFocus30 = await ui30(`document.activeElement?.textContent.trim() === 'Cancelar'`);
+    await sendKey30('Escape', 'Escape', 27);
+    await wait30(() => ui30(`!document.querySelector('dialog[open]')`), 'Esc fecha sem excluir');
+    assert.ok((await library30()).people.some(p => p.id === temp30.id), 'Esc não pode excluir a pessoa');
+    await wait30(() => clickButton30('Excluir pessoa'), 'reabrir exclusão');
+    await wait30(() => ui30(`Boolean(document.querySelector('dialog[open]'))`), 'diálogo reaberto');
+    await ui30(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Confirmar exclusão').click()`);
+    await wait30(async () => !(await library30()).people.some(p => p.id === temp30.id), 'pessoa excluída');
+
+    console.error('[run30] step 2: preset por mouse');
+    await typeInto30('input[aria-label="Nome do preset"]', 'Equipe');
+    await ui30(`(() => {
+      const fieldset = [...document.querySelectorAll('fieldset')].find(f => f.querySelector('legend')?.textContent === 'Participantes esperados');
+      for (const label of fieldset.querySelectorAll('label')) if (/^(Ana|Bia)/.test(label.textContent)) label.querySelector('input').click();
+    })()`);
+    await wait30(() => clickButton30('Salvar preset'), 'salvar preset');
+    await wait30(async () => (await library30()).presets.some(p => p.name === 'Equipe' && p.person_ids.length === 2), 'preset salvo');
+    let bank30 = await library30();
+    const ana30 = bank30.people.find(p => p.name === 'Ana');
+    const bia30 = bank30.people.find(p => p.name === 'Bia');
+    const preset30 = bank30.presets.find(p => p.name === 'Equipe');
+
+    console.error('[run30] step 3: JobPage captura o preset ao enfileirar por arrastar e soltar');
+    await nav30('Novo trabalho', 'Novo Trabalho');
+    await ui30(`document.querySelector('details > summary').click()`);
+    await wait30(() => ui30(`(() => { const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Preset de reunião'); const el = label && document.getElementById(label.htmlFor); return Boolean(el && [...el.options].some(o => o.value === ${JSON.stringify(preset30.id)})); })()`), 'preset listado na JobPage');
+    const presetDescribed30 = await ui30(`(() => { const label = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Preset de reunião'); const el = document.getElementById(label.htmlFor); return el.tagName === 'SELECT' && Boolean(el.getAttribute('aria-describedby')); })()`);
+    assert.ok(presetDescribed30, 'seletor de preset sem label/dica associados');
+    await wait30(() => setValue30('Preset de reunião', preset30.id), 'selecionar preset');
+    const drop30 = await ui30(`(() => { const area = document.querySelector('section[aria-label="Selecionar arquivos para a fila"]'); area.scrollIntoView({ block: 'center' }); const r = area.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await ui30.cdp('Input.dispatchDragEvent', { type, x: drop30.x, y: drop30.y, data: { items: [], files: [queued30], dragOperationsMask: 1 } });
+    }
+    await wait30(() => ui30(`document.body.innerText.includes('1 arquivo(s) selecionado(s)')`), 'arquivo solto na JobPage');
+    await wait30(() => clickButton30('Adicionar à fila'), 'adicionar à fila');
+    const queue30 = await wait30(async () => { const q = await ui30('window.laudaAPI.getQueue()'); return q.items.length === 1 ? q : null; }, 'item enfileirado');
+    const captured30 = queue30.items[0].options.meeting_preset;
+    assert.equal(captured30.id, preset30.id);
+    assert.deepEqual(captured30.participants.map(p => [p.name, p.samples, p.embedding]), [['Ana', 0, null], ['Bia', 0, null]]);
+    assert.equal(queue30.running, false, 'Adicionar à fila não deve iniciar a fila');
+    const prefs30 = await ui30('window.laudaAPI.getPrefs()');
+    assert.equal(prefs30.meeting_preset_id, preset30.id);
+    assert.ok(prefs30.options.meeting_preset == null, 'preferências não devem guardar snapshot com vetores');
+
+    console.error('[run30] step 4: renomear no banco não altera o item capturado');
+    await nav30('Configurações', 'Configurações');
+    await wait30(() => setValue30('Pessoa para editar', bia30.id), 'selecionar Bia');
+    await wait30(() => setValue30('Nome da pessoa', 'Beatriz'), 'novo nome Beatriz');
+    await wait30(() => clickButton30('Salvar pessoa'), 'salvar Beatriz');
+    await wait30(async () => (await library30()).people.some(p => p.id === bia30.id && p.name === 'Beatriz'), 'Beatriz salva');
+    assert.equal((await ui30('window.laudaAPI.getQueue()')).items[0].options.meeting_preset.participants[1].name, 'Bia');
+
+    console.error('[run30] step 5: Editor aceita sugestão e corrige identificação');
+    const seed30 = `
+import sys, wave
+from pathlib import Path
+from lauda.archive import write_archive
+from lauda.config import JobOptions, OutputPaths
+from lauda.pipeline import _write_outputs
+from lauda.report import write_report
+from lauda.serialize import write_json
+from lauda.types import (AudioDiagnostics, DiarizationInfo, JobResult, LanguageInfo, ProbeResult,
+    ProcessingInfo, SegmentInfo, SourceInfo, SpeakerStat, SummaryInfo, VisualInfo)
+
+media, out_dir, job_dir, work_dir, first, ana, bia = sys.argv[1:8]
+media = Path(media)
+with wave.open(first, "rb") as w:
+    split = w.getnframes() / w.getframerate()
+with wave.open(str(media), "rb") as w:
+    total = w.getnframes() / w.getframerate()
+half = round(split / 2, 3)
+guest = "Convidado / SPEAKER_00"
+segments = [
+    SegmentInfo(id=0, start=0.0, end=half, text="Revisamos o cronograma do projeto.", speaker=guest),
+    SegmentInfo(id=1, start=half, end=round(split - 0.05, 3), text="Enviem as notas antes da reunião.", speaker=guest),
+    SegmentInfo(id=2, start=round(split + 0.05, 3), end=round(total, 3), text="Discutimos o orçamento da tarde.", speaker="Beatriz"),
+]
+result = JobResult(
+    source=SourceInfo(path=str(media), name=media.name, size_bytes=media.stat().st_size, size_human="1 MB", sha256="0" * 64, modified_at="2026-12-17T12:00:00"),
+    probe=ProbeResult(duration=total),
+    processing=ProcessingInfo(app_name="Lauda Local", app_version="0.22.0-beta", engine="faster-whisper", model="tiny", device="cpu", compute_type="int8", finished_at="2026-12-17T12:01:00"),
+    language=LanguageInfo(code="pt", probability=0.99, source="auto"),
+    diagnostics=AudioDiagnostics(),
+    text=" ".join(s.text for s in segments),
+    segments=segments,
+    diarization=DiarizationInfo(
+        available=True, backend="ecapa", speaker_count=2,
+        speakers=[SpeakerStat(speaker=guest, seconds=split, ratio=0.5, segments=2), SpeakerStat(speaker="Beatriz", seconds=total - split, ratio=0.5, segments=1)],
+        voice_matches=[
+            {"speaker": "SPEAKER_00", "person_id": ana, "name": "Ana", "similarity": 0.71, "status": "suggestion", "label": guest},
+            {"speaker": "SPEAKER_01", "person_id": bia, "name": "Beatriz", "similarity": 0.93, "status": "confirmed", "label": "Beatriz"},
+        ],
+    ),
+    summary=SummaryInfo(available=False, reason="desligado"),
+    visual=VisualInfo(enabled=False, reason="desligada"),
+)
+opts = JobOptions(input_path=media, output_dir=Path(out_dir), write_txt=True, write_transcript=True, write_json=True, write_srt=True, write_vtt=False)
+result.processing.effective_options = opts.to_dict()
+paths = OutputPaths(base_dir=Path(work_dir), stem="reuniao30", job_dir=Path(job_dir), job_name="reuniao30")
+outputs = _write_outputs(paths, result, opts)
+outputs["zip"] = str(paths.archive)
+outputs["original"] = str(media)
+result.outputs = outputs
+write_json(paths.data_json, result)
+write_report(paths.report_txt, result)
+write_archive(paths)
+`;
+    const pyEnv30 = { ...process.env, PYTHONPATH: path.join(root, 'src'), PYTHONUTF8: '1', LAUDA_MODELS_DIR: path.join(temporary, 'models'), HF_HUB_OFFLINE: '1', LAUDA_OFFLINE: '1' };
+    execFileSync(python, ['-c', seed30, media30, outDir30, jobDir30, workDir30, speech30[0], ana30.id, bia30.id], { cwd: root, env: pyEnv30, windowsHide: true });
+    const data30 = path.join(workDir30, 'reuniao30.data.json');
+    const mediaSha30 = sha30(media30);
+    await nav30('Transcrição', 'Transcrição');
+    await wait30(() => clickButton30('Editar'), 'modo Editar');
+    const panel30 = 'section[aria-label="Identificação e aprendizado de voz"]';
+    await wait30(() => ui30(`Boolean(document.querySelector('${panel30}')?.innerText.includes('Aceitar sugestão: Ana'))`), 'sugestão visível');
+    const panelText30 = await ui30(`document.querySelector('${panel30}').innerText`);
+    assert.ok(panelText30.includes('0.710') && panelText30.includes('0.930') && panelText30.includes('não é probabilidade'), panelText30);
+    await wait30(() => clickButton30('Aceitar sugestão: Ana'), 'aceitar sugestão');
+    await wait30(() => ui30(`document.body.innerText.includes('2 trecho(s) atualizados')`), 'sugestão aplicada aos rascunhos');
+    await wait30(() => ui30(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Salvar e regerar saídas')); if (!b || b.disabled) return false; b.click(); return true; })()`), 'salvar revisão');
+    await wait30(() => ui30(`document.body.innerText.includes('Transcrição salva')`), 'revisão salva', 60000);
+    const reviewed30 = JSON.parse(fs.readFileSync(data30, 'utf8'));
+    assert.deepEqual(reviewed30.segments.map(s => s.speaker), ['Ana', 'Ana', 'Beatriz']);
+    assert.equal(reviewed30.diarization.voice_matches[0].review_status, 'accepted');
+    assert.equal(reviewed30.diarization.voice_matches[0].reviewed_name, 'Ana');
+    assert.equal(reviewed30.diarization.voice_matches[0].similarity, 0.71);
+    assert.equal(reviewed30.diarization.voice_matches[0].status, 'suggestion');
+    await wait30(() => ui30(`document.querySelector('${panel30}')?.innerText.includes('Revisão: accepted')`), 'revisão refletida no painel');
+    await wait30(() => clickButton30('Corrigir identificação de SPEAKER_01'), 'corrigir SPEAKER_01');
+    const correctFocus30 = await wait30(() => ui30(`(() => {
+      const to = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Novo nome');
+      const from = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Falante atual');
+      return document.activeElement?.id === to.htmlFor && document.getElementById(from.htmlFor).value === 'Beatriz';
+    })()`), 'foco no novo nome para corrigir');
+
+    console.error('[run30] step 6: associar voz revisada com ECAPA real (sem download)');
+    const dataSha30 = sha30(data30);
+    for (const n of [1, 2]) await ui30(`document.querySelector('input[type="checkbox"][aria-label^="Selecionar trecho ${n}"]').click()`);
+    await wait30(() => setValue30('Pessoa para associar voz', ana30.id), 'escolher Ana');
+    await ui30(`(() => { const label = [...document.querySelectorAll('label')].find(l => l.textContent.startsWith('Ouvi e revisei os trechos')); document.getElementById(label.htmlFor).click(); })()`);
+    await wait30(() => clickButton30('Associar voz ao perfil de Ana'), 'associar voz');
+    await wait30(() => ui30(`document.querySelector('${panel30}')?.innerText.includes('Voz associada ao perfil')`), 'aprendizado concluído', 240000);
+    bank30 = await library30();
+    const learned30 = bank30.people.find(p => p.id === ana30.id);
+    assert.equal(learned30.samples, 1);
+    assert.equal(learned30.embedding.length, 192);
+    assert.ok(Math.abs(Math.hypot(...learned30.embedding) - 1) < 1e-4);
+    assert.equal(sha30(data30), dataSha30, 'aprendizado não altera o resultado revisado');
+    assert.equal(sha30(media30), mediaSha30, 'aprendizado não altera a mídia original');
+    const leftovers30 = fs.readdirSync(profile30).filter(name => /\.(wav|mp3|flac|ogg|m4a)$/i.test(name));
+    assert.deepEqual(leftovers30, [], 'perfil não retém áudio');
+    const after30 = (await ui30('window.laudaAPI.getQueue()')).items[0].options.meeting_preset;
+    assert.deepEqual(after30, captured30, 'item da fila permanece com o snapshot capturado');
+
+    // O perfil aprendido distingue as mesmas vozes em passagens não usadas no aprendizado.
+    const verify30 = `
+import json, sys
+from pathlib import Path
+from lauda.config import JobOptions
+from lauda.diarize import encode_segments
+from lauda.extract import wav_duration_seconds
+from lauda import voice_profiles
+from lauda.types import SegmentInfo
+bank = voice_profiles.load(Path(sys.argv[1]))
+preset = voice_profiles.snapshot(bank, sys.argv[2])
+centroids = {}
+for speaker, wav in (("SPEAKER_00", Path(sys.argv[3])), ("SPEAKER_01", Path(sys.argv[4]))):
+    options = JobOptions(input_path=wav, output_dir=wav.parent, processing_profile="cpu_only", cpu_threads=2)
+    matrix, kept = encode_segments(wav, options, [SegmentInfo(id=0, start=0, end=wav_duration_seconds(wav), text="x")])
+    centroids[speaker] = voice_profiles.normalize(sum(matrix).tolist())
+print(json.dumps(voice_profiles.match(centroids, preset)))
+`;
+    const matches30 = JSON.parse(execFileSync(python, ['-c', verify30, path.join(profile30, 'voice_profiles.json'), preset30.id, speech30[1], speech30[3]], { cwd: root, env: pyEnv30, encoding: 'utf8', windowsHide: true }).trim().split('\n').pop());
+    const hazel30 = matches30.find(m => m.speaker === 'SPEAKER_00'), zira30 = matches30.find(m => m.speaker === 'SPEAKER_01');
+    assert.equal(hazel30.person_id, ana30.id, JSON.stringify(matches30));
+    assert.notEqual(hazel30.status, 'guest', JSON.stringify(matches30));
+    assert.equal(zira30.status, 'guest', JSON.stringify(matches30));
+
+    await terminateTree(child30);
+    await wait30(() => child30.exitCode !== null, 'encerrar RUN-30');
+    report.run30 = {
+      status: 'aprovado',
+      peopleByKeyboard: 3, deleteDialogEscKeepsPerson: true, deleteDialogInitialFocusCancel: dialogFocus30,
+      presetSavedByMouse: true, presetSelectLabelled: presetDescribed30, dragDropEnqueue: true,
+      capturedSnapshotImmutable: true, prefsKeepOnlyPresetId: true,
+      suggestionAcceptedWithScorePreserved: true, correctionFocusesRename: Boolean(correctFocus30),
+      realEcapaLearning: { samples: learned30.samples, heldOutMatch: { hazel: [hazel30.status, hazel30.similarity], zira: [zira30.status, zira30.similarity] } },
+      resultAndMediaUntouched: true, noAudioRetained: true,
     };
   }
   console.log(JSON.stringify(report));

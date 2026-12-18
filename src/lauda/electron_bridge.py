@@ -151,6 +151,11 @@ def main(argv: list[str] | None = None) -> int:
         bridge_job = assign_self_to_kill_on_close_job()
     _start_parent_watchdog(cancel if args and args[0] == "run" else None)
     try:
+        if args and args[0] == "voices":
+            from .voice_profiles import load
+
+            emit({"library": load()})
+            return 0
         if args and args[0] == "hardware":
             saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
             if not isinstance(saved, dict):

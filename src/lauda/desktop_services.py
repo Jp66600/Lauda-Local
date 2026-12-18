@@ -149,6 +149,11 @@ def apply_migration(payload: dict) -> dict:
 def run_task(action: str, payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Payload de operação inválido.")
+    if action == "voice-profiles":
+        from .voice_tasks import run_voice_task
+
+        _progress("Atualizando perfis de voz...")
+        return run_voice_task(payload)
     if action == "backfill":
         return backfill(payload)
     if action == "plan-migration":

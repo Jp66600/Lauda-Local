@@ -30,6 +30,7 @@ function cloneQueueItem(item: QueueItem): QueueItem {
     options: {
       ...item.options,
       ...(item.options.limits ? { limits: { ...item.options.limits } } : {}),
+      ...(item.options.meeting_preset ? { meeting_preset: structuredClone(item.options.meeting_preset) } : {}),
     },
     ...(item.outputs ? { outputs: { ...item.outputs } } : {}),
   };

@@ -17,11 +17,18 @@ export interface JobOptions {
   limits?: ResourceLimits; models_dir?: string;
   asr_second_pass?: boolean; asr_review_model?: string; asr_review_logprob?: number;
   asr_review_no_speech?: number; asr_review_compression?: number;
+  meeting_preset?: MeetingPreset | null;
 }
+export interface VoicePerson { id: string; name: string; embedding: number[] | null; samples: number; model: string }
+export interface MeetingPreset { id: string; name: string; participants: VoicePerson[] }
+export interface VoiceLibrary { version: 1; people: VoicePerson[]; presets: { id: string; name: string; person_ids: string[] }[] }
+export interface VoiceMatch { speaker: string; person_id: string | null; name: string | null; similarity: number; status: 'confirmed' | 'suggestion' | 'guest'; label: string; reviewed_name?: string | null; review_status?: 'accepted' | 'corrected' | 'mixed' }
 export interface Preferences {
   theme: 'auto' | 'claro' | 'escuro'; options: Partial<JobOptions>; limits: ResourceLimits;
   ollama_model?: string; ollama_think?: ThinkLevel; open_folder?: boolean;
   history_max_entries?: number;
+  /** Último preset escolhido; o snapshot com vetores só existe no item da fila. */
+  meeting_preset_id?: string;
   [key: string]: unknown;
 }
 export interface EnvironmentCheck {
@@ -63,6 +70,7 @@ export interface OutputDataSummary {
   mediaAvailable?: boolean;
   hasVtt?: boolean;
   asrReviews?: AsrReview[];
+  voiceMatches?: VoiceMatch[];
 }
 export interface AsrReview {
   segment_index: number; start: number; end: number; reasons: string[];
@@ -248,10 +256,11 @@ export interface QueueState {
   stopped?: boolean;
   scheduleWaitReason?: ScheduleWaitReason | null;
 }
-export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript';
+export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles';
 export interface TaskProgress { action: TaskAction; fraction: number | null; message: string }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface LaudaAPI {
+  getVoiceProfiles(): Promise<VoiceLibrary>;
   getPathForFile(file: File): string;
   selectFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
   selectFiles(): Promise<string[]>; selectFolder(): Promise<string | null>; mediaFromPaths(paths: string[]): Promise<string[]>;

@@ -74,10 +74,13 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const [mediaAvailable, setMediaAvailable] = useState<boolean | undefined>(undefined);
   const [hasVtt, setHasVtt] = useState(false);
   const [reviews, setReviews] = useState<NonNullable<OutputDataSummary['asrReviews']>>([]);
+  const [voiceMatches, setVoiceMatches] = useState<NonNullable<OutputDataSummary['voiceMatches']>>([]);
   const [zip, setZip] = useState('');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [mode, setMode] = useState<'text' | 'structured' | 'edit'>('structured');
+  // Só decide sair do Editor depois que o resumo do arquivo atual terminar de carregar.
+  const [summaryReady, setSummaryReady] = useState(false);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -125,9 +128,11 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     setMediaAvailable(undefined);
     setHasVtt(false);
     setReviews([]);
+    setVoiceMatches([]);
     setZip('');
     setContentPage(0);
-    if (!targetPath) return;
+    setSummaryReady(false);
+    if (!targetPath) { setSummaryReady(true); return; }
     setLoading(true);
     void api().readFile(targetPath)
       .then(value => { if (!signal?.cancelled) setContent(value); })
@@ -155,10 +160,12 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           setMediaAvailable(summary.mediaAvailable);
           setHasVtt(Boolean(summary.hasVtt));
           setReviews(summary.asrReviews || []);
+          setVoiceMatches(summary.voiceMatches || []);
           setZip(summary.zip || '');
         }
       })
-      .catch(() => { /* O texto legado continua visível sem JSON. */ });
+      .catch(() => { /* O texto legado continua visível sem JSON. */ })
+      .finally(() => { if (!signal?.cancelled) setSummaryReady(true); });
   }
 
   useEffect(() => {
@@ -187,8 +194,9 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   }, [pendingDiscardAction]);
 
   useEffect(() => {
-    if (mode === 'edit' && !canEdit) setMode('structured');
-  }, [mode, canEdit]);
+    // Recarregar após salvar esvazia os trechos por um instante; isso não deve fechar o Editor.
+    if (mode === 'edit' && summaryReady && !canEdit) setMode('structured');
+  }, [mode, canEdit, summaryReady]);
 
   function runWithUnsavedGuard(actionFn: () => void) {
     if (dirtyCount > 0) {
@@ -294,6 +302,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       {!loading && !((mode === 'structured' && isSubtitle && cues.length > 0) || ((mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0)) && <PageControls page={contentPage} totalItems={textLines.length} pageSize={TEXT_PAGE_LINES} unit="linhas" onChange={setContentPage} />}
       {!loading && mode === 'edit' && canEdit ? (
         <TranscriptEditor
+          voiceMatches={voiceMatches}
           fileName={selected.name}
           dataPath={currentDataPath}
           segments={segments}
