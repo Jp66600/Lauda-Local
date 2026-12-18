@@ -54,7 +54,12 @@ from .probe import probe_media
 from .progress import ProgressFn, StageProgressAdapter, StageScale
 from .report import write_report
 from .serialize import write_json
-from .summarize import suggest_title, summarize_transcript, title_source
+from .summarize import (
+    format_transcript_for_summary,
+    suggest_title,
+    summarize_transcript,
+    title_source,
+)
 from .textstats import compute_stats
 from .transcribe import transcribe_audio
 from .types import (
@@ -562,7 +567,7 @@ def process_media(
         with clock.measure("summarize"), _summary_progress(
             report_progress, engine_label=ollama_label, scale=scale
         ):
-            result.summary = summarize_transcript(result.text, options)
+            result.summary = summarize_transcript(format_transcript_for_summary(result), options)
         if not result.summary.available and result.summary.reason:
             partial_failures.append(f"Resumo: {result.summary.reason}")
     else:
@@ -796,7 +801,7 @@ def retry_postprocess(
     if options.summarize:
         result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Resumo:", "Resumo local:", "Repetição do resumo:"))]
         with _summary_progress(report, engine_label=ollama_label, scale=scale):
-            summary = summarize_transcript(result.text, options)
+            summary = summarize_transcript(format_transcript_for_summary(result), options)
         if summary.available or not result.summary.available:
             result.summary = summary
         if not summary.available:

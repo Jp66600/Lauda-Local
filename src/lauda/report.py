@@ -319,24 +319,54 @@ def _section_language(result: JobResult) -> list[str]:
     return lines
 
 
-def _paragraphs(segments: list[SegmentInfo], gap: float = 1.5, max_chars: int = 700) -> list[str]:
-    """Agrupa segmentos em parágrafos por pausa longa ou tamanho máximo."""
+_UNSET = object()
+
+
+def _paragraphs(
+    segments: list[SegmentInfo],
+    gap: float = 1.5,
+    max_chars: int = 700,
+    *,
+    prefix_speaker: bool = False,
+) -> list[str]:
+    """Agrupa segmentos em parágrafos por troca de falante, pausa longa ou tamanho máximo."""
     paragraphs: list[str] = []
     buffer: list[str] = []
     previous_end: float | None = None
+    previous_speaker: object = _UNSET
+    paragraph_speaker: str | None = None
+
+    def _flush() -> None:
+        if not buffer:
+            return
+        body = " ".join(buffer)
+        if prefix_speaker and paragraph_speaker:
+            paragraphs.append(f"{paragraph_speaker}: {body}")
+        else:
+            paragraphs.append(body)
+        buffer.clear()
+
     for segment in segments:
         text = segment.text.strip()
         if not text:
             continue
+        current_speaker = segment.speaker.strip() if segment.speaker else None
+        speaker_changed = (
+            previous_speaker is not _UNSET
+            and current_speaker != previous_speaker
+            and (current_speaker is not None or previous_speaker is not None)
+        )
         long_pause = previous_end is not None and (segment.start - previous_end) > gap
         too_long = sum(len(part) for part in buffer) > max_chars
-        if buffer and (long_pause or too_long):
-            paragraphs.append(" ".join(buffer))
-            buffer = []
+        if buffer and (speaker_changed or long_pause or too_long):
+            _flush()
+            paragraph_speaker = None
+        if not buffer:
+            paragraph_speaker = current_speaker
         buffer.append(text)
         previous_end = segment.end
-    if buffer:
-        paragraphs.append(" ".join(buffer))
+        previous_speaker = current_speaker
+    _flush()
     return paragraphs
 
 
@@ -656,9 +686,9 @@ def render_report(result: JobResult) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_plain_transcript(result: JobResult) -> str:
+def render_plain_transcript(result: JobResult, *, prefix_speaker: bool = False) -> str:
     """Texto corrido puro, sem cabeçalhos — o `.transcript.txt`."""
-    paragraphs = _paragraphs(result.segments)
+    paragraphs = _paragraphs(result.segments, prefix_speaker=prefix_speaker)
     if not paragraphs:
         return ""
     blocks = ["\n".join(wrap_text(paragraph, width=WIDTH)) for paragraph in paragraphs]

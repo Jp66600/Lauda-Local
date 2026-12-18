@@ -24,13 +24,15 @@ from lauda.speech_export import (
     FORMATS,
     UNATTRIBUTED,
     build_turns,
+    group_turns,
+    human_clock,
     render_csv,
     render_docx,
     render_md,
     render_pdf,
     render_txt,
 )
-from lauda.types import DiarizationInfo, SegmentInfo
+from lauda.types import DiarizationInfo, SegmentInfo, SummaryInfo
 
 LONGO = "Palavra " * 400 + "fim."
 TEXTOS = [
@@ -85,14 +87,17 @@ def test_txt_e_markdown_sem_perda_e_com_opcoes():
     txt = render_txt(data)
     for text in TEXTOS:
         assert txt.count(text) == 1
-    assert "[00:01:00.000 – 00:01:06.000] (sobreposta) Maria:" in txt
+    assert "[01:00 – 01:06] (sobreposta) Maria:" in txt
+    assert ".000" not in txt
     plain = render_txt(data, times=False, speakers=False)
     assert plain == "\n".join(TEXTOS) + "\n"
     md = render_md(data)
-    assert md.startswith("# Transcrição")
+    assert md.startswith("# entrada\n")
+    assert ".mp4" not in md.splitlines()[0] and ".wav" not in md.splitlines()[0]
     assert "\\*markdown\\* \\_e\\_ \\<tags\\> \\| pipes" in md
-    assert "**Ana**" in md and "`00:00:00.000 – 00:00:02.000`" in md
-    assert "2:00" not in render_md(data, times=False)
+    assert "**Ana**" in md and "`00:00 – 00:02`" in md
+    assert ".000" not in md
+    assert "00:02" not in render_md(data, times=False)
 
 
 def test_csv_tem_colunas_explicitas_e_escaping_correto():
@@ -123,11 +128,14 @@ def test_docx_e_um_pacote_valido_com_todo_o_texto():
             elif node.tag == f"{{{ns['w']}}}br":
                 parts.append("\n")
         paragraphs.append("".join(parts))
-    body = paragraphs[2:]  # título e lista de falantes
-    assert len(body) == len(TEXTOS)
-    for paragraph, text in zip(body, TEXTOS, strict=True):
+    assert paragraphs[0] == "entrada"
+    assert "Transcrição" in paragraphs
+    turn_paragraphs = paragraphs[paragraphs.index("Transcrição") + 1 :]
+    assert len(turn_paragraphs) == len(TEXTOS)
+    for paragraph, text in zip(turn_paragraphs, TEXTOS, strict=True):
         assert paragraph.endswith(text)
-    assert body[0].startswith("00:00:00.000 – 00:00:02.000  Ana: ")
+    assert turn_paragraphs[0].startswith("00:00 – 00:02  Ana: ")
+    assert all(".000" not in p for p in paragraphs)
 
 
 def _pdf_streams_text(blob: bytes) -> str:
@@ -203,12 +211,80 @@ def test_reuniao_longa_2h_medicao_todos_formatos():
 
 def test_plano_aceita_falas_em_varios_formatos_incluindo_pdf():
     plano = plan_mod.normalize_plan([{"content": "speech", "format": f} for f in FORMATS])
-    assert [e["options"] for e in plano] == [{"times": True, "speakers": True}] * len(FORMATS)
+    assert [e["options"] for e in plano] == [
+        {"times": True, "speakers": True, "grouping": "grouped", "include_summary": True}
+    ] * len(FORMATS)
     assert "pdf" in FORMATS
     with pytest.raises(ValueError, match="formato"):
         plan_mod.normalize_plan([{"content": "speech", "format": "rtf"}])
     with pytest.raises(ValueError, match="times"):
         plan_mod.normalize_plan([{"content": "speech", "format": "txt", "options": {"times": "sim"}}])
+    with pytest.raises(ValueError, match="Agrupamento"):
+        plan_mod.normalize_plan([{"content": "speech", "format": "txt", "options": {"grouping": "aleatorio"}}])
+    with pytest.raises(ValueError, match="include_summary"):
+        plan_mod.normalize_plan([{"content": "speech", "format": "txt", "options": {"include_summary": "sim"}}])
+
+
+def test_agrupamento_de_turnos_e_resumo_executivo_no_topo_de_docx_pdf_md():
+    assert human_clock(65) == "01:05"
+    assert human_clock(3665) == "01:01:05"
+    result = make_result("Bom dia pessoal. Vamos revisar o cronograma. Certo, combinado.")
+    result.subject = "Alinhamento semanal de produto"
+    result.source.name = "reuniao_produto.mp4"
+    result.probe.duration = 4000.0
+    result.segments = [
+        SegmentInfo(id=0, start=0.0, end=2.0, text="Bom dia pessoal.", speaker="Ana"),
+        SegmentInfo(id=1, start=2.5, end=5.0, text="Vamos revisar o cronograma.", speaker="Ana"),
+        SegmentInfo(id=2, start=5.5, end=8.0, text="Certo, combinado com a equipe — ação! 🎙️", speaker="Bruno"),
+        SegmentInfo(id=3, start=3660.0, end=3665.0, text="Encerrando após uma hora.", speaker="Bruno"),
+    ]
+    result.summary = SummaryInfo(
+        available=True,
+        provider="ollama",
+        model="qwen3:8b",
+        style="ata",
+        summary="Equipe alinhou cronograma semanal.",
+        topics=["Cronograma", "Entregas"],
+        action_items=["Ana: enviar plano atualizado"],
+        quotes=["Vamos revisar o cronograma."],
+    )
+    data = build_turns(result)
+    assert data["title"] == "Alinhamento semanal de produto"
+    grouped = group_turns(data["turns"])
+    assert len(grouped) == 3  # Ana fundida, Bruno separado por pausa > 2s
+    assert grouped[0]["text"] == "Bom dia pessoal. Vamos revisar o cronograma."
+    assert grouped[0]["start"] == 0.0 and grouped[0]["end"] == 5.0
+    assert grouped[1]["speaker"] == "Bruno" and grouped[2]["start"] == 3660.0
+
+    md = render_md(data)
+    assert md.startswith("# Alinhamento semanal de produto\n")
+    assert ".mp4" not in md
+    assert md.index("## Resumo executivo") < md.index("## Transcrição")
+    assert "- [ ] Ana: enviar plano atualizado" in md
+    assert "`00:00 – 00:05` **Ana**: Bom dia pessoal. Vamos revisar o cronograma." in md
+    assert "`01:01:00 – 01:01:05` **Bruno**: Encerrando após uma hora." in md
+    assert ".000" not in md
+    md_exact = render_md(data, grouping="exact", include_summary=False)
+    assert "## Resumo executivo" not in md_exact
+    assert "`00:00 – 00:02` **Ana**: Bom dia pessoal." in md_exact
+
+    docx_blob = render_docx(data)
+    with zipfile.ZipFile(io.BytesIO(docx_blob)) as package:
+        xml = package.read("word/document.xml").decode("utf-8")
+    assert "Alinhamento semanal de produto" in xml and ".mp4" not in xml
+    assert "Resumo executivo" in xml and "Itens de ação" in xml
+    assert xml.index("Resumo executivo") < xml.index("Transcrição")
+    assert "Bom dia pessoal. Vamos revisar o cronograma." in xml
+    assert "01:01:00 – 01:01:05" in xml and ".000" not in xml
+
+    pdf_blob = render_pdf(data)
+    assert pdf_blob.startswith(b"%PDF-1.4") and pdf_blob.rstrip().endswith(b"%%EOF")
+    streams = _pdf_streams_text(pdf_blob)
+    assert "/ToUnicode" in pdf_blob.decode("latin-1", errors="ignore")
+    assert "D83CDF99" in streams  # emoji 🎙 preservado
+    # Granularidade exata preservada no JSON e CSV mesmo quando humano agrupa:
+    assert len(data["turns"]) == 4
+    assert len(list(csv.reader(io.StringIO(render_csv(data).lstrip("﻿"), newline="")))) == 5
 
 
 def _seed(tmp_path: Path, plano: list[dict]) -> tuple[Path, OutputPaths]:

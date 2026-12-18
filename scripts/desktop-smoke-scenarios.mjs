@@ -1,5 +1,6 @@
 import { checkRun37 } from './desktop-smoke-run37.mjs';
 import { checkRun38 } from './desktop-smoke-run38.mjs';
+import { checkRun39 } from './desktop-smoke-run39.mjs';
 import { checkRun42 } from './desktop-smoke-run42.mjs';
 
 async function openSection(ui, label) {
@@ -73,9 +74,10 @@ const run35 = process.argv.includes('--run35');
 const run37 = process.argv.includes('--run37');
 const run36 = process.argv.includes('--run36');
 const run38 = process.argv.includes('--run38');
+const run39 = process.argv.includes('--run39');
 const run42 = process.argv.includes('--run42');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36 || run38;
+const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36 || run38 || run39;
 const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -206,6 +208,7 @@ try {
   if (run37) report.run37 = await checkRun37({ temporary, media, launch, connect, terminateTree, until });
   if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run38) report.run38 = await checkRun38({ temporary, launch, connect, connectSocket, terminateTree, until });
+  if (run39) report.run39 = await checkRun39({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run42) report.run42 = await checkRun42({ temporary, launch, connect, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
@@ -3191,7 +3194,7 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
     const item32 = await wait32(async () => { const q = await ui32('window.laudaAPI.getQueue()'); const i = q.items.find(x => x.options.input_path === media32); return i && ['done', 'error', 'cancelled'].includes(i.status) ? i : null; }, 'processamento real', 240000);
     assert.equal(item32.status, 'done', item32.message);
     const speechIds32 = ['txt', 'md', 'json', 'csv', 'docx', 'pdf'].map(f => `speech.${f}`);
-    assert.deepEqual(item32.options.output_plan.filter(e => e.content === 'speech').map(e => e.options), Array(6).fill({ times: false, speakers: true }));
+    assert.deepEqual(item32.options.output_plan.filter(e => e.content === 'speech').map(e => e.options), Array(6).fill({ times: false, speakers: true, grouping: 'grouped', include_summary: true }));
     const del32 = Object.fromEntries(item32.deliveries.map(d => [d.id, d]));
     for (const id of speechIds32) assert.equal(del32[id]?.status, 'done', id);
     const data32 = JSON.parse(fs.readFileSync(item32.outputs['data.json'], 'utf8'));

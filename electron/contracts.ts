@@ -1,12 +1,14 @@
 export type Density = 'curta' | 'equilibrada' | 'longa';
 export type ThinkLevel = 'off' | 'low' | 'medium' | 'high' | 'max';
+export type SummaryStyle = 'executivo' | 'ata' | 'aula';
+export type SpeechGrouping = 'grouped' | 'exact';
 export interface ResourceLimits { cpu_percent: number; ram_percent: number; gpu_percent: number; vram_percent: number }
 export interface JobOptions {
   input_path: string; output_dir: string; model: string; language: string | null;
   device: string; compute_type: string; beam_size: number; temperature: number;
   diarize: boolean; num_speakers?: number | null; min_speakers?: number | null; max_speakers?: number | null;
   force_num_speakers?: boolean;
-  speaker_threshold?: number; diarize_backend?: string; summarize: boolean; visual: boolean;
+  speaker_threshold?: number; diarize_backend?: string; summarize: boolean; summary_style?: SummaryStyle; visual: boolean;
   subtitle_density: Density; initial_prompt?: string; vad?: boolean; word_timestamps?: boolean;
   batch_size?: number; condition_on_previous_text?: boolean; write_txt?: boolean; write_transcript?: boolean;
   write_json?: boolean; write_srt?: boolean; write_vtt?: boolean; auto_title?: boolean;
@@ -31,7 +33,7 @@ export interface JobOptions {
   retry_video?: boolean;
 }
 export type OutputContent = 'report' | 'transcript' | 'subtitles' | 'data' | 'speech' | 'video';
-export interface OutputPlanEntry { content: OutputContent; format: string; options: { density?: Density; times?: boolean; speakers?: boolean; profile?: string } }
+export interface OutputPlanEntry { content: OutputContent; format: string; options: { density?: Density; times?: boolean; speakers?: boolean; grouping?: SpeechGrouping; include_summary?: boolean; profile?: string } }
 export interface VideoSubtitleStyle {
   position: 'bottom' | 'middle' | 'top';
   alignment: 'left' | 'center' | 'right';
@@ -228,7 +230,9 @@ export interface OutputDataSummary {
   title?: string;
   file_stem?: string;
   duration?: number;
-  summary?: { available: boolean; summary: string; topics: string[]; action_items: string[]; quotes: string[] };
+  language?: string;
+  createdAt?: string;
+  summary?: { available: boolean; summary: string; topics: string[]; action_items: string[]; quotes: string[]; style?: string };
   warnings?: string[];
   segments: OutputSpeechSegment[];
   zip?: string;

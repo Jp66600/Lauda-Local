@@ -15,12 +15,12 @@ export function applyJobGoal(form: JobOptions, goal: JobGoal): JobOptions {
   if (goal === 'custom') return form;
   const entry = (content: OutputPlanEntry['content'], format: string, options = {}): OutputPlanEntry => ({ content, format, options });
   const plans: Record<Exclude<JobGoal, 'custom'>, OutputPlanEntry[]> = {
-    meeting: ['docx', 'pdf', 'txt'].map(format => entry('speech', format, { times: true, speakers: true })),
+    meeting: ['docx', 'pdf', 'txt'].map(format => entry('speech', format, { times: true, speakers: true, grouping: 'grouped', include_summary: true })),
     subtitles: [entry('subtitles', 'srt', { density: form.subtitle_density }), entry('video', 'mp4', { density: form.subtitle_density, profile: 'auto' })],
     quick: [entry('transcript', 'txt')],
     technical: [entry('report', 'txt'), entry('transcript', 'txt'), entry('data', 'json'), entry('subtitles', 'srt', { density: form.subtitle_density })],
   };
-  return withPlan({ ...form, diarize: goal === 'meeting', summarize: false, auto_title: false, visual: goal === 'technical', ...(goal === 'quick' ? { model: 'tiny', asr_second_pass: false, word_timestamps: false } : {}) }, plans[goal]);
+  return withPlan({ ...form, diarize: goal === 'meeting', summarize: false, summary_style: goal === 'meeting' ? 'ata' : (form.summary_style ?? 'executivo'), auto_title: false, visual: goal === 'technical', ...(goal === 'quick' ? { model: 'tiny', asr_second_pass: false, word_timestamps: false } : {}) }, plans[goal]);
 }
 
 export const MODEL_LABELS: Record<string, string> = {

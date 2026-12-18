@@ -30,6 +30,7 @@ COLOR_MUTED = (0.294, 0.333, 0.388)    # #4B5563
 COLOR_TEAL = (0.118, 0.420, 0.396)     # #1E6B65
 COLOR_AMBER = (0.698, 0.416, 0.000)    # #B26A00
 COLOR_RULE = (0.839, 0.855, 0.890)     # #D6DAE3
+COLOR_SURFACE = (0.957, 0.969, 0.973)  # #F4F7F8
 
 # Larguras aproximadas (em 1/1000 em) para fallback Type1 Helvetica/Courier.
 _WINANSI_AVG_WIDTH = 540
@@ -320,10 +321,31 @@ def _register_tt_font(pdf: _PDFAssembler, font: _TTFontData) -> int:
 
 
 def _format_duration_hhmmss(seconds: float) -> str:
+    return _clock_str(seconds)
+
+
+def _format_spoken_duration(seconds: float) -> str:
     total = max(0, round(float(seconds)))
     hours, rem = divmod(total, 3600)
     minutes, secs = divmod(rem, 60)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    if hours > 0:
+        return f"{hours}h {minutes:02d}min" if secs == 0 else f"{hours}h {minutes:02d}min {secs:02d}s"
+    if minutes > 0:
+        return f"{minutes}min {secs:02d}s"
+    return f"{secs}s"
+
+
+def _clean_pdf_title(data: dict[str, Any]) -> str:
+    from pathlib import Path
+
+    explicit = str(data.get("title") or "").strip()
+    if explicit:
+        return explicit
+    raw_name = str(data.get("source", {}).get("name") or "").strip()
+    if not raw_name:
+        return "Transcrição"
+    stem = Path(raw_name).stem.strip()
+    return stem or raw_name
 
 
 def render_speech_pdf(
@@ -331,6 +353,7 @@ def render_speech_pdf(
     *,
     times: bool = True,
     speakers: bool = True,
+    include_summary: bool = True,
 ) -> bytes:
     """Renderiza estrutura canônica `lauda.speech` v1 em bytes PDF A4."""
     fonts = _FontSet()
@@ -346,41 +369,112 @@ def render_speech_pdf(
         if y - height < MARGIN_BOTTOM:
             new_page()
 
-    source_name = str(data.get("source", {}).get("name") or "Transcrição")
-    title_lines = _wrap_text(fonts, "bold", f"Transcrição — {source_name}", 15.0, CONTENT_WIDTH)
+    def draw_rule(width: float = 0.7) -> None:
+        r, g, b = COLOR_RULE
+        pages_cmds[-1].append(
+            f"q {r:.3f} {g:.3f} {b:.3f} RG {width:.2f} w {MARGIN_X:.2f} {y:.2f} m {PAGE_WIDTH - MARGIN_X:.2f} {y:.2f} l S Q"
+        )
+
+    title = _clean_pdf_title(data)
+    title_lines = _wrap_text(fonts, "bold", title, 16.0, CONTENT_WIDTH)
     for line in title_lines:
-        ensure_space(20.0)
-        pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 15.0, COLOR_INK, line)]))
-        y -= 19.0
+        ensure_space(22.0)
+        pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 16.0, COLOR_INK, line)]))
+        y -= 20.0
     y -= 2.0
 
     meta_parts: list[str] = []
-    language = data.get("language")
-    if language:
-        meta_parts.append(f"Idioma: {language}")
+    date_str = str(data.get("date") or "").strip()
+    if date_str:
+        meta_parts.append(f"Data: {date_str}")
     duration = data.get("source", {}).get("duration")
     if isinstance(duration, (int, float)) and duration > 0:
         meta_parts.append(f"Duração: {_format_duration_hhmmss(float(duration))}")
+    language = data.get("language")
+    if language:
+        meta_parts.append(f"Idioma: {language}")
     turns = data.get("turns") or []
-    meta_parts.append(f"Falas: {len(turns)}")
-    meta_text = "  |  ".join(meta_parts)
+    meta_parts.append(f"Turnos: {len(turns)}")
+    meta_text = "  ·  ".join(meta_parts)
     for line in _wrap_text(fonts, "regular", meta_text, 9.0, CONTENT_WIDTH):
         ensure_space(14.0)
         pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("regular", 9.0, COLOR_MUTED, line)]))
         y -= 13.0
 
-    if speakers and data.get("speakers"):
-        speaker_names = ", ".join(str(s["display"]) for s in data["speakers"])
-        spk_lines = _wrap_text(fonts, "regular", f"Falantes: {speaker_names}", 9.0, CONTENT_WIDTH)
-        for line in spk_lines:
-            ensure_space(14.0)
-            pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("regular", 9.0, COLOR_MUTED, line)]))
-            y -= 13.0
-
     y -= 4.0
     ensure_space(14.0)
-    r, g, b = COLOR_RULE
-    pages_cmds[-1].append(f"q {r:.3f} {g:.3f} {b:.3f} RG 0.8 w {MARGIN_X:.2f} {y:.2f} m {PAGE_WIDTH - MARGIN_X:.2f} {y:.2f} l S Q")
+    draw_rule(0.8)
+    y -= 16.0
+
+    if speakers and data.get("speakers"):
+        ensure_space(28.0)
+        pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.0, COLOR_TEAL, "Participantes")]))
+        y -= 15.0
+        for spk in data["speakers"]:
+            display = str(spk.get("display", ""))
+            secs = spk.get("seconds")
+            ratio = spk.get("ratio")
+            if isinstance(secs, (int, float)) and secs > 0:
+                pct = f"{float(ratio or 0.0) * 100:.1f}%".replace(".", ",")
+                line_text = f"•  {display}  —  {_format_spoken_duration(float(secs))} ({pct})"
+            else:
+                line_text = f"•  {display}"
+            for line in _wrap_text(fonts, "regular", line_text, 9.5, CONTENT_WIDTH - 8.0):
+                ensure_space(14.0)
+                pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X + 4.0, y, [("regular", 9.5, COLOR_INK, line)]))
+                y -= 13.5
+        y -= 6.0
+
+    summary = data.get("summary") if include_summary else None
+    if isinstance(summary, dict) and summary.get("available"):
+        ensure_space(32.0)
+        pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.5, COLOR_TEAL, "Resumo executivo")]))
+        y -= 16.0
+        summary_text = str(summary.get("summary") or "").strip()
+        if summary_text:
+            wrapped_summary = _wrap_text(fonts, "regular", summary_text, 10.0, CONTENT_WIDTH - 14.0)
+            block_h = len(wrapped_summary) * 14.5 + 10.0
+            if y - block_h >= MARGIN_BOTTOM:
+                sr, sg, sb = COLOR_SURFACE
+                tr, tg, tb = COLOR_TEAL
+                box_bottom = y - block_h + 10.0
+                pages_cmds[-1].append(
+                    f"q {sr:.3f} {sg:.3f} {sb:.3f} rg {MARGIN_X:.2f} {box_bottom:.2f} {CONTENT_WIDTH:.2f} {block_h:.2f} re f "
+                    f"{tr:.3f} {tg:.3f} {tb:.3f} rg {MARGIN_X:.2f} {box_bottom:.2f} 3.00 {block_h:.2f} re f Q"
+                )
+            y -= 4.0
+            for line in wrapped_summary:
+                ensure_space(15.0)
+                if line:
+                    pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X + 10.0, y, [("regular", 10.0, COLOR_INK, line)]))
+                y -= 14.5
+            y -= 8.0
+
+        for heading, items, bullet in (
+            ("Tópicos principais", summary.get("topics") or [], "•"),
+            ("Itens de ação", summary.get("action_items") or [], "[ ]"),
+            ("Citações", summary.get("quotes") or [], "“"),
+        ):
+            if not items:
+                continue
+            ensure_space(26.0)
+            pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 10.0, COLOR_INK, heading)]))
+            y -= 14.0
+            for item in items:
+                item_str = f'“{item}”' if bullet == "“" else f"{bullet}  {item}"
+                for line in _wrap_text(fonts, "regular", item_str, 9.5, CONTENT_WIDTH - 10.0):
+                    ensure_space(14.0)
+                    pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X + 8.0, y, [("regular", 9.5, COLOR_INK, line)]))
+                    y -= 13.5
+            y -= 5.0
+
+        y -= 2.0
+        ensure_space(14.0)
+        draw_rule(0.6)
+        y -= 16.0
+
+    ensure_space(26.0)
+    pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.5, COLOR_TEAL, "Transcrição")]))
     y -= 16.0
 
     body_size = 10.0
@@ -394,15 +488,15 @@ def render_speech_pdf(
             body_lines = [""]
 
         header_runs: list[tuple[str, float, tuple[float, float, float], str]] = []
+        if speakers:
+            header_runs.append(("bold", head_size, COLOR_TEAL, f"{turn.get('speaker', '')}"))
         if times:
             start_s = _clock_str(float(turn.get("start", 0.0)))
             end_s = _clock_str(float(turn.get("end", 0.0)))
-            header_runs.append(("mono", 8.5, COLOR_MUTED, f"[{start_s} – {end_s}]"))
+            prefix = "   " if header_runs else ""
+            header_runs.append(("mono", 8.5, COLOR_MUTED, f"{prefix}{start_s} – {end_s}"))
             if turn.get("overlaps_previous"):
                 header_runs.append(("bold", 8.5, COLOR_AMBER, "  (sobreposta)"))
-        if speakers:
-            prefix = "  " if header_runs else ""
-            header_runs.append(("bold", head_size, COLOR_TEAL, f"{prefix}{turn.get('speaker', '')}:"))
 
         # Evita cabeçalho órfão: exige espaço para cabeçalho + primeira linha do corpo.
         min_block = (head_leading if header_runs else 0.0) + body_leading
@@ -413,13 +507,13 @@ def render_speech_pdf(
             head_text_joined = "".join(part[3] for part in header_runs)
             if fonts.measure_text("bold", head_text_joined, head_size) > CONTENT_WIDTH and speakers and times:
                 time_runs = [run for run in header_runs if run[0] == "mono" or "sobreposta" in run[3]]
-                spk_text = f"{turn.get('speaker', '')}:"
-                pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, time_runs))
-                y -= head_leading
+                spk_text = f"{turn.get('speaker', '')}"
                 for spk_line in _wrap_text(fonts, "bold", spk_text, head_size, CONTENT_WIDTH):
                     ensure_space(head_leading + body_leading)
                     pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", head_size, COLOR_TEAL, spk_line)]))
                     y -= head_leading
+                pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, time_runs))
+                y -= head_leading
             else:
                 pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, header_runs))
                 y -= head_leading
@@ -430,7 +524,7 @@ def render_speech_pdf(
                 pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("regular", body_size, COLOR_INK, line)]))
             y -= body_leading
 
-        y -= 6.5
+        y -= 7.0
 
     total_pages = len(pages_cmds)
     footer_y = 26.0
@@ -439,7 +533,7 @@ def render_speech_pdf(
             f"q {COLOR_RULE[0]:.3f} {COLOR_RULE[1]:.3f} {COLOR_RULE[2]:.3f} RG 0.5 w "
             f"{MARGIN_X:.2f} {footer_y + 12:.2f} m {PAGE_WIDTH - MARGIN_X:.2f} {footer_y + 12:.2f} l S Q"
         )
-        cmds.append(_draw_runs_cmd(fonts, MARGIN_X, footer_y, [("regular", 8.0, COLOR_MUTED, f"Lauda Local — {source_name}"[:90])]))
+        cmds.append(_draw_runs_cmd(fonts, MARGIN_X, footer_y, [("regular", 8.0, COLOR_MUTED, f"Lauda Local — {title}"[:90])]))
         page_label = f"Página {page_num} de {total_pages}"
         label_w = fonts.measure_text("regular", page_label, 8.0)
         cmds.append(_draw_runs_cmd(fonts, PAGE_WIDTH - MARGIN_X - label_w, footer_y, [("regular", 8.0, COLOR_MUTED, page_label)]))
@@ -487,8 +581,9 @@ def render_speech_pdf(
 
 
 def _clock_str(seconds: float) -> str:
-    total_ms = max(0, round(float(seconds) * 1000))
-    hours, rest = divmod(total_ms, 3_600_000)
-    minutes, rest = divmod(rest, 60_000)
-    secs, ms = divmod(rest, 1000)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d}.{ms:03d}"
+    total_s = max(0, round(float(seconds)))
+    hours, rest = divmod(total_s, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"

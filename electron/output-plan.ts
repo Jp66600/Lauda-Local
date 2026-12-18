@@ -1,6 +1,6 @@
 // Plano de saídas esperadas (RUN-31 / GI-35 + RUN-32 / GI-36 + RUN-33 / GI-37).
 // Espelha src/lauda/outputs.py: mesmo catálogo, validação e migração.
-import type { Density, DeliveryState, JobOptions, OutputContent, OutputDelivery, OutputPlanEntry } from './contracts.js';
+import type { Density, DeliveryState, JobOptions, OutputContent, OutputDelivery, OutputPlanEntry, SpeechGrouping } from './contracts.js';
 import { AUDIO_ONLY_EXTENSIONS, KNOWN_VIDEO_PROFILE_IDS } from './video-style.js';
 
 export interface OutputCatalogItem {
@@ -9,7 +9,7 @@ export interface OutputCatalogItem {
   description: string;
   formats: string[];
   /** Opções próprias desta entrega. */
-  options: ('density' | 'times' | 'speakers' | 'profile')[];
+  options: ('density' | 'times' | 'speakers' | 'grouping' | 'include_summary' | 'profile')[];
   /** `speech`: precisa de fala transcrita; `video`: precisa de vídeo na entrada. */
   requires: ('speech' | 'video')[];
   available: boolean;
@@ -23,11 +23,12 @@ export const OUTPUT_CATALOG: OutputCatalogItem[] = [
   { content: 'transcript', label: 'Texto corrido', description: 'Só o texto transcrito, sem tempos nem cabeçalhos.', formats: ['txt'], options: [], requires: [], available: true },
   { content: 'subtitles', label: 'Legendas', description: 'Legenda sincronizada para players (SRT) ou páginas web (VTT).', formats: ['srt', 'vtt'], options: ['density'], requires: ['speech'], available: true },
   { content: 'data', label: 'Dados estruturados', description: 'Resultado completo em JSON, para outras ferramentas.', formats: ['json'], options: [], requires: [], available: true },
-  { content: 'speech', label: 'Falas com horários e falantes', description: 'Reunião fala a fala: horário, falante e texto de cada trecho (sem inventar identidades).', formats: ['txt', 'md', 'json', 'csv', 'docx', 'pdf'], options: ['times', 'speakers'], requires: ['speech'], available: true },
+  { content: 'speech', label: 'Falas com horários e falantes', description: 'Reunião fala a fala: horário, falante e texto de cada trecho (sem inventar identidades).', formats: ['txt', 'md', 'json', 'csv', 'docx', 'pdf'], options: ['times', 'speakers', 'grouping', 'include_summary'], requires: ['speech'], available: true },
   { content: 'video', label: 'Vídeo com legenda gravada', description: 'Cópia do vídeo original com legendas gravadas na imagem, preservando áudio, proporção e o original.', formats: ['mp4', 'mkv'], options: ['density', 'profile'], requires: ['speech', 'video'], available: true },
 ];
 
 export const DENSITIES: Density[] = ['curta', 'equilibrada', 'longa'];
+export const SPEECH_GROUPINGS: SpeechGrouping[] = ['grouped', 'exact'];
 export const SPEECH_FORMATS = ['txt', 'md', 'json', 'csv', 'docx', 'pdf'];
 export const VIDEO_FORMATS = ['mp4', 'mkv'];
 export const PLAN_ORDER = [
@@ -103,7 +104,12 @@ export function normalizeOutputPlan(raw: unknown, defaultDensity: Density = 'equ
       }
       options.profile = cleanProfile;
     }
-    for (const flag of ['times', 'speakers'] as const) {
+    if (meta.options.includes('grouping')) {
+      const grouping = (rawOptions as Record<string, unknown>).grouping ?? 'grouped';
+      if (!SPEECH_GROUPINGS.includes(grouping as SpeechGrouping)) throw new Error(`Agrupamento inválido em ${entryLabel(id)}.`);
+      options.grouping = grouping as SpeechGrouping;
+    }
+    for (const flag of ['times', 'speakers', 'include_summary'] as const) {
       if (!meta.options.includes(flag)) continue;
       const value = (rawOptions as Record<string, unknown>)[flag] ?? true;
       if (typeof value !== 'boolean') throw new Error(`Opção ${flag} inválida em ${entryLabel(id)}.`);

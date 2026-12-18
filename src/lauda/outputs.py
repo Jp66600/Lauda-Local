@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 DENSITIES: tuple[str, ...] = ("curta", "equilibrada", "longa")
+SPEECH_GROUPINGS: tuple[str, ...] = ("grouped", "exact")
 
 #: Conteúdos disponíveis nesta versão, com seus formatos e as opções aceitas.
 CATALOG: dict[str, dict[str, Any]] = {
@@ -71,7 +72,7 @@ CATALOG: dict[str, dict[str, Any]] = {
         "label": "Falas com horários e falantes",
         "description": "Reunião fala a fala: horário, falante e texto de cada trecho (sem inventar identidades).",
         "formats": ("txt", "md", "json", "csv", "docx", "pdf"),
-        "options": ("times", "speakers"),
+        "options": ("times", "speakers", "grouping", "include_summary"),
         "requires": ("speech",),
     },
     "video": {
@@ -179,7 +180,12 @@ def normalize_plan(raw: Any, *, default_density: str = DEFAULT_DENSITY) -> list[
             if not allowed_exact or (clean_prof not in KNOWN_VIDEO_PROFILE_IDS and not clean_prof.startswith(f"{fmt}_h264_")):
                 raise ValueError(f"Perfil de vídeo inválido ou incompatível com {fmt.upper()}: {clean_prof!r}.")
             options["profile"] = clean_prof
-        for flag in ("times", "speakers"):
+        if "grouping" in meta["options"]:
+            grouping = raw_options.get("grouping", "grouped")
+            if grouping not in SPEECH_GROUPINGS:
+                raise ValueError(f"Agrupamento inválido em {label(key)}.")
+            options["grouping"] = grouping
+        for flag in ("times", "speakers", "include_summary"):
             if flag in meta["options"]:
                 value = raw_options.get(flag, True)
                 if type(value) is not bool:
@@ -383,8 +389,13 @@ def export(
                 from .speech_export import write_speech
 
                 write_speech(
-                    target, result, entry["format"],
-                    times=entry["options"].get("times", True), speakers=entry["options"].get("speakers", True),
+                    target,
+                    result,
+                    entry["format"],
+                    times=entry["options"].get("times", True),
+                    speakers=entry["options"].get("speakers", True),
+                    grouping=entry["options"].get("grouping", "grouped"),
+                    include_summary=entry["options"].get("include_summary", True),
                 )
             elif entry["content"] == "video":
                 from .video_subtitle import render_subtitled_video

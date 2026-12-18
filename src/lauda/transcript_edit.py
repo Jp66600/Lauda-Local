@@ -315,7 +315,15 @@ def edit_transcript(payload: dict[str, Any]) -> dict[str, Any]:
 
             key = output_plan.entry_id(entry)
             target = output_plan._path_for(paths, key)
-            write_speech(target, result, entry["format"], times=entry["options"].get("times", True), speakers=entry["options"].get("speakers", True))
+            write_speech(
+                target,
+                result,
+                entry["format"],
+                times=entry["options"].get("times", True),
+                speakers=entry["options"].get("speakers", True),
+                grouping=entry["options"].get("grouping", "grouped"),
+                include_summary=entry["options"].get("include_summary", True),
+            )
             result.outputs[key] = str(target)
             zip_members.append(target)
             for delivery in result.deliveries:

@@ -1,5 +1,5 @@
 import React, { useId } from 'react';
-import type { Density, JobOptions, OutputDelivery, OutputPlanEntry, VideoProfileInfo } from '../types';
+import type { Density, JobOptions, OutputDelivery, OutputPlanEntry, SpeechGrouping, VideoProfileInfo } from '../types';
 import { DENSITIES, entryId, entryLabel, legacyFlags, normalizeOutputPlan, OUTPUT_CATALOG, PLAN_ORDER, planFromLegacy, planWarnings } from '../../electron/output-plan';
 import { fieldClass, Toggle } from '../desktop';
 
@@ -36,7 +36,14 @@ export function describeEntry(entry: OutputPlanEntry): string {
   const profile = entry.content === 'video' && entry.options.profile && entry.options.profile !== 'auto'
     ? ` (${entry.options.profile})`
     : '';
-  const speech = entry.content === 'speech' ? ` — ${[entry.options.times !== false && 'horários', entry.options.speakers !== false && 'falantes'].filter(Boolean).join(' e ') || 'só o texto'}` : '';
+  const speech = entry.content === 'speech'
+    ? ` — ${[
+        entry.options.times !== false && 'horários',
+        entry.options.speakers !== false && 'falantes',
+        entry.options.grouping === 'exact' ? 'por trecho exato' : 'turnos agrupados',
+        entry.options.include_summary === false ? 'sem resumo no topo' : null,
+      ].filter(Boolean).join(', ') || 'só o texto'}`
+    : '';
   return `${entryLabel(entry)}${density}${profile}${speech}`;
 }
 
@@ -65,11 +72,12 @@ export const OutputPlanPicker: React.FC<{
         : content === 'video'
           ? { density: defaultDensity, profile: 'auto' }
           : content === 'speech'
-            ? { times: sibling?.options.times ?? true, speakers: sibling?.options.speakers ?? true }
+            ? { times: sibling?.options.times ?? true, speakers: sibling?.options.speakers ?? true, grouping: sibling?.options.grouping ?? 'grouped', include_summary: sibling?.options.include_summary ?? true }
             : {};
     onChange(checked ? [...others, { content, format, options }] : others);
   };
-  const setSpeechFlag = (flag: 'times' | 'speakers', value: boolean) => onChange(plan.map(entry => entry.content === 'speech' ? { ...entry, options: { ...entry.options, [flag]: value } } : entry));
+  const setSpeechFlag = (flag: 'times' | 'speakers' | 'include_summary', value: boolean) => onChange(plan.map(entry => entry.content === 'speech' ? { ...entry, options: { ...entry.options, [flag]: value } } : entry));
+  const setSpeechGrouping = (grouping: SpeechGrouping) => onChange(plan.map(entry => entry.content === 'speech' ? { ...entry, options: { ...entry.options, grouping } } : entry));
   const speechEntry = plan.find(entry => entry.content === 'speech');
   const setDensity = (id: string, density: Density) => onChange(plan.map(entry => entryId(entry) === id ? { ...entry, options: { ...entry.options, density } } : entry));
   const setProfile = (id: string, profile: string) => onChange(plan.map(entry => entryId(entry) === id ? { ...entry, options: { ...entry.options, profile } } : entry));
@@ -118,9 +126,21 @@ export const OutputPlanPicker: React.FC<{
               <input type="checkbox" className="h-4 w-4" disabled checked={false} aria-label={`${item.label} em ${format.toUpperCase()} (planejado, indisponível)`} />{format.toUpperCase()} (planejado)
             </label>)}
           </div>
-          {item.content === 'speech' && speechEntry && <div className="mt-2 flex flex-wrap gap-4 text-xs">
+          {item.content === 'speech' && speechEntry && <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
             <label className="flex min-h-6 items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-teal-600" checked={speechEntry.options.times !== false} onChange={event => setSpeechFlag('times', event.target.checked)} />Incluir horários</label>
             <label className="flex min-h-6 items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-teal-600" checked={speechEntry.options.speakers !== false} onChange={event => setSpeechFlag('speakers', event.target.checked)} />Incluir falantes</label>
+            <label className="flex min-h-6 items-center gap-2"><input type="checkbox" className="h-4 w-4 accent-teal-600" checked={speechEntry.options.include_summary !== false} onChange={event => setSpeechFlag('include_summary', event.target.checked)} />Incluir resumo no topo</label>
+            <label className="flex min-h-6 items-center gap-2">
+              <span>Formato:</span>
+              <select
+                aria-label="Agrupamento das falas"
+                className={`${fieldClass} !w-auto !py-1 !text-xs`}
+                value={speechEntry.options.grouping ?? 'grouped'}
+                onChange={event => setSpeechGrouping(event.target.value as SpeechGrouping)}>
+                <option value="grouped">Turnos agrupados (leitura)</option>
+                <option value="exact">Por trecho exato</option>
+              </select>
+            </label>
           </div>}
         </fieldset>;
       })}

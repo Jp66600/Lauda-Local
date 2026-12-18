@@ -11,7 +11,7 @@ try {
   const report = await runDesktopHarness(process.execPath, [path.join(root, 'scripts/desktop-smoke-scenarios.mjs'), ...process.argv.slice(2)], {
     cwd: root, signal: controller.signal,
     // RUN-30 carrega torch/ECAPA reais; RUN-31 roda ASR tiny real em CPU; RUN-10 com Ollama real.
-    ...(['--run10', '--run30', '--run31', '--run32', '--run33', '--run34', '--run35', '--run36', '--run38', '--run42'].some(flag => process.argv.includes(flag)) ? { timeoutMs: 480000 } : {}),
+    ...(['--run10', '--run30', '--run31', '--run32', '--run33', '--run34', '--run35', '--run36', '--run38', '--run39', '--run42'].some(flag => process.argv.includes(flag)) ? { timeoutMs: 480000 } : {}),
     env: { ...process.env, PYTHONPATH: path.join(root, 'src') },
   });
   console.log(report);

@@ -117,6 +117,59 @@ def test_resumo_completo(fake_ollama: str, tmp_path: Path):
     assert summary.topics == ["privacidade", "processamento local"]
     assert summary.action_items == ["Publicar o repositório"]
     assert summary.quotes == ["Tudo roda na máquina local."]
+    assert summary.style == "executivo"
+
+
+def test_resumo_ciente_de_falantes_e_estilos(fake_ollama: str, tmp_path: Path):
+    from tests_helpers import make_result
+
+    from lauda.serialize import from_json_dict, to_json_dict
+    from lauda.summarize import format_transcript_for_summary
+    from lauda.types import DiarizationInfo, SegmentInfo
+
+    result = make_result("Eu cuido do backend. Eu preparo os testes.")
+    result.segments = [
+        SegmentInfo(id=0, start=0.0, end=2.0, text="Eu cuido do backend.", speaker="SPEAKER_00"),
+        SegmentInfo(id=1, start=2.2, end=4.0, text="Eu preparo os testes.", speaker="SPEAKER_01"),
+    ]
+    result.diarization = DiarizationInfo(
+        available=True,
+        backend="ecapa",
+        speaker_count=2,
+        voice_matches=[
+            {"speaker": "SPEAKER_00", "person_id": "ana", "name": "Ana", "similarity": 0.92, "status": "confirmed", "label": "Ana"},
+        ],
+    )
+    formatted = format_transcript_for_summary(result)
+    assert "[00:00 – 00:02] Ana: Eu cuido do backend." in formatted
+    assert "[00:02 – 00:04] SPEAKER_01: Eu preparo os testes." in formatted
+
+    opts = JobOptions(
+        input_path=tmp_path,
+        output_dir=tmp_path,
+        ollama_host=fake_ollama,
+        ollama_model="llama3.1:8b",
+        diarize=True,
+        summary_style="ata",
+    )
+    summary = summarize_transcript(formatted, opts)
+    assert summary.available and summary.style == "ata"
+    user_msg = _FakeOllama.last_body["messages"][1]["content"]
+    assert "Ata de reunião" in user_msg
+    assert "Ana: Eu cuido do backend." in user_msg
+    assert "falantes" in user_msg.lower()
+
+    result.summary = summary
+    roundtrip = from_json_dict(to_json_dict(result))
+    assert roundtrip.summary.style == "ata"
+
+    # Retrocompatibilidade: JSON antigo sem summary.style continua legível.
+    legacy = to_json_dict(result)
+    legacy["summary"].pop("style", None)
+    assert from_json_dict(legacy).summary.style is None
+
+    with pytest.raises(ValueError, match="Estilo de resumo"):
+        JobOptions(input_path=tmp_path, output_dir=tmp_path, summary_style="invalido")
 
 
 def test_aceita_json_cercado_de_texto(fake_ollama: str, tmp_path: Path):

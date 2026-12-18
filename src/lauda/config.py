@@ -14,6 +14,9 @@ from .limits import ResourceLimits
 #: Niveis de raciocinio aceitos para o resumo via Ollama (campo `think`).
 THINK_CHOICES: tuple[str, ...] = ("off", "low", "medium", "high", "max")
 
+#: Estilos/focos suportados para o resumo local via Ollama (GI-43).
+SUMMARY_STYLE_CHOICES: tuple[str, ...] = ("executivo", "ata", "aula")
+
 MODEL_CHOICES: tuple[str, ...] = (
     "tiny",
     "base",
@@ -91,6 +94,7 @@ class JobOptions:
     diarize: bool = False
     visual: bool = False
     summarize: bool = False
+    summary_style: str = "executivo"
     #: Nome da pasta do trabalho pelo assunto (Ollama). Desligado na biblioteca
     #: e nos testes; o app e a CLI ligam.
     auto_title: bool = False
@@ -230,6 +234,11 @@ class JobOptions:
             raise ValueError(
                 f"Raciocinio desconhecido: {self.ollama_think!r}. "
                 f"Use um destes: {', '.join(THINK_CHOICES)}."
+            )
+        if type(self.summary_style) is not str or self.summary_style not in SUMMARY_STYLE_CHOICES:
+            raise ValueError(
+                f"Estilo de resumo inválido: {self.summary_style!r}. "
+                f"Use um destes: {', '.join(SUMMARY_STYLE_CHOICES)}."
             )
         if self.processing_profile not in ("auto", "cpu_only") or self.ollama_device not in ("auto", "cpu"):
             raise ValueError("Perfil/dispositivo Ollama inválido")

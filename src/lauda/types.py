@@ -218,6 +218,7 @@ class SummaryInfo:
     action_items: list[str] = field(default_factory=list)
     quotes: list[str] = field(default_factory=list)
     reason: str | None = None
+    style: str | None = None
 
 
 # --------------------------------------------------------------------------- #

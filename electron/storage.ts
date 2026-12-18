@@ -220,9 +220,17 @@ export async function readOutputSummaryAsync(
     if (typeof data.subject === 'string') summary.title = data.subject;
     if (typeof data.file_stem === 'string') summary.file_stem = data.file_stem;
     if (typeof data.probe?.duration === 'number') summary.duration = data.probe.duration;
+    if (typeof data.language?.code === 'string' && data.language.code) summary.language = data.language.code;
+    const createdAt = typeof data.processing?.finished_at === 'string' && data.processing.finished_at
+      ? data.processing.finished_at
+      : typeof data.source?.modified_at === 'string' && data.source.modified_at
+        ? data.source.modified_at
+        : '';
+    if (createdAt) summary.createdAt = createdAt;
     if (data.summary && typeof data.summary === 'object') {
       const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-      summary.summary = { available: Boolean(data.summary.available), summary: typeof data.summary.summary === 'string' ? data.summary.summary : '', topics: strings(data.summary.topics), action_items: strings(data.summary.action_items), quotes: strings(data.summary.quotes) };
+      const style = typeof data.summary.style === 'string' && data.summary.style ? data.summary.style : undefined;
+      summary.summary = { available: Boolean(data.summary.available), summary: typeof data.summary.summary === 'string' ? data.summary.summary : '', topics: strings(data.summary.topics), action_items: strings(data.summary.action_items), quotes: strings(data.summary.quotes), ...(style ? { style } : {}) };
     }
     if (Array.isArray(data.partial_failures) && data.partial_failures.length) summary.warnings = data.partial_failures.filter((x: unknown): x is string => typeof x === 'string');
     return summary;

@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { Play, Plus, FolderOpen, FileAudio, X, Users } from 'lucide-react';
 import type { MediaInputInfo } from '../../electron/contracts';
 import { applyJobGoal, JOB_GOALS, MODEL_LABELS, formatMediaSize, type JobGoal } from '../jobGoals';
-import type { HardwareInfo, JobOptions, VideoCapabilities, VideoPreset } from '../types';
+import type { HardwareInfo, JobOptions, SummaryStyle, VideoCapabilities, VideoPreset } from '../types';
 import { asrBadgeClass, describeAsrBanner, evaluateOllamaModelFit, ollamaFitBadgeClass } from '../hardwareCompatibility';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, iconButtonClass, primaryClass } from '../desktop';
 import { handleLinearKeyNavigation } from '../accessibility';
@@ -302,6 +302,13 @@ export const JobPage: React.FC = () => {
           <Toggle label="Nome da pasta pelo assunto" checked={!!form.auto_title} onChange={value => update('auto_title', value)} hint="Ollama; usa o nome do arquivo se indisponível." />
           <Toggle label="Nomear arquivos com título gerado por IA (< 15 palavras)" checked={!!form.ai_file_naming} onChange={value => update('ai_file_naming', value)} hint="Gera nomes legíveis nos arquivos visíveis mantendo o original intacto." />
         </div>
+        <Field label="Estilo do resumo" hint="Orienta foco e estrutura de resumo, tópicos e itens de ação (ciente de falantes quando diarizado).">
+          <select aria-label="Estilo do resumo" className={`${fieldClass} sm:max-w-xs`} value={form.summary_style || 'executivo'} onChange={event => update('summary_style', event.target.value as SummaryStyle)}>
+            <option value="executivo">Resumo executivo</option>
+            <option value="ata">Ata de reunião</option>
+            <option value="aula">Aula / Estudo</option>
+          </select>
+        </Field>
         {(form.summarize || form.auto_title || form.ai_file_naming) && ollamaFit?.warning && (
           <div role="status" data-testid="ollama-vram-warning" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-xs">
             <p className="min-w-0 flex-1 text-lauda-ink">{ollamaFit.warning}{ollamaRecs?.recommended_model ? ` Recomendado: ${ollamaRecs.recommended_model}.` : ''}</p>

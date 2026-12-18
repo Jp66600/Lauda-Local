@@ -24,7 +24,7 @@ from typing import Any
 
 from . import inference, ollama_runtime
 from .config import JobOptions
-from .types import SummaryInfo
+from .types import JobResult, SummaryInfo
 
 log = logging.getLogger("lauda.summarize")
 
@@ -362,8 +362,45 @@ def _as_list(value: Any, limit: int = 12) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()][:limit]
 
 
+_STYLE_INSTRUCTIONS: dict[str, str] = {
+    "executivo": (
+        "Estilo Resumo executivo: apresente síntese objetiva do assunto principal, "
+        "conclusões centrais, impactos e próximos passos."
+    ),
+    "ata": (
+        "Estilo Ata de reunião: foque em decisões tomadas, responsabilidades atribuídas "
+        "por falante, prazos combinados e itens de ação claros."
+    ),
+    "aula": (
+        "Estilo Aula / Estudo: destaque conceitos centrais, explicações didáticas, "
+        "definições, exemplos práticos e pontos de revisão."
+    ),
+}
+
+_SPEAKER_LINE_RE = re.compile(r"^\[\d{2}:\d{2}(?::\d{2})?\s*[–-]\s*\d{2}:\d{2}(?::\d{2})?\]\s+\S+:", re.MULTILINE)
+
+
+def format_transcript_for_summary(result: JobResult) -> str:
+    """Formata a transcrição com horários e falantes quando houver diarização."""
+    if not result.segments:
+        return result.text
+    has_speakers = result.diarization.available or any(bool(seg.speaker) for seg in result.segments)
+    if not has_speakers:
+        return result.text
+    from .speech_export import build_turns, group_turns, human_clock
+
+    data = build_turns(result)
+    grouped = group_turns(data["turns"])
+    lines = [
+        f"[{human_clock(turn['start'])} – {human_clock(turn['end'])}] {turn['speaker']}: {turn['text']}"
+        for turn in grouped
+        if str(turn.get("text", "")).strip()
+    ]
+    return "\n".join(lines) if lines else result.text
+
+
 def _split_chunks(text: str, size: int = _CHUNK_CHARS) -> list[str]:
-    """Divide o texto em blocos, quebrando em fim de frase quando possível."""
+    """Divide o texto em blocos, quebrando em fim de turno ou frase quando possível."""
     if len(text) <= size:
         return [text]
     chunks: list[str] = []
@@ -371,9 +408,13 @@ def _split_chunks(text: str, size: int = _CHUNK_CHARS) -> list[str]:
     while start < len(text):
         end = min(len(text), start + size)
         if end < len(text):
-            cut = text.rfind(". ", start + size // 2, end)
-            if cut > 0:
-                end = cut + 1
+            nl_cut = text.rfind("\n", start + size // 2, end)
+            if nl_cut > start:
+                end = nl_cut + 1
+            else:
+                cut = text.rfind(". ", start + size // 2, end)
+                if cut > 0:
+                    end = cut + 1
         chunks.append(text[start:end].strip())
         start = end
     return [chunk for chunk in chunks if chunk]
@@ -395,6 +436,16 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
         return SummaryInfo(available=False, provider="ollama", reason=motivo)
     nota = "" if motivo == "ok" else motivo
 
+    style = getattr(options, "summary_style", "executivo") or "executivo"
+    style_hint = _STYLE_INSTRUCTIONS.get(style, _STYLE_INSTRUCTIONS["executivo"])
+    has_speaker_tags = bool(options.diarize or _SPEAKER_LINE_RE.search(text))
+    speaker_hint = (
+        " A transcrição inclui horários e falantes: identifique quem disse, decidiu ou assumiu cada ponto."
+        if has_speaker_tags
+        else ""
+    )
+    guidance = f"{style_hint}{speaker_hint}"
+
     chunk_size = min(_CHUNK_CHARS, max(512, options.ollama_num_ctx // 2)) if options.ollama_num_ctx else _CHUNK_CHARS
     chunks = _split_chunks(text, chunk_size)
     try:
@@ -402,7 +453,8 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
             data = _parse_json_block(
                 _chat(
                     options,
-                    f"Resuma a transcrição abaixo no formato {_SCHEMA_HINT}\n\n"
+                    f"Resuma a transcrição abaixo no formato {_SCHEMA_HINT}\n"
+                    f"{guidance}\n\n"
                     f"TRANSCRIÇÃO:\n{chunks[0]}",
                     modelo,
                 )
@@ -415,7 +467,7 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
                     _chat(
                         options,
                         f"Esta é a parte {index} de {len(chunks)} de uma transcrição. "
-                        f"Resuma esta parte no formato {_SCHEMA_HINT}\n\nPARTE:\n{chunk}",
+                        f"Resuma esta parte no formato {_SCHEMA_HINT}\n{guidance}\n\nPARTE:\n{chunk}",
                         modelo,
                     )
                 )
@@ -426,7 +478,7 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
                     break
                 reduced: list[str] = []
                 for part in _split_chunks(combined, chunk_size):
-                    item = _parse_json_block(_chat(options, f"Condense estes resumos no formato {_SCHEMA_HINT}:\n{part}", modelo))
+                    item = _parse_json_block(_chat(options, f"Condense estes resumos mantendo falantes e decisões no formato {_SCHEMA_HINT}:\n{part}", modelo))
                     reduced.append(str(item.get("resumo", "")).strip())
                 shorter = "\n\n".join(reduced)
                 if not shorter or len(shorter) >= len(combined):
@@ -438,7 +490,7 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
                 _chat(
                     options,
                     "Abaixo estão resumos parciais de uma mesma gravação, em ordem. "
-                    f"Consolide tudo em um único resultado no formato {_SCHEMA_HINT}\n\n"
+                    f"Consolide tudo em um único resultado no formato {_SCHEMA_HINT}\n{guidance}\n\n"
                     "RESUMOS PARCIAIS:\n" + combined,
                     modelo,
                 )
@@ -481,6 +533,7 @@ def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
         topics=_as_list(data.get("topicos")),
         action_items=_as_list(data.get("acoes")),
         quotes=_as_list(data.get("citacoes")),
+        style=style,
     )
 
 

@@ -162,6 +162,10 @@ def run_command(
     summarize: bool = typer.Option(
         False, "--summarize", help="Bloco de resumo via Ollama local, se disponível."
     ),
+    estilo_resumo: str = typer.Option(
+        "executivo", "--estilo-resumo",
+        help="Estilo do resumo: executivo, ata ou aula.",
+    ),
     think: str | None = typer.Option(
         None, "--think",
         help="Raciocínio do resumo: off, low, medium, high ou max "
@@ -263,6 +267,7 @@ def run_command(
             output_plan=_plan_from_cli(saidas, densidade),
             visual=visual,
             summarize=summarize,
+            summary_style=estilo_resumo,
             ollama_think=think if think is not None else os.environ.get("OLLAMA_THINK", "off"),
             auto_title=titulo_auto,
             ai_file_naming=nome_ia,

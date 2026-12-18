@@ -1,7 +1,9 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Copy, Check } from 'lucide-react';
 import type { JobOptions, OutputDataSummary, OutputWork } from '../types';
 import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
 import { FileTabsViewer } from '../components/FileTabsViewer';
+import { buildMeetingMinutesMarkdown, resolveSpeakerDisplay, SUMMARY_STYLE_LABELS } from '../components/meetingMinutes';
 import { formatSpokenDuration, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 
 const TABS = ['Visão geral e Resumo', 'Transcrição', 'Legendas', 'Arquivos e Vídeo'] as const;
@@ -32,6 +34,8 @@ export const ResultsPage: React.FC = () => {
   const [seekRequest, setSeekRequest] = useState<{ seconds: number; token: number } | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
   const [renaming, setRenaming] = useState(false);
+  const [copiedMinutes, setCopiedMinutes] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const tabs = useRef<HTMLElement>(null);
   const generation = useRef(0);
@@ -75,11 +79,40 @@ export const ResultsPage: React.FC = () => {
   useEffect(() => {
     setRenameTitle(summary?.title || selected?.title || '');
   }, [summary?.title, selected?.id, selected?.title]);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   const speakerStats = useMemo(() => {
     const stats = new Map<string, number>();
-    for (const segment of summary?.segments || []) { const name = segment.speaker || 'Fala'; stats.set(name, (stats.get(name) || 0) + Math.max(0, segment.end - segment.start)); }
+    for (const segment of summary?.segments || []) {
+      const name = segment.speaker ? resolveSpeakerDisplay(segment.speaker, summary?.voiceMatches) : 'Fala';
+      stats.set(name, (stats.get(name) || 0) + Math.max(0, segment.end - segment.start));
+    }
     return [...stats];
   }, [summary]);
+  const minutesMarkdown = useMemo(() => {
+    if (!selected) return '';
+    return buildMeetingMinutesMarkdown({
+      title: summary?.title || selected.title,
+      date: summary?.createdAt || selected.date,
+      duration: summary?.duration ?? selected.duration,
+      language: summary?.language,
+      speakerStats,
+      summary: summary?.summary,
+      segments: summary?.segments,
+      voiceMatches: summary?.voiceMatches,
+    });
+  }, [selected, summary, speakerStats]);
+  async function copyMinutes() {
+    if (!minutesMarkdown) return;
+    try {
+      await api().copyText(minutesMarkdown);
+      setCopiedMinutes(true);
+      setMessage('Ata copiada em Markdown.');
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopiedMinutes(false), 2000);
+    } catch (error) {
+      desktop.error(error);
+    }
+  }
   async function chooseWork(id: string) {
     setSelectedId(id);
     const work = works.find(w => w.id === id);
@@ -146,6 +179,15 @@ export const ResultsPage: React.FC = () => {
             <p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · {selected.status}</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={!minutesMarkdown || (!summary?.summary?.available && !(summary?.segments?.length))}
+              onClick={() => void copyMinutes()}
+            >
+              {copiedMinutes ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
+              {copiedMinutes ? '✓ Ata copiada' : 'Copiar Ata'}
+            </button>
             {selectedWorkFolder && <button type="button" className={buttonClass} onClick={() => act(() => api().openPath(selectedWorkFolder))}>Abrir pasta do trabalho</button>}
           </div>
         </div>
@@ -171,7 +213,25 @@ export const ResultsPage: React.FC = () => {
           {index === 0 && <div className="space-y-4">
             {selected.history?.detail && <p role="status">{selected.history.detail}</p>}
             {summary?.warnings?.map((warning,i) => <p role="status" key={i}>{warning}</p>)}
-            <section className={cardClass}><h3 className="font-bold">Resumo</h3><p className="whitespace-pre-wrap text-sm select-text">{summary?.summary?.summary || 'Este trabalho não possui resumo disponível.'}</p>{(['topics','action_items','quotes'] as const).map((key,i) => <div key={key}><h4 className="font-semibold text-sm">{['Tópicos','Itens de ação','Citações'][i]}</h4><ul className="list-disc pl-5 text-sm">{summary?.summary?.[key]?.map((text,j) => <li key={j}>{text}</li>)}</ul></div>)}</section>
+            <section className={cardClass}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold">Resumo</h3>
+                  {summary?.summary?.style && SUMMARY_STYLE_LABELS[summary.summary.style] && (
+                    <span className="rounded-full border border-lauda-line bg-lauda-surface px-2 py-0.5 text-[11px] text-lauda-inkSoft">{SUMMARY_STYLE_LABELS[summary.summary.style]}</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className={buttonClass}
+                  disabled={!minutesMarkdown || (!summary?.summary?.available && !(summary?.segments?.length))}
+                  onClick={() => void copyMinutes()}
+                >
+                  {copiedMinutes ? <Check aria-hidden="true" size={13} /> : <Copy aria-hidden="true" size={13} />}
+                  {copiedMinutes ? '✓ Copiado' : 'Copiar Ata (Markdown)'}
+                </button>
+              </div>
+              <p className="whitespace-pre-wrap text-sm select-text">{summary?.summary?.summary || 'Este trabalho não possui resumo disponível.'}</p>{(['topics','action_items','quotes'] as const).map((key,i) => <div key={key}><h4 className="font-semibold text-sm">{['Tópicos','Itens de ação','Citações'][i]}</h4><ul className="list-disc pl-5 text-sm">{summary?.summary?.[key]?.map((text,j) => <li key={j}>{text}</li>)}</ul></div>)}</section>
             <section className={cardClass}><h3 className="font-bold">Falantes</h3>{speakerStats.map(([name,seconds]) => <p key={name} className="text-sm">{name}: {formatSpokenDuration(seconds)}</p>)}<button className={buttonClass} onClick={() => setTab(1)}>Nomear falantes deste vídeo</button></section>
             <details className={cardClass}><summary className="cursor-pointer text-sm font-bold">Laudo técnico</summary><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={REPORT} emptyMessage="Laudo técnico não disponível." /></details>
           </div>}

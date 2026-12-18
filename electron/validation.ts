@@ -15,7 +15,7 @@ const MAX_TASK_EVENT_BYTES = 2_000_000;
 const MAX_COPY_TEXT_CHARS = 10_000_000;
 
 const MODEL_CHOICES = new Set(['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo', 'distil-large-v3']);
-const OPTION_STRINGS = new Set(['input_path', 'output_dir', 'model', 'language', 'device', 'compute_type', 'initial_prompt', 'diarize_backend', 'models_dir', 'ollama_host', 'ollama_model', 'ollama_fallback_model', 'ollama_think', 'subtitle_density', 'ollama_device', 'processing_profile', 'postprocess_from']);
+const OPTION_STRINGS = new Set(['input_path', 'output_dir', 'model', 'language', 'device', 'compute_type', 'initial_prompt', 'diarize_backend', 'models_dir', 'ollama_host', 'ollama_model', 'ollama_fallback_model', 'ollama_think', 'summary_style', 'subtitle_density', 'ollama_device', 'processing_profile', 'postprocess_from']);
 const OPTION_BOOLEANS = new Set(['diarize', 'force_num_speakers', 'visual', 'summarize', 'auto_title', 'ai_file_naming', 'create_zip', 'move_original', 'vad', 'word_timestamps', 'write_txt', 'write_transcript', 'write_json', 'write_srt', 'write_vtt', 'condition_on_previous_text', 'ollama_allow_fallback', 'ollama_unload']);
 const OPTION_RANGES: Record<string, [number, number]> = {
   beam_size: [1, 20],
@@ -41,6 +41,7 @@ const OPTION_ENUMS: Record<string, string[]> = {
   diarize_backend: ['auto', 'pyannote', 'ecapa'],
   subtitle_density: ['curta', 'equilibrada', 'longa'],
   ollama_think: ['off', 'low', 'medium', 'high', 'max'],
+  summary_style: ['executivo', 'ata', 'aula'],
   ollama_device: ['auto', 'cpu'],
   processing_profile: ['auto', 'cpu_only'],
 };
