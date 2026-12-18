@@ -4,9 +4,7 @@ import { PageKey } from '../types';
 import { handleLinearKeyNavigation } from '../accessibility';
 import {
   FileAudio,
-  FileText,
   Terminal,
-  AlignLeft,
   Subtitles,
   FolderKanban,
   Cpu,
@@ -17,21 +15,20 @@ import {
 interface SidebarProps {
   currentPage: PageKey;
   onPageChange: (page: PageKey) => void;
+  queueCount?: number;
 }
 
 const NAV_ITEMS: { key: PageKey; label: string; icon: React.ElementType }[] = [
   { key: 'job', label: 'Novo trabalho', icon: FileAudio },
-  { key: 'report', label: 'Relatório', icon: FileText },
-  { key: 'log', label: 'Log', icon: Terminal },
-  { key: 'transcript', label: 'Transcrição', icon: AlignLeft },
-  { key: 'subtitles', label: 'Legendas', icon: Subtitles },
-  { key: 'files', label: 'Arquivos', icon: FolderKanban },
+  { key: 'results', label: 'Resultados', icon: FolderKanban },
+  { key: 'video', label: 'Editor de vídeo', icon: Subtitles },
   { key: 'limits', label: 'Desempenho', icon: Cpu },
   { key: 'settings', label: 'Configurações', icon: Settings },
+  { key: 'log', label: 'Logs', icon: Terminal },
   { key: 'help', label: 'Ajuda', icon: HelpCircle },
 ];
 
-export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange, queueCount = 0 }) => {
   const navRef = useRef<HTMLElement | null>(null);
 
   return (
@@ -54,9 +51,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) =
             const Icon = item.icon;
             const isActive = currentPage === item.key;
             return (
+              <React.Fragment key={item.key}>
+              {(item.key === 'job' || item.key === 'limits') && <p className="px-3 pt-3 text-[10px] font-semibold text-lauda-inkSoft">{item.key === 'job' ? 'Trabalhos' : 'Sistema e apoio'}</p>}
               <button
                 key={item.key}
                 type="button"
+                aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => onPageChange(item.key)}
                 onKeyDown={event => handleLinearKeyNavigation(event, navRef.current, 'button', 'vertical')}
@@ -67,8 +67,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange }) =
                 }`}
               >
                 <Icon aria-hidden="true" className={`w-4 h-4 shrink-0 ${isActive ? 'text-lauda-accent' : 'text-lauda-inkSoft'}`} />
-                <span>{item.label}</span>
+                <span>{item.label}</span>{item.key === 'job' && queueCount > 0 && <span aria-label={`${queueCount} na fila`} className="rounded bg-lauda-navActive px-1">{queueCount}</span>}
               </button>
+              </React.Fragment>
             );
           })}
         </nav>

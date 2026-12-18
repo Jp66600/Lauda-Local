@@ -78,7 +78,7 @@ export const LogPage: React.FC = () => {
   return (
     <div className={`${cardClass} mx-auto max-w-6xl`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-sm font-bold">Registro do processamento</h2>
+        <h2 className="text-sm font-bold">Logs</h2>
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <label className="flex items-center gap-2">
             <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={live} onChange={event => setLive(event.target.checked)} />

@@ -23,6 +23,7 @@ const api: LaudaAPI = {
   listCheckpoints: () => ipcRenderer.invoke('list-checkpoints'),
   previewDeleteCheckpoints: keys => ipcRenderer.invoke('preview-delete-checkpoints', keys),
   deleteCheckpoints: keys => ipcRenderer.invoke('delete-checkpoints', keys),
+  getOutputWorks: (dir, options) => ipcRenderer.invoke('get-output-works', dir, options),
   getOutputFiles: (dir, options) => ipcRenderer.invoke('get-output-files', dir, options),
   cancelOutputFiles: scanKey => ipcRenderer.invoke('cancel-output-files', scanKey),
   readOutputSummary: dataPath => ipcRenderer.invoke('read-output-summary', dataPath),

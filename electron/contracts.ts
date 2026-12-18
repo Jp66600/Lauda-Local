@@ -203,7 +203,11 @@ export interface HardwareInfo {
   asr_compatibility?: AsrCompatibilityReport;
   ollama_recommendations?: OllamaRecommendations;
 }
-export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string }
+export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string; modifiedAt?: string }
+export interface OutputWork {
+  id: string; title: string; dataPath?: string; date?: string; duration?: number;
+  status: string; artifacts: OutputFileEntry[]; history?: HistoryItem;
+}
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
 export interface OutputSpeechSegment { id?: number; start: number; end: number; text: string; speaker?: string | null }
 export interface OutputDiarizationSummary {
@@ -219,6 +223,10 @@ export interface OutputDiarizationSummary {
   divergence_reason: string | null;
 }
 export interface OutputDataSummary {
+  title?: string;
+  duration?: number;
+  summary?: { available: boolean; summary: string; topics: string[]; action_items: string[]; quotes: string[] };
+  warnings?: string[];
   segments: OutputSpeechSegment[];
   zip?: string;
   diarization?: OutputDiarizationSummary;
@@ -482,6 +490,7 @@ export interface LaudaAPI {
   listCheckpoints(): Promise<CheckpointListResponse>;
   previewDeleteCheckpoints(keys: string[]): Promise<CheckpointDeletePreview>;
   deleteCheckpoints(keys: string[]): Promise<CheckpointDeleteResult>;
+  getOutputWorks(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputWork[]>;
   getOutputFiles(dirPath: string, options?: OutputFilesQueryOptions): Promise<OutputFileEntry[]>;
   cancelOutputFiles?(scanKey?: string): Promise<void>;
   readOutputSummary?(dataPath: string): Promise<OutputDataSummary | null>;

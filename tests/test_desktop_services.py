@@ -62,3 +62,15 @@ def test_json_quebrado_nao_impede_outras_legendas(tmp_path: Path):
     result = backfill({'output_dir': str(tmp_path)})
     assert result['made'] == 1
     assert len(result['errors']) == 1
+
+
+def test_backfill_run37_limita_ao_trabalho_selecionado(tmp_path: Path):
+    first = tmp_path / "primeiro.data.json"
+    write_json(first, make_result())
+    write_json(tmp_path / "segundo.data.json", make_result())
+    result = backfill({"output_dir": str(tmp_path), "data_path": str(first)})
+    assert result["made"] == 1
+    assert (tmp_path / "primeiro.srt").exists()
+    assert not (tmp_path / "segundo.srt").exists()
+    with pytest.raises(ValueError, match="pasta de saída"):
+        backfill({"output_dir": str(tmp_path), "data_path": str(tmp_path.parent / "fora.data.json")})

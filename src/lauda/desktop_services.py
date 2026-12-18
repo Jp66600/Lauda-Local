@@ -32,7 +32,16 @@ def backfill(payload: dict) -> dict:
     if density not in ("curta", "equilibrada", "longa"):
         raise ValueError("Densidade de legenda inválida.")
     made, skipped, errors = 0, 0, []
-    data_files = sorted(root.rglob("*.data.json")) if root.is_dir() else []
+    if payload.get("data_path") is not None:
+        raw_path = payload["data_path"]
+        if type(raw_path) is not str:
+            raise ValueError("Arquivo de dados inválido.")
+        candidate = Path(raw_path).resolve()
+        if not candidate.is_relative_to(root) or not candidate.name.endswith(".data.json"):
+            raise ValueError("O arquivo de dados precisa estar na pasta de saída.")
+        data_files = [candidate]
+    else:
+        data_files = sorted(root.rglob("*.data.json")) if root.is_dir() else []
     for index, data in enumerate(data_files):
         _progress(f"Lendo {data.name}", index / max(len(data_files), 1))
         try:

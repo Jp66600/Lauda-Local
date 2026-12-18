@@ -351,12 +351,12 @@ export const FilesPage: React.FC = () => {
             {selected.detail && <p className="select-text text-lauda-danger">{selected.detail}</p>}
             <div className="flex flex-wrap gap-2">
               {selected.report_path && (
-                <button type="button" className={buttonClass} onClick={() => open(selected.report_path!)}>
+                <button type="button" className={buttonClass} onClick={() => desktop.openResult?.({ filePath: selected.report_path, outputDir: selected.output_dir, page: 'report' })}>
                   Abrir laudo
                 </button>
               )}
               {selected.transcript_path && (
-                <button type="button" className={buttonClass} onClick={() => open(selected.transcript_path!)}>
+                <button type="button" className={buttonClass} onClick={() => desktop.openResult?.({ filePath: selected.transcript_path, outputDir: selected.output_dir, page: 'transcript' })}>
                   Abrir transcrição
                 </button>
               )}

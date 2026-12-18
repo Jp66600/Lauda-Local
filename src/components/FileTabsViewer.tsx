@@ -7,7 +7,7 @@ import { TranscriptEditor } from './TranscriptEditor';
 import { VideoSpeakersPanel } from './VideoSpeakersPanel';
 import { computeSegmentEdits, createDraftSegments, type DraftSegment } from './transcriptEditorModel';
 
-interface Props { outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean }
+interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean }
 
 export const FILE_PAGE_SIZE = 60;
 export const BLOCK_PAGE_SIZE = 100;
@@ -59,7 +59,7 @@ function PageControls({
   );
 }
 
-export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit }) => {
+export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated }) => {
   const desktop = useDesktop();
   const scanKey = useId();
   const discardTitleId = useId();
@@ -96,6 +96,10 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   const currentDataPath = current.replace(/\.(report|transcript|falas)\.txt$|\.(srt|vtt|data\.json)$/i, '.data.json');
 
   async function refresh() {
+    if (suppliedFiles) {
+      const entries = suppliedFiles.filter(file => fileExtensions.some(ext => file.name.endsWith(ext)));
+      setFiles(entries); setCurrent(old => entries.find(f => f.path === suppliedPath)?.path || (entries.some(f => f.path === old) ? old : entries[0]?.path || '')); return;
+    }
     if (!outputDir) {
       setFiles([]);
       setCurrent('');
@@ -126,7 +130,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
       scanGeneration.current++;
       void api().cancelOutputFiles?.(scanKey)?.catch(() => {});
     };
-  }, [outputDir, filterKey, desktop.requestedResult?.token]);
+  }, [outputDir, filterKey, desktop.requestedResult?.token, suppliedFiles, suppliedPath]);
 
   async function loadSelectedFile(targetPath: string, signal?: { cancelled: boolean }) {
     const isSamePath = Boolean(targetPath && targetPath === loadedPathRef.current);
@@ -205,6 +209,8 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     [mode, segments, drafts],
   );
 
+  useEffect(() => { onDirtyChange?.(dirtyCount > 0); }, [dirtyCount, onDirtyChange]);
+
   useEffect(() => {
     syncModalDialog(discardDialogRef.current, Boolean(pendingDiscardAction));
   }, [pendingDiscardAction]);
@@ -224,6 +230,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
 
   async function handleSaveSuccess(result: TaskResult) {
     await loadSelectedFile(current);
+    onContentUpdated?.();
     setMessage(String(result.message || 'Transcrição salva e saídas regeneradas.'));
   }
 
@@ -253,17 +260,16 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
     [content],
   );
 
+  const matchedCues = useMemo(() => cues.filter(cue => cue.text.toLocaleLowerCase().includes(contentQuery.toLocaleLowerCase())), [cues, contentQuery]);
   const pagedCues = useMemo(() => {
-    const total = Math.max(1, Math.ceil(cues.length / BLOCK_PAGE_SIZE));
+    const total = Math.max(1, Math.ceil(matchedCues.length / BLOCK_PAGE_SIZE));
     const safe = Math.min(contentPage, total - 1);
-    return cues.slice(safe * BLOCK_PAGE_SIZE, (safe + 1) * BLOCK_PAGE_SIZE);
-  }, [cues, contentPage]);
+    return matchedCues.slice(safe * BLOCK_PAGE_SIZE, (safe + 1) * BLOCK_PAGE_SIZE);
+  }, [matchedCues, contentPage]);
 
-  const pagedSegments = useMemo(() => {
-    const total = Math.max(1, Math.ceil(segments.length / BLOCK_PAGE_SIZE));
-    const safe = Math.min(contentPage, total - 1);
-    return segments.slice(safe * BLOCK_PAGE_SIZE, (safe + 1) * BLOCK_PAGE_SIZE);
-  }, [segments, contentPage]);
+  const matchedSegments = useMemo(() => segments.filter(segment => (!speakerFilter || (segment.speaker || 'Fala') === speakerFilter) && segment.text.toLocaleLowerCase().includes(contentQuery.toLocaleLowerCase())), [segments, contentQuery, speakerFilter]);
+  useEffect(() => { setContentPage(0); }, [contentQuery, speakerFilter]);
+  const pagedSegments = useMemo(() => matchedSegments.slice(contentPage * BLOCK_PAGE_SIZE, (contentPage + 1) * BLOCK_PAGE_SIZE), [matchedSegments, contentPage]);
 
   const pagedText = useMemo(() => {
     if (textLines.length <= TEXT_PAGE_LINES) return content;
@@ -313,8 +319,8 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
           {review.delta_avg_logprob != null && <p>Delta logprob: {review.delta_avg_logprob.toFixed(4)}</p>}
         </details>)}
       </section>}
-      {!loading && mode === 'structured' && isSubtitle && cues.length > 0 && <PageControls page={contentPage} totalItems={cues.length} pageSize={BLOCK_PAGE_SIZE} unit="legendas" onChange={setContentPage} />}
-      {!loading && (mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0 && <PageControls page={contentPage} totalItems={segments.length} pageSize={BLOCK_PAGE_SIZE} unit="trechos" onChange={setContentPage} />}
+      {!loading && mode === 'structured' && isSubtitle && cues.length > 0 && <PageControls page={contentPage} totalItems={matchedCues.length} pageSize={BLOCK_PAGE_SIZE} unit="legendas" onChange={setContentPage} />}
+      {!loading && (mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0 && <PageControls page={contentPage} totalItems={mode === 'edit' ? segments.length : matchedSegments.length} pageSize={BLOCK_PAGE_SIZE} unit="trechos" onChange={setContentPage} />}
       {!loading && !((mode === 'structured' && isSubtitle && cues.length > 0) || ((mode === 'structured' || mode === 'edit') && isTranscript && segments.length > 0)) && <PageControls page={contentPage} totalItems={textLines.length} pageSize={TEXT_PAGE_LINES} unit="linhas" onChange={setContentPage} />}
       {!loading && mode === 'edit' && canEdit ? (
         <TranscriptEditor

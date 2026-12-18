@@ -1,9 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseVoiceMatches } from './voices.js';
-import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment } from './contracts.js';
+import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment, OutputWork, HistoryItem } from './contracts.js';
 
-const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json)$/i;
+const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i;
+
+function isOutputFile(name: string): boolean {
+  return OUTPUT_FILE_PATTERN.test(name) && (!/\.(mp4|mkv)$/i.test(name) || /\.legendado\.(mp4|mkv)$/i.test(name));
+}
 
 function createAbortError(): Error {
   const error = new Error('Leitura de arquivos cancelada.');
@@ -31,7 +35,7 @@ export function outputFiles(root: string): OutputFileEntry[] {
       const filePath = path.join(dir, entry.name);
       // Não segue links para fora da pasta de resultados.
       if (entry.isDirectory()) visit(filePath);
-      else if (entry.isFile() && OUTPUT_FILE_PATTERN.test(entry.name)) {
+      else if (entry.isFile() && isOutputFile(entry.name)) {
         files.push({ path: filePath, name: entry.name, type: path.extname(entry.name).slice(1), relativePath: path.relative(root, filePath) });
       }
     }
@@ -76,7 +80,7 @@ export async function outputFilesAsync(
         stack.push(filePath);
         continue;
       }
-      if (!entry.isFile() || !OUTPUT_FILE_PATTERN.test(entry.name)) continue;
+      if (!entry.isFile() || !isOutputFile(entry.name)) continue;
       if (normalizedExts) {
         const lowerName = entry.name.toLowerCase();
         if (!normalizedExts.some(ext => lowerName.endsWith(ext))) continue;
@@ -86,6 +90,7 @@ export async function outputFilesAsync(
         name: entry.name,
         type: path.extname(entry.name).slice(1),
         relativePath: path.relative(root, filePath),
+        ...(/\.data\.json$/i.test(entry.name) ? { modifiedAt: (await fs.promises.stat(filePath)).mtime.toISOString() } : {}),
       });
     }
     visitedDirs++;
@@ -183,6 +188,13 @@ export async function readOutputSummaryAsync(dataPath: string): Promise<OutputDa
     ) {
       summary.hasVideoOutput = true;
     }
+    if (typeof data.subject === 'string') summary.title = data.subject;
+    if (typeof data.probe?.duration === 'number') summary.duration = data.probe.duration;
+    if (data.summary && typeof data.summary === 'object') {
+      const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+      summary.summary = { available: Boolean(data.summary.available), summary: typeof data.summary.summary === 'string' ? data.summary.summary : '', topics: strings(data.summary.topics), action_items: strings(data.summary.action_items), quotes: strings(data.summary.quotes) };
+    }
+    if (Array.isArray(data.partial_failures) && data.partial_failures.length) summary.warnings = data.partial_failures.filter((x: unknown): x is string => typeof x === 'string');
     return summary;
   } catch {
     return null;
@@ -198,4 +210,35 @@ export function historyItems(raw: unknown): any[] {
     processed_at: item.finished_at || item.processed_at || '',
     duration_seconds: item.duration ?? item.duration_seconds,
   }));
+}
+
+// One identity for current and legacy .arquivos layouts; never merge equal stems in different folders.
+export function outputWorkKey(file: string): string {
+  const dir = path.dirname(file);
+  const parent = path.basename(dir).endsWith('.arquivos') ? path.dirname(dir) : dir;
+  const stem = path.basename(file).replace(/(?:\.(?:report|transcript|falas|data|legendado))?\.(?:txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i, '');
+  return path.join(parent, stem);
+}
+export function groupOutputWorks(files: OutputFileEntry[], history: HistoryItem[] = []): OutputWork[] {
+  const works = new Map<string, OutputWork>();
+  for (const file of files) {
+    const id = outputWorkKey(file.path);
+    let work = works.get(id);
+    if (!work) { work = { id, title: path.basename(id), status: 'disponível', artifacts: [] }; works.set(id, work); }
+    work.artifacts.push(file);
+    if (/\.data\.json$/i.test(file.name)) { work.dataPath = file.path; work.date = file.modifiedAt; }
+  }
+  for (const item of history) {
+    const anchor = item.report_path || item.transcript_path;
+    const sourceStem = path.parse(item.path || item.name || '').name;
+    const candidates = !anchor ? [...works.values()].filter(w => path.basename(w.id) === sourceStem && (!item.output_dir || w.id.startsWith(item.output_dir + path.sep))) : [];
+    const id = anchor ? outputWorkKey(anchor) : candidates.length === 1 ? candidates[0].id : path.join(item.output_dir || '', item.name || item.path);
+    const work = works.get(id) || { id, title: item.name, status: item.status, artifacts: [] };
+    if (!work.history || item.processed_at > work.history.processed_at) {
+      work.history = item; work.title = item.name || work.title;
+      work.date = item.processed_at; work.duration = item.duration_seconds; work.status = item.status;
+    }
+    works.set(id, work);
+  }
+  return [...works.values()].sort((a,b) => (b.date || '').localeCompare(a.date || '') || a.title.localeCompare(b.title));
 }

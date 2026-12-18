@@ -6,6 +6,7 @@ import { pickResultTarget } from '../electron/taskbar-progress';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { JobPage } from './pages/JobPage';
+import { ResultsPage } from './pages/ResultsPage';
 import { ReportPage } from './pages/ReportPage';
 import { LogPage } from './pages/LogPage';
 import { TranscriptPage } from './pages/TranscriptPage';
@@ -15,7 +16,7 @@ import { LimitsPage } from './pages/LimitsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { HelpPage } from './pages/HelpPage';
 
-const titles: Record<PageKey, string> = { job: 'Novo Trabalho', report: 'Relatório', log: 'Registro', transcript: 'Transcrição', subtitles: 'Legendas', files: 'Arquivos', limits: 'Desempenho', settings: 'Configurações', help: 'Ajuda' };
+const titles: Record<PageKey, string> = { results: 'Resultados', video: 'Editor de vídeo', job: 'Novo trabalho', report: 'Relatório', log: 'Logs', transcript: 'Transcrição', subtitles: 'Legendas', files: 'Arquivos', limits: 'Desempenho', settings: 'Configurações', help: 'Ajuda' };
 
 export const App: React.FC = () => {
   const [page, setPage] = useState<PageKey>('job');
@@ -39,7 +40,7 @@ export const App: React.FC = () => {
   const openResult = useCallback((target: OpenJobResultTarget) => {
     const targetPage = target.page || 'transcript';
     setRequestedResult({ ...target, token: Date.now() + Math.random() });
-    setPage(targetPage);
+    setPage(['report', 'transcript', 'subtitles', 'files'].includes(targetPage) ? 'results' : targetPage);
     setLastFinishedItem(null);
   }, []);
 
@@ -113,6 +114,8 @@ export const App: React.FC = () => {
   const outputDir = prefs.options.output_dir || '';
   const content = () => {
     switch (page) {
+      case 'results': return <ResultsPage />;
+      case 'video': return <div className={buttonClass}>Selecione um trabalho em Resultados para visualizar ou regerar o vídeo. O editor de timing e estilo será entregue na RUN-40.<button className={primaryClass} onClick={() => setPage('results')}>Abrir Resultados</button></div>;
       case 'job': return <JobPage />;
       case 'report': return <ReportPage outputDir={outputDir} />;
       case 'transcript': return <TranscriptPage outputDir={outputDir} />;
@@ -128,7 +131,7 @@ export const App: React.FC = () => {
   return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, runTask, reconcileSchedule, navigate: setPage, openResult, requestedResult, focusQueueToken, requestFocusQueue }}>
     <a href="#main-content" className="skip-link visually-hidden">Pular para o conteúdo principal</a>
     <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
-      <Sidebar currentPage={page} onPageChange={setPage} />
+      <Sidebar queueCount={queue.items.filter(item => ['pending', 'running', 'paused'].includes(item.status)).length} currentPage={page} onPageChange={setPage} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Header
           title={titles[page]}

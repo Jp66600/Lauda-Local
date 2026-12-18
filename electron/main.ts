@@ -8,7 +8,7 @@ import readline from 'node:readline';
 import { readMediaInfo } from './media-info.js';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
+import { groupOutputWorks, historyItems, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
 import { extractAudioClip } from './audio-clip.js';
 import {
   applyHistoryRetention,
@@ -702,7 +702,7 @@ handle('delete-checkpoints', rawKeys => {
   return deleteCheckpoints(CHECKPOINTS_DIR, parseCheckpointKeys(rawKeys));
 });
 handle('get-hardware-info', options => info('hardware', options === undefined ? {} : parseOptions(options, true))); handle('list-ollama-models', () => info('models'));
-handle('get-output-files', async (dir, rawOptions) => {
+async function scanOutputs(dir: unknown, rawOptions: unknown, grouped = false) {
   const targetDir = absolute(dir);
   const options = parseOutputFilesOptions(rawOptions);
   const scanKey = options?.scanKey || '__default__';
@@ -710,14 +710,17 @@ handle('get-output-files', async (dir, rawOptions) => {
   const controller = new AbortController();
   outputScans.set(scanKey, controller);
   try {
-    return await outputFilesAsync(targetDir, { signal: controller.signal, extensions: options?.extensions });
+    const files = await outputFilesAsync(targetDir, { signal: controller.signal, extensions: options?.extensions });
+    return grouped ? groupOutputWorks(files, historyItems(readJson(HISTORY_PATH, []))) : files;
   } catch (error: any) {
     if (error?.name === 'AbortError' || controller.signal.aborted) return [];
     throw error;
   } finally {
     if (outputScans.get(scanKey) === controller) outputScans.delete(scanKey);
   }
-});
+}
+handle('get-output-files', (dir, options) => scanOutputs(dir, options));
+handle('get-output-works', (dir, options) => scanOutputs(dir, options, true));
 handle('cancel-output-files', rawKey => {
   const key = parseScanKey(rawKey) || '__default__';
   outputScans.get(key)?.abort();

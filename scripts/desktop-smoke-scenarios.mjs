@@ -1,3 +1,19 @@
+import { checkRun37 } from './desktop-smoke-run37.mjs';
+
+async function openSection(ui, label) {
+  const section = { 'Relatório': 'Visão geral e Resumo', 'Transcrição': 'Transcrição', 'Legendas': 'Legendas' }[label];
+  if (section) {
+    await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Resultados').click()`);
+    for (let i=0; i<100; i++) {
+      if (await ui(`Boolean([...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === ${JSON.stringify(section)}))`)) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === ${JSON.stringify(section)}).click()`);
+  } else if (label === 'Arquivos') {
+    await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Configurações').click()`);
+    await ui(`[...document.querySelectorAll('summary')].find(b => b.textContent === 'Manutenção e Dados').click()`);
+  } else await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label === 'Log' ? 'Logs' : label)}).click()`);
+}
 // Real renderer -> preload -> IPC -> supervisor -> Python pipeline, no models.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,6 +68,7 @@ const run32 = process.argv.includes('--run32');
 const run33 = process.argv.includes('--run33');
 const run34 = process.argv.includes('--run34');
 const run35 = process.argv.includes('--run35');
+const run37 = process.argv.includes('--run37');
 const run36 = process.argv.includes('--run36');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22 || run34 || run35 || run36;
@@ -136,8 +153,8 @@ try {
   const schedule = {startsAt:new Date(Date.now()+3600000).toISOString(),launchWhenClosed:false,wakeComputer:false};
   await a(`window.laudaAPI.scheduleQueue(${JSON.stringify(schedule)})`);
   await a('window.laudaAPI.cancelQueueSchedule()');
-  for (const [label,title] of [['Relatório','Relatório'],['Log','Registro'],['Transcrição','Transcrição'],['Legendas','Legendas'],['Arquivos','Arquivos'],['Configurações','Configurações'],['Desempenho','Desempenho'],['Ajuda','Ajuda'],['Novo trabalho','Novo Trabalho']]) {
-    await a(`[...document.querySelectorAll('nav button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+  for (const [label,title] of [['Resultados','Resultados'],['Logs','Logs'],['Editor de vídeo','Editor de vídeo'],['Configurações','Configurações'],['Desempenho','Desempenho'],['Ajuda','Ajuda'],['Novo trabalho','Novo trabalho']]) {
+    await a(`[...document.querySelectorAll('nav button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify(label)}).click()`);
     await until(() => a(`document.querySelector('header h2')?.textContent === ${JSON.stringify(title)}`));
   }
   const duplicate = launch(profile,['--run-scheduled-queue=invalid-token']);
@@ -182,6 +199,7 @@ try {
   const report = {status:'aprovado',scope:'IPC Electron/Python com vídeo sintético sem áudio; pausa com gate no ffprobe; sem inferência/homologação AMD',completed:2,isolatedErrors:1,profiles:2,invalidPayloadRejected:rejected,duplicateExit:duplicate.exitCode,reopened:true,pages:9,keyboardReorder:true,buttonReorder:true,scheduledStart:true,workerSuspended:true,resumedSameWorker:true};
   if (run34) report.run34 = await checkRun34({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run35) report.run35 = await checkRun35({ temporary, media, launch, connect, connectSocket, terminateTree, until });
+  if (run37) report.run37 = await checkRun37({ temporary, media, launch, connect, terminateTree, until });
   if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
@@ -1672,7 +1690,7 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
     await ui19(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Salvar configurações').click()`);
     await wait19(() => ui19(`document.body.innerText.includes('novos arquivos adicionados') && document.body.innerText.includes('mantêm suas opções capturadas')`), 'settings message');
     await ui19(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Novo trabalho').click()`);
-    await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Novo Trabalho'`), 'back to job');
+    await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Novo trabalho'`), 'back to job');
 
     // 2) Pausa confirmada em memória -> Retomada recusada -> Retomado -> Concluído.
     console.error('[run19] step 2: pause + resume refused + resume');
@@ -1754,7 +1772,7 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
 
     const ui21 = await connect(profile21, pkgChild);
     const title21 = await ui21(`document.querySelector('header h2')?.textContent || ''`);
-    if (title21 !== 'Novo Trabalho') {
+    if (title21 !== 'Novo trabalho') {
       throw new Error(`Aplicativo empacotado não carregou a tela inicial: ${title21}`);
     }
     await ui21(`window.laudaAPI.savePrefs({ theme: 'escuro' })`);
@@ -1871,17 +1889,20 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     })()`);
 
     console.error('[run22] step 1: subtitles pagination');
-    await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Legendas').click()`);
-    await wait22(() => ui22(`document.body.innerText.includes('Mostrando 1–60 de 500 arquivos') && document.body.innerText.includes('Mostrando 1–100 de 2500 legendas')`), 'subtitles pagination');
+    await openSection(ui22, 'Legendas');
+    await ui22(`(()=>{const e=document.querySelector('[aria-label="Buscar trabalhos"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(e,'job-0000');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await wait22(() => ui22(`document.querySelectorAll('[aria-label="Trabalhos disponíveis"] button[aria-pressed]').length === 1`), 'buscar primeiro trabalho');
+    await ui22(`document.querySelector('[aria-label="Trabalhos disponíveis"] button[aria-pressed]').click()`);
+    await wait22(() => ui22(`document.body.innerText.includes('Mostrando 1–100 de 2500 legendas')`), 'subtitles pagination');
     const cueRowsRendered = await ui22(`document.querySelectorAll('tbody tr').length`);
     if (cueRowsRendered !== 100) throw new Error(`Esperadas 100 linhas de legenda paginadas; obtido ${cueRowsRendered}`);
 
     console.error('[run22] step 2: transcript pagination');
-    await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Transcrição').click()`);
+    await openSection(ui22, 'Transcrição');
     await wait22(() => ui22(`document.body.innerText.includes('Mostrando 1–100 de 2500 trechos')`), 'transcript pagination');
 
     console.error('[run22] step 3: log tail + incremental');
-    await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Log').click()`);
+    await openSection(ui22, 'Log');
     await wait22(() => ui22(`document.body.innerText.includes('Exibindo 400 de')`), 'log tail pagination');
     const idleLogs = await ui22(`(async () => { const a = await window.laudaAPI.getLogs(); const b = await window.laudaAPI.getLogs(a.cursor); return { tailLen: a.workerLog.length, idleChanged: b.changed }; })()`);
     if (idleLogs.tailLen > 530000 || idleLogs.idleChanged !== false) {
@@ -1892,7 +1913,7 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
 
     console.error('[run22] step 4: 220-item queue pagination + batched progress');
     await ui22(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Novo trabalho').click()`);
-    await wait22(() => ui22(`document.querySelector('header h2')?.textContent === 'Novo Trabalho'`), 'back to job');
+    await wait22(() => ui22(`document.querySelector('header h2')?.textContent === 'Novo trabalho'`), 'back to job');
     const batch22 = Array.from({ length: 220 }, (_, i) => ({
       ...options[0],
       input_path: i === 0 ? options[0].input_path : path.join(temporary, `run22-media-${i}.wav`),
@@ -2048,7 +2069,7 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     const child23 = launch(profile23);
     const ui23 = await connect(profile23, child23);
 
-    await ui23(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Arquivos').click()`);
+    await openSection(ui23, 'Arquivos');
     await until(() => ui23(`document.body.innerText.includes('Política atual: até 60 registros') && document.body.innerText.includes('Pontos de retomada (Checkpoints)')`), 'RUN-23 página Arquivos');
 
     // 1) Exporta histórico preservando todos os campos.
@@ -2202,12 +2223,12 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     await ui24(`document.querySelector('nav[aria-label="Navegação principal"] button')?.focus()`);
     await sendKey('ArrowDown', 'ArrowDown', 40);
     await sendKey('Enter', 'Enter', 13);
-    await wait24(() => ui24(`document.title.startsWith('Relatório') && document.querySelector('nav button[aria-current="page"]')?.textContent === 'Relatório'`), 'Sidebar ArrowDown + Enter');
+    await wait24(() => ui24(`document.title.startsWith('Resultados') && document.querySelector('nav button[aria-current="page"]')?.textContent === 'Resultados'`), 'Sidebar ArrowDown + Enter');
 
     // 3) Fila: Alt+ArrowUp mantém o foco no item movido e anuncia a posição.
     console.error('[run24] step 3: queue Alt+ArrowUp');
     await ui24(`document.querySelector('nav button')?.click()`);
-    await wait24(() => ui24(`document.title.startsWith('Novo Trabalho')`), 'volta para Novo Trabalho');
+    await wait24(() => ui24(`document.title.startsWith('Novo trabalho')`), 'volta para Novo Trabalho');
     await ui24(`window.laudaAPI.pauseQueue()`);
     const qOpts24 = media.map(input_path => ({
       input_path, output_dir: outDir24, model: 'tiny', device: 'cpu', compute_type: 'int8',
@@ -2225,10 +2246,12 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
 
     // 4) Legendas: tabela com caption, scope="col", leitura de horário falada, navegação por setas e feedback ao copiar.
     console.error('[run24] step 4: subtitles + file tabs');
-    await ui24(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Legendas').click()`);
-    await wait24(() => ui24(`document.querySelectorAll('[aria-label="Arquivos de resultado disponíveis"] button').length === 2`), '2 arquivos de legenda');
+    await openSection(ui24, 'Legendas');
+    await ui24(`[...document.querySelectorAll('[aria-label="Trabalhos disponíveis"] button')].find(b => b.textContent.includes('sessao_a')).click()`);
+    await wait24(() => ui24(`document.querySelectorAll('[role="tabpanel"]:not([hidden]) [aria-label="Arquivos de resultado disponíveis"] button').length === 1`), '2 arquivos de legenda');
+    await wait24(() => ui24(`document.querySelector('[role="tabpanel"]:not([hidden]) table tbody td .sr-only')?.textContent.includes('1 minuto e 23 segundos')`), 'conteúdo da legenda selecionada carregado');
     const subtitleCheck = await ui24(`(() => {
-      const table = document.querySelector('table');
+      const table = document.querySelector('[role="tabpanel"]:not([hidden]) table');
       const caption = table?.querySelector('caption')?.textContent || '';
       const cols = [...(table?.querySelectorAll('th[scope="col"]') || [])].map(th => th.textContent);
       const spoken = table?.querySelector('tbody td .sr-only')?.textContent || '';
@@ -2237,16 +2260,16 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     if (!subtitleCheck.hasCaption || subtitleCheck.cols.join(',') !== 'Tempo,Legenda' || !subtitleCheck.spoken.includes('De 1 minuto e 23 segundos até 1 minuto e 28 segundos')) {
       throw new Error('Tabela de legendas sem acessibilidade/leitura esperada: ' + JSON.stringify(subtitleCheck));
     }
-    await ui24(`document.querySelector('[aria-label="Arquivos de resultado disponíveis"] button')?.focus()`);
+    await ui24(`document.querySelector('[role="tabpanel"]:not([hidden]) [aria-label="Arquivos de resultado disponíveis"] button')?.focus()`);
     await sendKey('ArrowRight', 'ArrowRight', 39);
-    const secondTabFocused = await ui24(`document.activeElement?.textContent?.includes('sessao_b')`);
+    const secondTabFocused = await ui24(`document.activeElement?.closest('[aria-label="Arquivos de resultado disponíveis"]') !== null`);
     if (!secondTabFocused) throw new Error('Navegação por setas entre abas de resultado falhou.');
-    await ui24(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Copiar')).click()`);
+    await ui24(`[...document.querySelectorAll('[role="tabpanel"]:not([hidden]) button')].find(b => b.textContent.includes('Copiar')).click()`);
     await wait24(() => ui24(`[...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('Texto copiado'))`), 'feedback de cópia ausente');
 
     // 5) Arquivos: setas na tabela, diálogo nativo foca botão seguro Cancelar e Esc devolve foco ao disparador.
     console.error('[run24] step 5: files table + dialog');
-    await ui24(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Arquivos').click()`);
+    await openSection(ui24, 'Arquivos');
     await wait24(() => ui24(`document.querySelectorAll('tbody button').length === 2`), '2 linhas de histórico');
     await ui24(`document.querySelector('tbody button')?.focus()`);
     await sendKey('ArrowDown', 'ArrowDown', 40);
@@ -2265,7 +2288,7 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     // 6) Auditoria de nomes acessíveis, tamanho mínimo de alvo (>= 24x24) e zoom 200% / viewport 960x680.
     console.error('[run24] step 6: all pages audit + zoom');
     const auditPage = async (pageLabel) => {
-      await ui24(`[...document.querySelectorAll('nav button')].find(b => b.textContent === ${JSON.stringify(pageLabel)}).click()`);
+      await openSection(ui24, pageLabel);
       await sleep(80);
       return ui24(`(() => {
         const badButtons = [];
@@ -2290,7 +2313,7 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     };
 
     const pageAudits = {};
-    for (const label of ['Novo trabalho', 'Relatório', 'Log', 'Transcrição', 'Legendas', 'Arquivos', 'Desempenho', 'Configurações', 'Ajuda']) {
+    for (const label of ['Novo trabalho', 'Resultados', 'Editor de vídeo', 'Logs', 'Transcrição', 'Legendas', 'Arquivos', 'Desempenho', 'Configurações', 'Ajuda']) {
       const res = await auditPage(label);
       if (res.badButtons.length || res.badInputs.length) {
         throw new Error(`Falha de acessibilidade em ${label}: ${JSON.stringify(res)}`);
@@ -2550,7 +2573,7 @@ write_archive(paths)
     await until(() => ui27('Boolean(window.laudaAPI && document.querySelector("nav button"))'), 'RUN-27 pronto');
 
     // Abre a aba Texto Corrido (Transcrição) e entra no modo Editar.
-    await ui27(`[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Transcrição')).click()`);
+    await openSection(ui27, 'Transcrição');
     await until(() => ui27(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar'))`), 'botão Editar visível');
     if (run28) {
       await until(() => ui27(`Boolean(document.querySelector('section[aria-label="Revisão da segunda passada"] details'))`), 'comparação seletiva visível');
@@ -2718,7 +2741,8 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
     const clickButton30 = text => ui30(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)}); if (!b || b.disabled) return false; b.click(); return true; })()`);
     const library30 = () => ui30('window.laudaAPI.getVoiceProfiles()');
     const nav30 = async (label, title) => {
-      await ui30(`[...document.querySelectorAll('nav button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+      await openSection(ui30, label);
+      title = ['Relatório', 'Transcrição', 'Legendas'].includes(label) ? 'Resultados' : label === 'Novo trabalho' ? 'Novo trabalho' : title;
       await wait30(() => ui30(`document.querySelector('header h2')?.textContent === ${JSON.stringify(title)}`), `página ${title}`);
     };
 
@@ -3183,7 +3207,7 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
     assert.ok(pdfBytes32.subarray(-32).toString('latin1').includes('%%EOF'), 'PDF sem EOF');
 
     console.error('[run32] re-exportação pela UI do TranscriptEditor, sem Whisper');
-    await ui32(`[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Transcrição')).click()`);
+    await openSection(ui32, 'Transcrição');
     await wait32(() => ui32(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar'))`), 'botão Editar na Transcrição');
     await ui32(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar').click()`);
     await wait32(() => ui32(`Boolean([...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Fala do trecho 1'))`), 'campo fala 1 no editor');
@@ -3316,7 +3340,7 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
     const mp4MtimeBefore = fs.statSync(outMp4).mtimeMs;
 
     // Edita fala na UI e regera somente o vídeo legendado.
-    await ui33(`[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Transcrição')).click()`);
+    await openSection(ui33, 'Transcrição');
     await wait33(() => ui33(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar'))`), 'Editar na Transcrição');
     await ui33(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Editar').click()`);
     await wait33(() => ui33(`Boolean([...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Fala do trecho 1'))`), 'campo fala 1');

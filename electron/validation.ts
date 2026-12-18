@@ -73,7 +73,7 @@ const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind',
 const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
-  backfill: new Set(['output_dir', 'formats', 'density']),
+  backfill: new Set(['output_dir', 'data_path', 'formats', 'density']),
   benchmark: new Set(['options']),
   'pull-model': new Set(['model', 'options']),
   'plan-migration': new Set(['old_root', 'new_root', 'media_dirs', 'auto_title', 'move_original', 'options']),
@@ -547,6 +547,7 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
 
   if (typedAction === 'backfill') {
     const out: Record<string, unknown> = { output_dir: parseAbsolutePath(payload.output_dir, 'output_dir') };
+    if (payload.data_path !== undefined) out.data_path = parseAbsolutePath(payload.data_path, 'data_path');
     if (payload.formats !== undefined) {
       if (!Array.isArray(payload.formats) || payload.formats.length === 0 || payload.formats.length > 2) {
         throw new Error('Escolha SRT, VTT ou os dois formatos.');

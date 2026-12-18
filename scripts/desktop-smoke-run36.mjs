@@ -1,3 +1,18 @@
+
+async function openSection(ui, label) {
+  const section = { 'Relatório': 'Visão geral e Resumo', 'Transcrição': 'Transcrição', 'Legendas': 'Legendas' }[label];
+  if (section) {
+    await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Resultados').click()`);
+    for (let i=0; i<100; i++) {
+      if (await ui(`Boolean([...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === ${JSON.stringify(section)}))`)) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === ${JSON.stringify(section)}).click()`);
+  } else if (label === 'Arquivos') {
+    await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Configurações').click()`);
+    await ui(`[...document.querySelectorAll('summary')].find(b => b.textContent === 'Manutenção e Dados').click()`);
+  } else await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === ${JSON.stringify(label === 'Log' ? 'Logs' : label)}).click()`);
+}
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -130,7 +145,7 @@ export async function checkRun36({ temporary, media, launch, connect, connectSoc
   await wait(() => ui(`document.querySelector('header h2')?.textContent === 'Configurações'`), 'aba Configurações');
   await wait(() => ui(`Boolean(document.querySelector('[data-testid="global-activity-pill"]'))`), 'pill global visível');
   await ui(`document.querySelector('[data-testid="global-activity-pill"]').click()`);
-  await wait(() => ui(`document.querySelector('header h2')?.textContent === 'Novo Trabalho'`), 'clique no pill volta para fila');
+  await wait(() => ui(`document.querySelector('header h2')?.textContent === 'Novo trabalho'`), 'clique no pill volta para fila');
 
   // setProgressBar chamado no processo principal.
   await wait(() => main(`globalThis.run36ProgressCalls.some(c => c.val >= 0)`), 'setProgressBar ativo');
@@ -163,7 +178,7 @@ export async function checkRun36({ temporary, media, launch, connect, connectSoc
   // 5) Botão Abrir resultado abre o resultado dentro do app.
   await wait(() => ui(`Boolean(document.querySelector(${JSON.stringify(`button[aria-label="Abrir resultado de ${name0}"]`)}))`), 'botão Abrir resultado');
   await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Abrir resultado de ${name0}"]`)}).click()`);
-  await wait(() => ui(`document.querySelector('header h2')?.textContent === 'Transcrição'`), 'Abrir resultado navega para Transcrição');
+  await wait(() => ui(`document.querySelector('header h2')?.textContent === 'Resultados'`), 'Abrir resultado navega para Transcrição');
 
   // 6) Testa painel direto "Falantes deste vídeo" (pós-processamento) com amostra e atualização atômica.
   const spDir = path.join(output, 'Lauda-Transcrições', 'reuniao_speakers', '.arquivos');
@@ -216,6 +231,8 @@ write_json(Path(data_p), res)`,
 
   await wait(() => ui(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.includes('Atualizar') && !b.disabled))`), 'botão Atualizar pronto');
   await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Atualizar') && !b.disabled).click()`);
+  await wait(() => ui(`Boolean([...document.querySelectorAll('[aria-label="Trabalhos disponíveis"] button')].find(b => b.textContent.includes('reuniao_speakers')))`), 'trabalho com falantes listado');
+  await ui(`[...document.querySelectorAll('[aria-label="Trabalhos disponíveis"] button')].find(b => b.textContent.includes('reuniao_speakers')).click()`);
   await wait(() => ui(`Boolean([...document.querySelectorAll('[aria-label="Arquivos de resultado disponíveis"] button')].find(b => b.title === ${JSON.stringify(spTxt)}))`), 'arquivo com falantes listado');
   await ui(`[...document.querySelectorAll('[aria-label="Arquivos de resultado disponíveis"] button')].find(b => b.title === ${JSON.stringify(spTxt)}).click()`);
   await wait(() => ui(`Boolean(document.querySelector('section[aria-label="Falantes deste vídeo"]'))`), 'painel Falantes deste vídeo visível');
