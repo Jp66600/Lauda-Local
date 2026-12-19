@@ -340,6 +340,11 @@ def rename_job(payload: dict) -> dict:
 def run_task(action: str, payload: dict, *, cancel: threading.Event | None = None) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Payload de operação inválido.")
+    if action == "ask-transcript":
+        from .ask_transcript import ask_transcript
+
+        _progress("Consultando trechos da transcrição...", None)
+        return ask_transcript(payload, cancel=cancel)
     if action == "rename-job":
         return rename_job(payload)
     if action == "voice-profiles":
@@ -352,6 +357,31 @@ def run_task(action: str, payload: dict, *, cancel: threading.Event | None = Non
 
         _progress("Atualizando projetos e glossário...")
         return run_project_task(payload)
+    if action == "map-topics":
+        from .topic_mapper import build_topic_map
+
+        raw_roots = payload.get("roots", [])
+        if not isinstance(raw_roots, list) or any(type(r) is not str or not r.strip() for r in raw_roots):
+            raise ValueError("Pastas de trabalhos inválidas para mapeamento temático.")
+        raw_options = payload.get("options", {})
+        if not isinstance(raw_options, dict):
+            raise ValueError("Opções inválidas para mapeamento temático.")
+        raw_model = payload.get("topic_model")
+        if raw_model is not None and type(raw_model) is not str:
+            raise ValueError("Modelo dedicado inválido.")
+        force = payload.get("force", False)
+        if type(force) is not bool:
+            raise ValueError("force deve ser booleano.")
+        options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **raw_options})
+        _progress("Preparando mapeamento temático...", None)
+        return build_topic_map(
+            [Path(r) for r in raw_roots],
+            options,
+            topic_model=raw_model.strip() if raw_model else None,
+            force=force,
+            cancel=cancel,
+            progress=lambda frac, msg: _progress(msg, frac),
+        )
     if action == "backfill":
         return backfill(payload)
     if action == "plan-migration":

@@ -13,7 +13,7 @@ export interface JobOptions {
   batch_size?: number; condition_on_previous_text?: boolean; write_txt?: boolean; write_transcript?: boolean;
   write_json?: boolean; write_srt?: boolean; write_vtt?: boolean; auto_title?: boolean;
   ai_file_naming?: boolean; create_zip?: boolean; move_original?: boolean;
-  ollama_model?: string; ollama_fallback_model?: string; ollama_host?: string; ollama_think?: ThinkLevel;
+  ollama_model?: string; ollama_fallback_model?: string; ollama_topic_model?: string; ollama_host?: string; ollama_think?: ThinkLevel;
   processing_profile?: 'auto' | 'cpu_only'; ollama_device?: 'auto' | 'cpu'; cpu_threads?: number;
   ollama_num_ctx?: number; ollama_timeout?: number; ollama_title_timeout?: number; ollama_retries?: number;
   ollama_allow_fallback?: boolean; ollama_unload?: boolean; postprocess_from?: string; asr_chunk_seconds?: number;
@@ -578,7 +578,19 @@ export interface ScheduleReconciliation {
   canKeepInApp: boolean;
   canRemoveTasks: boolean;
 }
-export interface QueueStore { version: 2; items: QueueItem[]; paused: boolean; schedule: QueueSchedule | null }
+export interface QueueStore { version: 2; items: QueueItem[]; paused: boolean; schedule: QueueSchedule | null; watchReceipts?: string[] }
+
+export interface WatchFolderRequest {
+  folder: string; recursive: boolean; goal: string; options: Partial<JobOptions>;
+  autoStart: boolean; includeExisting: boolean; confirmExisting?: boolean; stabilitySeconds: number;
+}
+export interface WatchFolderRule extends Omit<WatchFolderRequest, 'confirmExisting' | 'options'> {
+  id: string; enabled: boolean; options: JobOptions; ignoredPaths: string[];
+}
+export interface WatchFolderStatus {
+  rules: WatchFolderRule[]; active: number; scanning: boolean; error?: string;
+  events: { at: string; message: string }[];
+}
 export type QueueControlState = 'idle' | 'pause-pending' | 'paused' | 'pause-failed' | 'resume-pending' | 'resume-failed';
 export interface QueueState {
   items: QueueItem[];
@@ -601,7 +613,88 @@ export interface VideoClipRequest {
   video_style?: VideoSubtitleStyle;
   density?: JobOptions['subtitle_density'];
 }
-export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'install-model' | 'uninstall-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'projects' | 'rename-job' | 'export-video-clip';
+export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'install-model' | 'uninstall-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'projects' | 'rename-job' | 'export-video-clip' | 'map-topics' | 'ask-transcript';
+
+export interface TranscriptChatMessage { role: 'user' | 'assistant'; content: string }
+export interface TranscriptAnswer extends TaskResult {
+  answer?: string;
+  model?: string;
+  endpoint?: string;
+  citations?: { timestamp: string; seconds: number }[];
+  partial_context?: boolean;
+  selected_segments?: number;
+  total_segments?: number;
+}
+export interface SearchHighlightPart { text: string; match: boolean }
+export interface GlobalSearchHit {
+  kind: 'segment' | 'work';
+  data_path: string;
+  output_dir: string;
+  work_title: string;
+  created_at: string;
+  date_day: string;
+  duration_seconds: number | null;
+  project_id: string;
+  project_name: string;
+  keywords: string[];
+  segment_index: number;
+  start: number;
+  end: number;
+  speaker: string | null;
+  snippet_parts: SearchHighlightPart[];
+  score: number;
+}
+export interface GlobalSearchRequest {
+  query?: string;
+  project_id?: string;
+  speaker?: string;
+  date_from?: string;
+  date_to?: string;
+  limit?: number;
+  refresh?: boolean;
+  output_dir?: string;
+}
+export interface GlobalSearchResponse {
+  ok: boolean;
+  query: string;
+  elapsed_ms: number;
+  indexed_works: number;
+  facets: { projects: { id: string; name: string }[]; speakers: string[] };
+  hits: GlobalSearchHit[];
+  total_hits: number;
+}
+export interface TopicMention {
+  data_path: string;
+  output_dir: string;
+  work_title: string;
+  created_at: string;
+  date_day: string;
+  project_id: string;
+  project_name: string;
+  start: number;
+  end: number;
+  speaker: string | null;
+  excerpt: string;
+  summary: string;
+  raw_topic: string;
+}
+export interface TopicGroup {
+  topic: string;
+  normalized_key: string;
+  anchor_keyword: string | null;
+  work_count: number;
+  mention_count: number;
+  projects: { id: string; name: string }[];
+  mentions: TopicMention[];
+}
+export interface TopicMapResponse {
+  ok: boolean;
+  model: string;
+  updated_at: string;
+  works_count: number;
+  topics_count: number;
+  topics: TopicGroup[];
+}
 export interface TaskProgress {
   action: TaskAction;
   fraction: number | null;
@@ -615,6 +708,11 @@ export interface TaskProgress {
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface MediaInputInfo { path: string; kind: 'Áudio' | 'Vídeo'; sizeBytes: number | null }
 export interface LaudaAPI {
+  getWatchFolders(): Promise<WatchFolderStatus>;
+  onWatchFoldersChanged(callback: (status: WatchFolderStatus) => void): () => void;
+  addWatchFolder(request: WatchFolderRequest): Promise<WatchFolderStatus>;
+  setWatchFolderEnabled(id: string, enabled: boolean): Promise<WatchFolderStatus>;
+  removeWatchFolder(id: string): Promise<WatchFolderStatus>;
   getMediaInfo(paths: string[]): Promise<MediaInputInfo[]>;
   getVoiceProfiles(): Promise<VoiceLibrary>;
   getProjects(): Promise<ProjectLibrary>;
@@ -662,4 +760,6 @@ export interface LaudaAPI {
   copyText(text: string): Promise<void>;
   listOllamaModels(): Promise<{ models: string[]; available: boolean; reason?: string; diagnosis?: Record<string, any> }>;
   listModelCatalog(options?: Partial<JobOptions>): Promise<ModelCatalogResponse>;
+  globalSearch?(req?: GlobalSearchRequest): Promise<GlobalSearchResponse>;
+  getTopicMap?(filter?: { project_id?: string; query?: string }): Promise<TopicMapResponse>;
 }

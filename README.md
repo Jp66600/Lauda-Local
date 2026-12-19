@@ -60,6 +60,29 @@ completo** ou **Personalizado**. As saídas continuam editáveis. A seleção mo
 tipo e tamanho; **Abrir pasta**, ao lado de **Alterar**, abre o destino atual.
 O estilo do vídeo fica em **Personalizar estilo e prévia**.
 
+Em **Configurações → Pastas monitoradas** ou no bloco de mesmo nome em
+**Novo trabalho**, adicione pastas locais de gravação. Escolha objetivo, plano de
+saídas, Projeto, subpastas e janela de estabilidade (padrão 10 s). As opções são
+capturadas na regra; os limites de recursos vigentes continuam valendo.
+O destino das saídas deve ficar fora das pastas monitoradas. Arquivos existentes
+são ignorados por padrão; incluí-los exige confirmação. O monitoramento funciona
+enquanto o aplicativo estiver aberto, com varredura a cada 2 s, e no Windows
+exige leitura exclusiva para recusar gravações ainda abertas. Arquivos temporários,
+nomes iniciados por ponto/til e links/junções são ignorados.
+
+**Iniciar fila automaticamente** inicia apenas uma fila ociosa, respeitando pausa,
+parada e agendamento. Desligado, apenas acrescenta itens à fila; uma fila já em
+execução continua normalmente. Pausar uma regra interrompe a detecção; ao retomar,
+novas chegadas acumuladas aguardam a estabilidade. Remover a regra preserva os
+trabalhos já enfileirados. A deduplicação por conteúdo é persistida por regra na
+mesma gravação do item da fila e sobrevive a reinício e limpeza de concluídos;
+recriar uma regra começa um histórico novo. Caminhos antigos ignorados na criação
+permanecem ignorados nessa regra. O indicador no cabeçalho mostra o monitoramento
+ativo e a atividade fica registrada no painel e em `logs/electron-main.log` do
+perfil. Limites: 32 regras sem sobreposição, 50000 entradas por pasta e 50000
+recibos de deduplicação por perfil; ao atingir um limite, o monitoramento informa
+o erro e preserva os dados.
+
 A verificação do ambiente aparece como indicador compacto; **Ver detalhes** mostra
 requisitos das opções selecionadas, caminhos e versões, pesos ASR, espaço livre e destino do Ollama.
 Ela orienta a instalação sem baixar pesos nem iniciar serviços. GPU e diarização
@@ -832,6 +855,26 @@ Transcrições longas são resumidas em duas passadas (parciais → consolidaç�
 para caber na janela de contexto de modelos pequenos. Se o Ollama não estiver
 no ar, ou o modelo não estiver baixado, o bloco sai como `[INDISPONÍVEL]` com o
 motivo e **o pipeline continua normalmente**.
+
+Em **Resultados → Perguntar sobre este trabalho**, consulte uma transcrição já
+pronta sem executar novamente o Whisper. Escolha um modelo de texto instalado
+e use **Tarefas por pessoa**, **Decisões tomadas**, **Rascunho de e-mail de
+follow-up**, **Riscos e pendências** ou escreva sua pergunta. Confira o modelo
+e o endpoint exibidos: um destino externo receberá o texto consultado.
+
+As citações com timestamps que correspondem aos trechos consultados saltam para
+o player na aba Transcrição. Use **Copiar resposta**, **Cancelar consulta** ou
+**Limpar conversa** conforme necessário. O histórico fica apenas em memória
+durante a visita a Resultados, separado por trabalho, e nunca altera a
+transcrição. Ao trocar de trabalho ou sair da página, uma consulta em andamento
+é cancelada; o encerramento no servidor Ollama não pode ser garantido.
+
+Para trabalhos longos, a consulta prioriza trechos relevantes à pergunta e
+informa quando usa contexto parcial. Confira as evidências antes de usar uma
+resposta: a seleção pode omitir trechos e o modelo pode errar. O chat limita o
+contexto a 8192 tokens (4096 por padrão), reserva espaço para a resposta e
+respeita o timeout configurado, até 300 segundos (120 por padrão). O histórico
+é limitado a seis respostas por trabalho e vinte trabalhos nesta visita.
 
 ---
 

@@ -92,7 +92,9 @@ def bounded_call(operation: Callable[[], Any], timeout: float) -> Any:
     return result[0]
 
 
-def bounded_json(request: urllib.request.Request, timeout: float) -> dict:
+def bounded_json(
+    request: urllib.request.Request, timeout: float, *, cancel: threading.Event | None = None,
+) -> dict:
     """Socket timeout alone is insufficient when a server trickles bytes."""
     completed = threading.Event()
     value: list[Any] = []
@@ -129,16 +131,28 @@ def bounded_json(request: urllib.request.Request, timeout: float) -> dict:
         finally:
             completed.set()
 
-    thread = threading.Thread(target=read, daemon=True)
-    thread.start()
-    if not completed.wait(timeout):
-        # Abort the local socket. This is not evidence of server cancellation.
+    def abort_socket() -> None:
         for response in responses:
             try:
                 response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
             except (OSError, AttributeError):
                 pass
-        raise TimeoutError("Prazo total Ollama esgotado; parada no servidor não confirmada.")
+
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError("Consulta cancelada; parada no servidor não confirmada.")
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + timeout
+    while True:
+        if cancel is not None and cancel.is_set():
+            abort_socket()
+            raise InterruptedError("Consulta cancelada; parada no servidor não confirmada.")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            abort_socket()
+            raise TimeoutError("Prazo total Ollama esgotado; parada no servidor não confirmada.")
+        if completed.wait(min(left, 0.05)):
+            break
     if not value:
         raise ValueError("Ollama não retornou conteúdo")
     if isinstance(value[0], Exception):

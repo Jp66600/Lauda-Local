@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Sun, Moon, Loader2, Pause, CheckCircle2, ArrowRight } from 'lucide-react';
+import { Sun, Moon, Loader2, Pause, CheckCircle2, ArrowRight, Search } from 'lucide-react';
 import type { QueueItem, QueueState } from '../types';
 import { STAGE_LABELS } from './ProgressBar';
 import { formatElapsedClock } from './queueState';
 import { buttonClass } from '../desktop';
+import { WatchFolderIndicator } from './WatchFoldersPanel';
 
 interface HeaderProps {
   darkMode: boolean;
@@ -14,6 +15,7 @@ interface HeaderProps {
   onOpenQueue?: () => void;
   onOpenResult?: (item: QueueItem) => void;
   onDismissFinished?: () => void;
+  onOpenGlobalSearch?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -25,6 +27,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenQueue,
   onOpenResult,
   onDismissFinished,
+  onOpenGlobalSearch,
 }) => {
   const active = queue?.items.find(item => item.id === queue.activeId);
   const pendingCount = queue?.items.filter(item => item.status === 'pending' && item.id !== queue.activeId).length ?? 0;
@@ -52,6 +55,20 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="min-h-14 shrink-0 px-6 py-2 border-b border-lauda-line bg-lauda-canvas flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-lg font-bold text-lauda-ink tracking-tight">{title}</h2>
       <div className="flex flex-wrap items-center gap-3">
+        <WatchFolderIndicator />
+        {onOpenGlobalSearch && (
+          <button
+            type="button"
+            data-testid="header-global-search"
+            className={buttonClass}
+            aria-label="Abrir busca global e mapa de assuntos (Ctrl+K)"
+            onClick={onOpenGlobalSearch}
+          >
+            <Search aria-hidden="true" size={14} />
+            <span>Busca global</span>
+            <kbd className="rounded border border-lauda-line bg-lauda-surface px-1 py-0.5 font-mono text-[10px] text-lauda-inkSoft">Ctrl+K</kbd>
+          </button>
+        )}
         {showActivity && onOpenQueue && (
           <button
             type="button"

@@ -217,7 +217,8 @@ export async function checkRun42({ temporary, launch, connect, terminateTree, un
     'Ouvir no editor posicionou player contínuo no trecho 26',
   );
   const pausedBeforeTextareaSpace = await ui(`document.querySelector('section[aria-label="Player contínuo sincronizado"] audio').paused`);
-  await ui(`document.querySelector('textarea').focus()`);
+  await ui(`document.querySelector('section[aria-label^="Editor de trechos de "] textarea').focus()`);
+  assert.equal(await ui(`document.activeElement?.closest('section[aria-label^="Editor de trechos de "]') !== null`), true);
   await ui.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ', unmodifiedText: ' ' });
   await ui.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
   assert.equal(

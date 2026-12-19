@@ -265,6 +265,41 @@ def main(argv: list[str] | None = None) -> int:
 
             emit({"library": load_projects()})
             return 0
+        if args and args[0] == "search":
+            from .search_index import search_works
+
+            saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para search: esperado objeto.")
+            raw_roots = saved.get("roots") or []
+            if not isinstance(raw_roots, list) or any(type(r) is not str or not r.strip() for r in raw_roots):
+                raise ValueError("roots inválido para search.")
+            emit(
+                search_works(
+                    str(saved.get("query") or ""),
+                    roots=[Path(r) for r in raw_roots],
+                    project_id=saved.get("project_id") if type(saved.get("project_id")) is str else None,
+                    speaker=saved.get("speaker") if type(saved.get("speaker")) is str else None,
+                    date_from=saved.get("date_from") if type(saved.get("date_from")) is str else None,
+                    date_to=saved.get("date_to") if type(saved.get("date_to")) is str else None,
+                    limit=int(saved.get("limit", 50)) if type(saved.get("limit", 50)) is int else 50,
+                    refresh=bool(saved.get("refresh", True)),
+                )
+            )
+            return 0
+        if args and args[0] == "topic-map":
+            from .topic_mapper import get_topic_map
+
+            saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para topic-map: esperado objeto.")
+            emit(
+                get_topic_map(
+                    project_id=saved.get("project_id") if type(saved.get("project_id")) is str else None,
+                    query=saved.get("query") if type(saved.get("query")) is str else None,
+                )
+            )
+            return 0
         if args and args[0] == "video":
             saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
             if not isinstance(saved, dict):
@@ -308,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
                 _start_parent_watchdog(cancel)
                 threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
                 result = _export_clip(task_payload, cancel)
-            elif task["action"] in ("install-model", "pull-model"):
+            elif task["action"] in ("install-model", "pull-model", "map-topics", "ask-transcript"):
                 from .desktop_services import run_task
 
                 _start_parent_watchdog(cancel)

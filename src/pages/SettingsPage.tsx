@@ -1,4 +1,5 @@
 import { FilesPage } from './FilesPage';
+import { WatchFoldersPanel } from '../components/WatchFoldersPanel';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { VoiceProfilesPanel } from '../components/VoiceProfilesPanel';
 import { ProjectsPanel } from '../components/ProjectsPanel';
@@ -17,6 +18,7 @@ const tabs = [
   ['voices', 'Pessoas e Vozes'],
   ['projects', 'Projetos e Glossário'],
   ['data', 'Manutenção e Dados'],
+  ['watch', 'Pastas monitoradas'],
 ] as const;
 
 export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = ({ onDirtyChange }) => {
@@ -74,6 +76,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
     processing_profile: desktop.prefs.options.processing_profile || 'auto',
     ollama_device: desktop.prefs.options.ollama_device || 'auto',
     ollama_fallback_model: desktop.prefs.options.ollama_fallback_model ?? 'qwen3:8b',
+    ollama_topic_model: desktop.prefs.options.ollama_topic_model ?? '',
     ollama_allow_fallback: desktop.prefs.options.ollama_allow_fallback ?? true,
     ollama_num_ctx: desktop.prefs.options.ollama_num_ctx ?? 0,
     ollama_timeout: desktop.prefs.options.ollama_timeout ?? 0,
@@ -257,6 +260,9 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
         <Field label="Modelo preferido" hint="Se não estiver baixado, o motor tenta a reserva se a política permitir. Uma falha de carregamento também pode usar a reserva.">
           <input aria-label="Modelo preferido" list="ollama-models" className={fieldClass} value={model} onChange={event => setModel(event.target.value)} />
         </Field>
+        <Field label="Modelo de texto dedicado (Mapa de Assuntos)" hint="Opcional e separado do modelo de resumo: usado para mapear temas entre reuniões (Ctrl+K). Em branco, usa o modelo leve instalado.">
+          <input aria-label="Modelo de texto dedicado (Mapa de Assuntos)" list="ollama-models" placeholder="Automático (ex.: qwen3:0.6b)" className={fieldClass} value={options.ollama_topic_model ?? ''} onChange={event => patch({ ollama_topic_model: event.target.value })} />
+        </Field>
         <datalist id="ollama-models">{models.map(value => <option key={value} value={value} />)}</datalist>
         <Field label="Raciocínio do resumo" hint="Desligado é mais rápido. Em gpt-oss, que não desliga o raciocínio, usa o menor nível. Títulos de pasta continuam rápidos."><select aria-label="Raciocínio do resumo" className={fieldClass} value={think} onChange={event => setDraft(old => ({ ...old, ollama_think: event.target.value as ThinkLevel }))}><option value="off">Desligado / mínimo</option><option value="low">Baixo</option><option value="medium">Médio</option><option value="high">Alto</option><option value="max">Máximo aceito pelo modelo</option></select></Field>
         <details className="space-y-3 rounded-lg border border-lauda-line p-3">
@@ -300,6 +306,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
         <FilesPage />
       </div>}
     </div>
+    <div {...panelProps(6)}>{activeTab === 6 && <WatchFoldersPanel />}</div>
     <dialog
       ref={ollamaDialogRef}
       aria-labelledby={ollamaDialogTitleId}

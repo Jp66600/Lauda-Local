@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Copy, Check, FileText } from 'lucide-react';
+import { Copy, Check, FileText, Search, Sparkles } from 'lucide-react';
 import type { JobOptions, OutputDataSummary, OutputWork } from '../types';
 import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
 import { FileTabsViewer } from '../components/FileTabsViewer';
@@ -7,6 +7,7 @@ import { OpenFolderButton } from '../components/ActionButtons';
 import { buildMeetingMinutesMarkdown, resolveSpeakerDisplay, SUMMARY_STYLE_LABELS } from '../components/meetingMinutes';
 import { formatSpokenDuration, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { useProjectLibrary } from '../projects';
+import { AskTranscriptPanel } from '../components/AskTranscriptPanel';
 
 const TABS = ['Visão geral e Resumo', 'Transcrição', 'Legendas', 'Arquivos e Vídeo'] as const;
 const TRANSCRIPT = ['.transcript.txt', '.falas.txt'];
@@ -210,7 +211,7 @@ export const ResultsPage: React.FC = () => {
     desktop.notify(video ? 'Regeração do vídeo iniciada na fila.' : 'Repetição das saídas iniciada na fila.');
   }
   return <div className="space-y-4">
-    <div className="flex flex-wrap gap-2"><input aria-label="Buscar trabalhos" placeholder="Buscar trabalhos..." className={`${fieldClass} min-w-40 flex-1`} value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Filtrar trabalhos por projeto" className={`${fieldClass} !w-auto`} value={projectFilter} onChange={e => setProjectFilter(e.target.value)}><option value="all">Todos os projetos</option><option value="__none__">Sem projeto</option>{projectFilterOptions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select><select aria-label="Filtrar trabalhos por status" className={`${fieldClass} !w-auto`} value={status} onChange={e => setStatus(e.target.value)}><option value="all">Todos os trabalhos</option><option value="available">Disponíveis</option><option value="error">Com erro</option></select><button className={buttonClass} disabled={loading || dirty} onClick={() => void refresh()}>Atualizar trabalhos</button></div>
+    <div className="flex flex-wrap gap-2"><input aria-label="Buscar trabalhos" placeholder="Buscar trabalhos..." className={`${fieldClass} min-w-40 flex-1`} value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Filtrar trabalhos por projeto" className={`${fieldClass} !w-auto`} value={projectFilter} onChange={e => setProjectFilter(e.target.value)}><option value="all">Todos os projetos</option><option value="__none__">Sem projeto</option>{projectFilterOptions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select><select aria-label="Filtrar trabalhos por status" className={`${fieldClass} !w-auto`} value={status} onChange={e => setStatus(e.target.value)}><option value="all">Todos os trabalhos</option><option value="available">Disponíveis</option><option value="error">Com erro</option></select><button type="button" className={buttonClass} onClick={() => desktop.openGlobalSearch?.('search')}><Search aria-hidden="true" size={14} />Busca global (Ctrl+K)</button><button type="button" className={buttonClass} onClick={() => desktop.openGlobalSearch?.('topics')}><Sparkles aria-hidden="true" size={14} />Mapa de assuntos</button><button className={buttonClass} disabled={loading || dirty} onClick={() => void refresh()}>Atualizar trabalhos</button></div>
     {loading && <p role="status">Lendo trabalhos...</p>}
     <div className="grid items-start gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
       <section aria-label="Trabalhos disponíveis" className={`${cardClass} max-h-[70vh] overflow-auto`}>
@@ -285,6 +286,7 @@ export const ResultsPage: React.FC = () => {
           </details>
         )}
         <nav ref={tabs} aria-label="Seções do trabalho" role="tablist" className="flex flex-wrap gap-2">{TABS.map((label, index) => <button key={label} id={`${scanKey}-tab-${index}`} aria-controls={`${scanKey}-panel-${index}`} role="tab" aria-selected={tab === index} tabIndex={tab === index ? 0 : -1} className={`${buttonClass} ${tab === index ? '!border-lauda-accent' : ''}`} onClick={() => setTab(index)} onKeyDown={event => { handleLinearKeyNavigation(event, tabs.current, 'button', 'horizontal'); const all = [...tabs.current!.querySelectorAll('button')]; const focused = all.indexOf(document.activeElement as HTMLButtonElement); if (focused >= 0) setTab(focused); }}>{label}</button>)}</nav>
+        {selected.dataPath && <AskTranscriptPanel dataPath={selected.dataPath} onSeek={seconds => { setTab(1); setSeekRequest({ seconds, token: performance.now() }); }} />}
         {[0,1,2,3].map(index => <section key={`${selected.id}-${index}`} id={`${scanKey}-panel-${index}`} role="tabpanel" aria-labelledby={`${scanKey}-tab-${index}`} hidden={tab !== index}>
           {index === 0 && <div className="space-y-4">
             {selected.history?.detail && <p role="status">{selected.history.detail}</p>}

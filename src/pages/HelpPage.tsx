@@ -5,6 +5,14 @@ import type { PageKey } from '../types';
 
 const topics = [
   {
+    title: 'Como importar gravações automaticamente', icon: FolderOpen, page: 'settings', action: 'Abrir Configurações',
+    steps: [
+      'Abra Pastas monitoradas e escolha uma pasta local, objetivo, Projeto e formatos de saída. Arquivos existentes são ignorados; incluí-los exige confirmação.',
+      'Mantenha o aplicativo aberto. Novos arquivos aguardam estabilidade e fechamento antes de entrar na fila. No Windows, uma gravação ainda aberta é recusada mesmo sem mudanças recentes.',
+      'Iniciar fila automaticamente respeita pausas, paradas e agendamentos. Desligado, apenas adiciona itens. Pausar ou remover uma regra não cancela os itens que já entraram na fila. Consulte Atividade recente e Logs para investigar.',
+    ],
+  },
+  {
     title: 'Como transcrever uma reunião', icon: AudioLines, page: 'job', action: 'Abrir Novo trabalho',
     steps: [
       'Em Novo trabalho, adicione a gravação e escolha Reunião com falantes. Confira o idioma e os formatos que deseja receber.',
@@ -40,6 +48,14 @@ const topics = [
     steps: [
       'Em Novo trabalho, abra Agendar execução da fila e escolha um horário. Para o Windows abrir o Lauda no horário agendado, escolha a abertura automática e mantenha a sessão iniciada.',
       'Pausar segura os próximos arquivos enquanto a fila tenta pausar o atual. Ao fechar, o Lauda guarda a fila e os pontos de retomada já gravados. Use Iniciar agora para cancelar o horário e retomar.',
+    ],
+  },
+  {
+    title: 'Como perguntar sobre uma transcrição', icon: CircleHelp, page: 'results', action: 'Abrir Resultados',
+    steps: [
+      'Selecione um trabalho em Resultados e abra Perguntar sobre este trabalho. Confira o modelo instalado e o endpoint Ollama: o texto consultado será enviado a esse endereço.',
+      'Use as perguntas de tarefas, decisões, e-mail e riscos ou escreva sua pergunta. Clique nos timestamps da resposta para ouvir a evidência e use Copiar resposta para aproveitá-la.',
+      'Em reuniões longas, a resposta pode usar apenas parte dos trechos. Confira as evidências. Cancele a consulta a qualquer momento; o histórico fica em memória por trabalho e pode ser apagado em Limpar conversa.',
     ],
   },
   {

@@ -64,6 +64,7 @@ const runtime: QueueRuntime = {
 const finished = new Set(['done', 'error', 'cancelled']);
 export class JobQueue {
   private items: QueueItem[] = [];
+  private watchReceipts = new Set<string>();
   private running = false;
   private paused = false;
   private schedule: QueueSchedule | null = null;
@@ -82,6 +83,7 @@ export class JobQueue {
       throw new Error('Formato da fila inválido ou versão desconhecida.');
     }
     const store = !isLegacyArray ? restored : null;
+    this.watchReceipts = new Set(store?.watchReceipts ?? []);
     const items = isLegacyArray ? restored : store!.items;
     this.items = items.filter(item => item?.options?.input_path && item.id).map(item => ({
       ...structuredClone(item), status: finished.has(item.status) ? item.status : 'pending',
@@ -107,7 +109,24 @@ export class JobQueue {
       scheduleWaitReason: this.scheduleWaitReason,
     };
   }
-  persisted(): QueueStore { return { version: 2, items: this.items.map(cloneQueueItem), paused: this.paused, schedule: cloneSchedule(this.schedule) }; }
+  persisted(): QueueStore { return { version: 2, items: this.items.map(cloneQueueItem), paused: this.paused, schedule: cloneSchedule(this.schedule), ...(this.watchReceipts.size ? { watchReceipts: [...this.watchReceipts] } : {}) }; }
+  hasWatchReceipt(key: string): boolean { return this.watchReceipts.has(key); }
+  /** A confirmação e o item são persistidos na mesma gravação atômica da fila. */
+  enqueueWatched(option: JobOptions, receipt: string): boolean {
+    if (this.watchReceipts.has(receipt)) return true;
+    if (!/^[a-f0-9]{64}$/.test(receipt) || this.watchReceipts.size >= 50_000) throw new Error('Histórico do monitoramento atingiu o limite de 50000 arquivos.');
+    if (this.items.length >= 10_000) throw new Error('A fila atingiu o limite máximo de itens.');
+    const key = path.resolve(option.input_path).toLowerCase();
+    if (this.items.some(item => !finished.has(item.status) && path.resolve(item.options.input_path).toLowerCase() === key)) return false;
+    this.watchReceipts.add(receipt);
+    try { this.enqueue([option], true); }
+    catch (error) { this.watchReceipts.delete(receipt); throw error; }
+    return true;
+  }
+  startFromWatchFolder() {
+    // Uma chegada nunca equivale a um comando manual de retomar/iniciar agora.
+    if (!this.paused && !this.schedule && !this.stopped && !this.running && this.clock.canStart()) this.start();
+  }
   get busy() { return this.active !== null; }
   halt() {
     this.running = false; this.paused = true; this.schedule = null; this.scheduleWaitReason = null; this.controlState = 'paused'; this.controlMessage = null; this.stopped = false;
@@ -448,21 +467,24 @@ export class JobQueue {
     this.arm();
     return this.snapshot();
   }
-  enqueue(options: JobOptions[]) {
+  enqueue(options: JobOptions[], preserveStopped = false) {
     // Valida o lote inteiro antes de alterar a fila.
     for (const option of options) {
       if (!option.input_path || !path.isAbsolute(option.input_path)) throw new Error('Escolha um arquivo de mídia com caminho completo.');
       captureOutputPlan(option);
     }
     const previous = { items: [...this.items], stopped: this.stopped };
-    this.stopped = false;
+    if (!preserveStopped) this.stopped = false;
     for (const option of options) {
       const key = path.resolve(option.input_path).toLowerCase();
       if (this.items.some(item => !finished.has(item.status) && path.resolve(item.options.input_path).toLowerCase() === key)) continue;
       const captured = captureOutputPlan(structuredClone(option));
       this.items.push({ id: randomUUID(), name: path.basename(option.input_path), options: captured, status: 'pending', stage: 'probe', fraction: 0, message: 'Na fila', deliveries: pendingDeliveries(captured.output_plan ?? []) });
     }
-    try { this.publish(); } catch (error) { Object.assign(this, previous); throw error; }
+    try {
+      if (preserveStopped && JSON.stringify(this.persisted()).length > 10_000_000) throw new Error('A fila atingiu o limite de armazenamento; remova itens antigos antes de monitorar.');
+      this.publish();
+    } catch (error) { Object.assign(this, previous); throw error; }
     return this.snapshot();
   }
   updateSpeakers(id: string, patch: { speaker_hints?: string[] | null; meeting_preset?: MeetingPreset | null }) {

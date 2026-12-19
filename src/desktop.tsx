@@ -10,6 +10,7 @@ export interface DesktopContext {
   reconcileSchedule(action?: ScheduleReconcileAction): Promise<ScheduleReconciliation>;
   navigate?: (page: PageKey) => void;
   openResult?: (target: OpenJobResultTarget) => void;
+  openGlobalSearch?: (tab?: 'search' | 'topics') => void;
   requestedResult?: (OpenJobResultTarget & { token: number }) | null;
   focusQueueToken?: number;
   requestFocusQueue?: () => void;

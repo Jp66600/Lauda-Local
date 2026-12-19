@@ -152,6 +152,10 @@ class JobOptions:
     ollama_fallback_model: str = field(
         default_factory=lambda: os.environ.get("OLLAMA_FALLBACK_MODEL", "qwen3:8b")
     )
+    #: Modelo leve/texto dedicado (opcional) para mapeamento temático (GI-48).
+    ollama_topic_model: str = field(
+        default_factory=lambda: os.environ.get("OLLAMA_TOPIC_MODEL", "")
+    )
     #: Raciocinio do modelo no resumo: off (padrao, mais rapido), max
     #: (o maximo que o modelo aceita) ou low/medium/high (modelos com niveis,
     #: como o gpt-oss). Pensar deixa o resumo bem mais lento.
@@ -225,7 +229,7 @@ class JobOptions:
         self.input_path = Path(self.input_path).expanduser().resolve()
         self.output_dir = Path(self.output_dir).expanduser().resolve()
         self.models_dir = Path(self.models_dir).expanduser().resolve()
-        for name in ("ollama_model", "ollama_fallback_model"):
+        for name in ("ollama_model", "ollama_fallback_model", "ollama_topic_model"):
             value = getattr(self, name)
             if type(value) is not str or len(value) > 256 or any(c.isspace() or ord(c) < 32 for c in value) or (name == "ollama_model" and not value):
                 raise ValueError(f"Modelo Ollama inválido: {name}")

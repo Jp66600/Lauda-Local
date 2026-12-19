@@ -312,15 +312,23 @@ export const MediaSyncPlayer: React.FC<MediaSyncPlayerProps> = ({
 
   useEffect(() => {
     if (!seekRequest || seekRequest.token === lastSeekTokenRef.current) return;
-    lastSeekTokenRef.current = seekRequest.token;
     if (player.streamInfo?.url && !player.streamError) {
+      lastSeekTokenRef.current = seekRequest.token;
       player.seekTo(seekRequest.seconds, { autoplay: seekRequest.autoplay ?? true });
-    } else if (onFallbackPlaybackRequested && segments.length > 0) {
-      const idx = segments.findIndex(seg => seekRequest.seconds >= seg.start && seekRequest.seconds <= seg.end);
-      if (idx >= 0) onFallbackPlaybackRequested(idx);
+    } else if (mediaAvailable === false || player.streamError) {
+      if (segments.length > 0 || !player.loadingStream) {
+        lastSeekTokenRef.current = seekRequest.token;
+        player.seekTo(seekRequest.seconds, { autoplay: false });
+        if (mediaAvailable !== false && onFallbackPlaybackRequested && segments.length > 0) {
+          const idx = segments.findIndex(seg => seekRequest.seconds >= seg.start && seekRequest.seconds <= seg.end);
+          if (idx >= 0) onFallbackPlaybackRequested(idx);
+        }
+      }
     }
   }, [
+    mediaAvailable,
     onFallbackPlaybackRequested,
+    player.loadingStream,
     player.seekTo,
     player.streamError,
     player.streamInfo?.url,

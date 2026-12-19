@@ -6,6 +6,11 @@ function subscribe(channel: string, callback: (data: any) => void) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 const api: LaudaAPI = {
+  getWatchFolders: () => ipcRenderer.invoke('get-watch-folders'),
+  onWatchFoldersChanged: callback => subscribe('watch-folders-changed', callback),
+  addWatchFolder: request => ipcRenderer.invoke('add-watch-folder', request),
+  setWatchFolderEnabled: (id, enabled) => ipcRenderer.invoke('set-watch-folder-enabled', id, enabled),
+  removeWatchFolder: id => ipcRenderer.invoke('remove-watch-folder', id),
   getVoiceProfiles: () => ipcRenderer.invoke('get-voice-profiles'),
   getProjects: () => ipcRenderer.invoke('get-projects'),
   videoAction: payload => ipcRenderer.invoke('video-action', payload),
@@ -36,6 +41,8 @@ const api: LaudaAPI = {
   copyText: text => ipcRenderer.invoke('copy-text', text),
   listOllamaModels: () => ipcRenderer.invoke('list-ollama-models'),
   listModelCatalog: options => ipcRenderer.invoke('list-model-catalog', options),
+  globalSearch: req => ipcRenderer.invoke('global-search', req),
+  getTopicMap: filter => ipcRenderer.invoke('get-topic-map', filter),
   getQueue: () => ipcRenderer.invoke('get-queue'), enqueueJobs: options => ipcRenderer.invoke('enqueue-jobs', options),
   startQueue: () => ipcRenderer.invoke('start-queue'), pauseJob: paused => ipcRenderer.invoke('pause-job', paused),
   pauseQueue: () => ipcRenderer.invoke('pause-queue'), reorderQueue: ids => ipcRenderer.invoke('reorder-queue', ids),

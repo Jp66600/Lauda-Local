@@ -8,6 +8,7 @@ import { asrBadgeClass, describeAsrBanner, evaluateOllamaModelFit, ollamaFitBadg
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, iconButtonClass, primaryClass } from '../desktop';
 import { handleLinearKeyNavigation } from '../accessibility';
 import { QueuePanel } from '../components/QueuePanel';
+import { WatchFoldersPanel } from '../components/WatchFoldersPanel';
 import { EnvironmentPanel } from '../components/EnvironmentPanel';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 import { captureProject, useProjectLibrary } from '../projects';
@@ -474,6 +475,7 @@ export const JobPage: React.FC = () => {
       </div></details>
       <p className="text-[11px] text-lauda-inkSoft" title="Cada arquivo captura estas opções, os limites de Desempenho e o modelo Ollama ao entrar na fila. Alterações futuras só valem para novos itens.">As opções são salvas com cada item da fila.</p>
     </form>
+    <WatchFoldersPanel compact currentOptions={form} />
     {(desktop.queue.items.length > 0 || desktop.queue.schedule || (desktop.reconciliation && desktop.reconciliation.status !== 'ok')) && <div ref={queueRef} tabIndex={-1}><QueuePanel /></div>}
 
   </div>;

@@ -6,6 +6,7 @@ import { syncModalDialog } from './accessibility';
 import { pickResultTarget } from '../electron/taskbar-progress';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { JobPage } from './pages/JobPage';
 import { VideoEditorPage } from './pages/VideoEditorPage';
 import { ResultsPage } from './pages/ResultsPage';
@@ -56,6 +57,8 @@ export const App: React.FC = () => {
   const [closeReq, setCloseReq] = useState<CloseConfirmationRequest | null>(null);
   const [lastFinishedItem, setLastFinishedItem] = useState<QueueItem | null>(null);
   const [requestedResult, setRequestedResult] = useState<(OpenJobResultTarget & { token: number }) | null>(null);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalSearchTab, setGlobalSearchTab] = useState<'search' | 'topics'>('search');
   const [focusQueueToken, setFocusQueueToken] = useState(0);
   const prevQueueRef = useRef<QueueState | null>(null);
   const closeDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -100,6 +103,25 @@ export const App: React.FC = () => {
     setPage('job');
     setFocusQueueToken(token => token + 1);
   }), [guardNavigation]);
+
+  const openGlobalSearch = useCallback((tab: 'search' | 'topics' = 'search') => {
+    setGlobalSearchTab(tab);
+    setGlobalSearchOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        const openDialog = document.querySelector('dialog[open]');
+        if (openDialog && !globalSearchOpen) return;
+        event.preventDefault();
+        setGlobalSearchOpen(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [globalSearchOpen]);
 
   useEffect(() => {
     syncModalDialog(closeDialogRef.current, Boolean(closeReq));
@@ -181,7 +203,7 @@ export const App: React.FC = () => {
     }
   };
 
-  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, notify, runTask, reconcileSchedule, navigate, openResult, requestedResult, focusQueueToken, requestFocusQueue }}>
+  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, notify, runTask, reconcileSchedule, navigate, openResult, openGlobalSearch, requestedResult, focusQueueToken, requestFocusQueue }}>
     <a href="#main-content" className="skip-link visually-hidden">Pular para o conteúdo principal</a>
     <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
       <Sidebar queueCount={queue.items.filter(item => ['pending', 'running', 'paused'].includes(item.status)).length} currentPage={page} onPageChange={navigate} />
@@ -195,6 +217,7 @@ export const App: React.FC = () => {
           onOpenQueue={requestFocusQueue}
           onOpenResult={item => openResult(pickResultTarget(item))}
           onDismissFinished={() => setLastFinishedItem(null)}
+          onOpenGlobalSearch={() => openGlobalSearch('search')}
         />
         {error && <div role="alert" className="mx-6 mt-2 flex max-h-32 shrink-0 items-start justify-between gap-4 overflow-auto rounded-xl border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-sm"><span className="min-w-0 break-words select-text">{error}</span><button type="button" className={iconButtonClass} aria-label="Fechar aviso" onClick={() => setError('')}><span aria-hidden="true">✕</span></button></div>}
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-auto p-6">
@@ -211,7 +234,7 @@ export const App: React.FC = () => {
                       {Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%
                     </span>
                   )}
-                  {['pull-model', 'install-model', 'benchmark', 'plan-migration', 'export-video-clip'].includes(task.action) && (
+                  {['pull-model', 'install-model', 'benchmark', 'plan-migration', 'export-video-clip', 'map-topics', 'ask-transcript'].includes(task.action) && (
                     <button type="button" className={buttonClass} onClick={() => { void api().cancelTask().catch(reportError); }}>
                       Cancelar operação
                     </button>
@@ -326,6 +349,12 @@ export const App: React.FC = () => {
         </div>
       </div>
     </dialog>
+    <GlobalSearchModal
+      open={globalSearchOpen}
+      initialTab={globalSearchTab}
+      onClose={() => setGlobalSearchOpen(false)}
+      onSelectResult={openResult}
+    />
   </Desktop.Provider>;
 };
 

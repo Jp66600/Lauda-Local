@@ -55,11 +55,17 @@ import {
   parseScheduleRequest,
   parseTaskEvent,
   parseTaskPayload,
+  parseTopicMapFilter,
+  parseGlobalSearchRequest,
   parseUpdateSpeakersPayload,
   parseVideoActionPayload,
 } from './validation.js';
 import { buildCompletionNotificationPayload, pickResultTarget, resolveTaskbarProgress } from './taskbar-progress.js';
 import { JobQueue } from './jobs.js';
+import { WatchFolders, MEDIA_SUFFIXES } from './watch-folder.js';
+import { parseWatchFolderRequest } from './validation.js';
+import { parseProjectLibrary, projectSnapshot } from './projects.js';
+import { parseVoiceLibrary, meetingSnapshot } from './voices.js';
 import { captureOutputPlan, NEW_PROFILE_DEFAULT_PLAN } from './output-plan.js';
 import { resolveScheduleOccurrence } from './schedule-rules.js';
 import { taskName, WindowsQueueScheduler } from './windows-scheduler.js';
@@ -115,7 +121,7 @@ let taskWorker: { worker: ReturnType<typeof startBackend>; action: TaskAction; c
 const migrationPlans = new Map<string, unknown>();
 const DEFAULT_LIMITS = { cpu_percent: 60, ram_percent: 50, gpu_percent: 60, vram_percent: 80 };
 const DEFAULT_DOWNLOAD_LIMITS = { max_mb_per_sec: 0, min_free_gb: 1, max_retries: 2 };
-const mediaSuffixes = new Set(['.wav','.mp3','.m4a','.aac','.flac','.ogg','.opus','.wma','.aiff','.mp4','.mkv','.webm','.mov','.avi','.m4v','.mpg','.mpeg','.wmv','.ts']);
+const mediaSuffixes = MEDIA_SUFFIXES;
 const mediaFilters = [{ name: 'Áudio e vídeo', extensions: [...mediaSuffixes].map(ext => ext.slice(1)) }, { name: 'Todos', extensions: ['*'] }];
 const windowsScheduler = new WindowsQueueScheduler(USER_DIR, process.execPath, [...(app.isPackaged ? [] : [APP_ROOT]), `--lauda-profile-dir=${USER_DIR}`], ROOT_DIR);
 let startupFailure: string | null = null;
@@ -412,6 +418,14 @@ const queue = new JobQueue((options, event) => {
   getIdleSeconds: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
   onError: error => { reportMainError('Falha ao finalizar worker', error); send('queue-changed', queue.snapshot()); },
 });
+const watchFolders = new WatchFolders(path.join(USER_DIR, 'watch-folders.json'), {
+  enqueue: (options, receipt) => queue.enqueueWatched(parseOptions({ ...options, limits: prefs().limits }), receipt),
+  hasReceipt: receipt => queue.hasWatchReceipt(receipt),
+  canEnqueue: () => !startupFailure && !maintenance && !schedulingEdit && !quitAfterWork,
+  start: () => queue.startFromWatchFolder(),
+  audit: message => logMainError(MAIN_LOG_PATH, 'Pasta monitorada', message),
+  changed: status => send('watch-folders-changed', status),
+});
 function publishReconciliation(next: ScheduleReconciliation, logFailure = true): ScheduleReconciliation {
   scheduleReconciliation = next;
   if (logFailure && next.status !== 'ok') {
@@ -505,7 +519,7 @@ function idle() { if (queue.busy || (queue.snapshot().running && !queue.snapshot
 function handle(channel: string, fn: (...args: any[]) => any) {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: any[]) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Origem IPC não autorizada.');
-    if (startupFailure && !/^(get-|read-|open-|reveal-path|copy-text|select-|list-|preview-)/.test(channel)) throw new Error(startupFailure);
+    if (startupFailure && !/^(get-|read-|open-|reveal-path|copy-text|select-|list-|preview-|global-search)/.test(channel)) throw new Error(startupFailure);
     try { return await fn(...args); }
     catch (error) { reportMainError(`IPC ${channel}`, error); throw error; }
   });
@@ -527,7 +541,7 @@ async function collectMedia(paths: string[]): Promise<string[]> {
 async function info(action: string, overrides: Record<string, any> = {}) {
   let value: any = null;
   const saved = prefs();
-  const payload = action === 'video'
+  const payload = action === 'video' || action === 'search' || action === 'topic-map'
     ? overrides
     : { ...saved.options, limits: saved.limits, ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}), ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}), ...overrides };
   const worker = startBackend(action, payload, event => { value = event; });
@@ -538,7 +552,7 @@ async function info(action: string, overrides: Record<string, any> = {}) {
 async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>): Promise<TaskResult> {
   const { action, payload: validatedPayload } = parseTaskPayload(rawAction, rawPayload);
   idle();
-  const usesWorkSubtitles = action === 'export-video-clip' || (action === 'edit-transcript' && validatedPayload.subtitle_cues);
+  const usesWorkSubtitles = action === 'ask-transcript' || action === 'export-video-clip' || (action === 'edit-transcript' && validatedPayload.subtitle_cues);
   if (usesWorkSubtitles && !isKnownWorkDataPath(String(validatedPayload.data_path), collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
   let payload = validatedPayload;
   maintenance = true;
@@ -564,10 +578,25 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
       if (!plan) throw new Error('Gere uma prévia nesta sessão antes de aplicar.');
       payload = { plan };
     }
-    if (action === 'rename-job' && payload.use_ai) {
+    if (action === 'ask-transcript' || (action === 'rename-job' && payload.use_ai)) {
       const saved = prefs();
       payload = {
         ...payload,
+        options: {
+          ...saved.options,
+          ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}),
+          ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}),
+          ...(typeof payload.options === 'object' && payload.options ? payload.options : {}),
+        },
+      };
+    }
+    if (action === 'map-topics') {
+      const saved = prefs();
+      const extraRoot = typeof payload.output_dir === 'string' && payload.output_dir ? [payload.output_dir] : [];
+      const roots = [...new Set([...collectSearchRoots(), ...extraRoot])];
+      payload = {
+        ...payload,
+        roots,
         options: {
           ...saved.options,
           ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}),
@@ -610,7 +639,13 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
       if (event.t === 'error') { result = { ok: false, error: event.message }; received = true; }
     });
     taskWorker = { worker, action, cancelled: false };
-    const deadline = setTimeout(() => void terminateTree(worker.process), 2 * 60 * 60 * 1000);
+    const deadline = setTimeout(() => {
+      if (action === 'ask-transcript') {
+        result = { ok: false, error: 'Prazo da consulta esgotado. Confira Ollama e escolha um modelo menor. Parada no servidor não confirmada.' };
+        received = true;
+      }
+      void terminateTree(worker.process);
+    }, action === 'ask-transcript' ? 315000 : 2 * 60 * 60 * 1000);
     try { await worker.done; } finally { clearTimeout(deadline); }
     if (action === 'plan-migration' && result.plan) {
       migrationPlans.clear();
@@ -654,7 +689,7 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
         });
       });
     }
-    return result;
+    return taskWorker?.cancelled ? { ok: false, cancelled: true, message: action === 'ask-transcript' ? 'Consulta cancelada; parada no servidor não confirmada.' : 'Operação cancelada.' } : result;
   } catch (error) { return taskWorker?.cancelled ? { ok: false, cancelled: true, message: 'Operação cancelada.' } : received ? result : { ok: false, error: String(error) }; }
   finally { taskWorker = null; maintenance = false; send('task-progress', null); queue.checkSchedule(); }
 }
@@ -711,12 +746,13 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
 });
 void app.whenReady().then(() => {
   createWindow();
-  if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); }
+  if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); watchFolders.start(); }
   powerMonitor.on('resume', () => { if (!startupFailure) { queue.checkSchedule(); void runReconciliation('check'); } });
   powerMonitor.on('on-ac', () => { if (!startupFailure) queue.checkSchedule(); });
   powerMonitor.on('on-battery', () => { if (!startupFailure) queue.checkSchedule(); });
 });
 function haltAllWork(label: string, error: unknown) {
+  watchFolders.dispose();
   queue.halt();
   queuePersistence.flush(false);
   reportMainError(label, error);
@@ -725,6 +761,7 @@ function haltAllWork(label: string, error: unknown) {
 }
 let quittingCleaned = false;
 app.on('will-quit', event => {
+  watchFolders.dispose();
   cancelAllOutputScans();
   void mediaStreamServer.close();
   queuePersistence.flush(false);
@@ -743,6 +780,7 @@ process.on('uncaughtException', error => haltAllWork('Exceção no processo prin
 process.on('unhandledRejection', error => haltAllWork('Rejeição no processo principal', error));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    watchFolders.dispose();
     cancelAllOutputScans();
     void mediaStreamServer.close();
     queuePersistence.flush(false);
@@ -768,6 +806,23 @@ handle('select-folder', async () => { const result = await dialog.showOpenDialog
 handle('media-from-paths', collectMedia);
 handle('get-media-info', readMediaInfo);
 handle('get-prefs', prefs); handle('save-prefs', savePrefs);
+handle('get-watch-folders', () => watchFolders.snapshot());
+handle('add-watch-folder', async raw => {
+  const request = parseWatchFolderRequest(raw);
+  const saved = prefs();
+  const options = captureOutputPlan(parseOptions({
+    ...saved.options, limits: saved.limits, ollama_model: saved.ollama_model, ollama_think: saved.ollama_think,
+    ...request.options, input_path: request.folder,
+    output_dir: request.options.output_dir || saved.options.output_dir || OUTPUT_DIR,
+  }));
+  if (options.project_snapshot) {
+    options.project_snapshot = projectSnapshot(parseProjectLibrary(readJson(path.join(USER_DIR, 'projects.json'), { version: 1, projects: [] })), options.project_snapshot.id);
+    if (options.project_snapshot.meeting_preset_id) options.meeting_preset = meetingSnapshot(parseVoiceLibrary(readJson(path.join(USER_DIR, 'voice_profiles.json'), { version: 1, people: [], presets: [] })), options.project_snapshot.meeting_preset_id);
+  }
+  return watchFolders.add(request, options);
+});
+handle('set-watch-folder-enabled', (id, enabled) => watchFolders.setEnabled(parseJobId(id), parseBoolean(enabled, 'enabled')));
+handle('remove-watch-folder', id => watchFolders.remove(parseJobId(id)));
 handle('get-history', () => historyItems(readJson(HISTORY_PATH, [])));
 handle('clear-history', () => { idle(); writeJson(HISTORY_PATH, []); return true; });
 handle('set-history-retention', rawRequest => {
@@ -873,8 +928,8 @@ handle('cancel-output-files', rawKey => {
   outputScans.delete(key);
 });
 handle('read-output-summary', (file, options) => readOutputSummaryAsync(absolute(file), parseOutputSummaryOptions(options)));
-function collectKnownWorkRoots(): string[] {
-  const roots = new Set<string>([OUTPUT_DIR]);
+function collectKnownWorkRoots({ includeDefaultDir = true } = {}): string[] {
+  const roots = new Set<string>(includeDefaultDir ? [OUTPUT_DIR] : []);
   const addRoot = (candidate: unknown) => {
     if (typeof candidate === 'string' && candidate.trim() && path.isAbsolute(candidate)) {
       roots.add(path.resolve(candidate));
@@ -897,7 +952,11 @@ function collectKnownWorkRoots(): string[] {
       }
     }
   }
+  if (roots.size === 0) roots.add(OUTPUT_DIR);
   return [...roots];
+}
+function collectSearchRoots(): string[] {
+  return collectKnownWorkRoots({ includeDefaultDir: process.env.LAUDA_TEST_HIDE !== '1' });
 }
 handle('read-audio-clip', raw => {
   const req = parseAudioClipRequest(raw);
@@ -981,6 +1040,13 @@ handle('confirm-close', allowClose => {
 handle('run-task', task);
 handle('get-voice-profiles', async () => (await info('voices')).library);
 handle('get-projects', async () => (await info('projects')).library);
+handle('global-search', async raw => {
+  const req = parseGlobalSearchRequest(raw);
+  const extraRoot = typeof req.output_dir === 'string' && req.output_dir ? [req.output_dir] : [];
+  const roots = [...new Set([...collectSearchRoots(), ...extraRoot])];
+  return info('search', { ...req, roots });
+});
+handle('get-topic-map', async raw => info('topic-map', parseTopicMapFilter(raw)));
 handle('video-action', async raw => {
   const payload = parseVideoActionPayload(raw);
   if (payload.op !== 'editor-frame') return info('video', payload);
@@ -992,7 +1058,7 @@ handle('video-action', async raw => {
 });
 handle('cancel-task', () => {
   if (taskWorker?.action === 'export-video-clip') return taskWorker.worker.requestCancel();
-  if (taskWorker && (taskWorker.action === 'install-model' || taskWorker.action === 'pull-model')) {
+  if (taskWorker && (taskWorker.action === 'install-model' || taskWorker.action === 'pull-model' || taskWorker.action === 'map-topics' || taskWorker.action === 'ask-transcript')) {
     const activeWorker = taskWorker;
     activeWorker.cancelled = true;
     activeWorker.worker.requestCancel();
