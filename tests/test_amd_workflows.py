@@ -330,7 +330,7 @@ def test_gpu_model_is_released_before_loading_cpu_fallback(tmp_path, monkeypatch
     choice = RuntimeChoice('cuda', 'float16', 'tiny', 'test GPU', [])
     monkeypatch.setattr(transcribe, 'select_runtime', lambda **_: choice)
     monkeypatch.setattr(transcribe, 'detect_hardware', lambda: None)
-    monkeypatch.setattr(transcribe, 'load_model_with_fallback', lambda _: (Model(), choice))
+    monkeypatch.setattr(transcribe, 'load_model_with_fallback', lambda *_a, **_kw: (Model(), choice))
     def run(model, runtime, *_a, **_kw):
         if runtime.device == 'cuda':
             raise transcribe._GpuRuntimeFailure('out of memory')

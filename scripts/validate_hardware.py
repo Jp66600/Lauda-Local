@@ -367,89 +367,96 @@ def main() -> int:
             log_path = args.server_log.resolve() if args.server_log else None
 
             # Every profile path is isolated. We do not mutate user preferences/history.
-            os.environ.update(
-                {
-                    "LAUDA_OFFLINE": "1",
-                    "HF_HUB_OFFLINE": "1",
-                    "LAUDA_PROFILE_DIR": str(work / "profile"),
-                    "LAUDA_LOG_DIR": str(work / "logs"),
-                }
-            )
-            for media in args.input:
-                sample_log_start = log_path.stat() if (log_path and log_path.is_file()) else None
-                sample = {
-                    "input": str(media.resolve()),
-                    "status": "falhou",
-                    "events": [],
-                    "peak_worker_rss_bytes": 0,
-                    "peak_ollama_rss_bytes": 0,
-                }
-                cancel = threading.Event()
-                monitor = ResourceMonitor(psutil, sample, cancel, args.max_seconds,
-                                          args.max_ram_mb, local_ollama)
-                monitor.start()
-                try:
-                    result, attempts = run_with_recovery(
-                        JobOptions.from_dict(
-                            {**options.to_dict(), "input_path": str(media.resolve())}
-                        ),
-                        checkpoint_root=work / "checkpoints",
-                        cancel=cancel,
-                        progress=monitor.progress,
-                    )
-                    sample.update(
-                        {
-                            "result": result.to_dict(),
-                            "attempts": [asdict(a) for a in attempts],
-                            "status": "aprovado",
-                        }
-                    )
-                    issues = result_issues(result, options)
-                    sample["result_issues"] = issues
-                    if issues:
-                        sample.update(
-                            status="falhou", reason=" ".join(issues)
+            env_overrides = {
+                "LAUDA_OFFLINE": "1",
+                "HF_HUB_OFFLINE": "1",
+                "LAUDA_PROFILE_DIR": str(work / "profile"),
+                "LAUDA_LOG_DIR": str(work / "logs"),
+            }
+            previous_env = {key: os.environ.get(key) for key in env_overrides}
+            os.environ.update(env_overrides)
+            try:
+                for media in args.input:
+                    sample_log_start = log_path.stat() if (log_path and log_path.is_file()) else None
+                    sample = {
+                        "input": str(media.resolve()),
+                        "status": "falhou",
+                        "events": [],
+                        "peak_worker_rss_bytes": 0,
+                        "peak_ollama_rss_bytes": 0,
+                    }
+                    cancel = threading.Event()
+                    monitor = ResourceMonitor(psutil, sample, cancel, args.max_seconds,
+                                              args.max_ram_mb, local_ollama)
+                    monitor.start()
+                    try:
+                        result, attempts = run_with_recovery(
+                            JobOptions.from_dict(
+                                {**options.to_dict(), "input_path": str(media.resolve())}
+                            ),
+                            checkpoint_root=work / "checkpoints",
+                            cancel=cancel,
+                            progress=monitor.progress,
                         )
-                    sample["stage_timings"] = [asdict(stage) for stage in result.processing.stages]
-                    duration = result.probe.duration
-                    sample["audio_duration_seconds"] = duration
-                    if args.case in ("cpu-cpu", "amd-fallback") and options.summarize:
-                        calls = result.summary.runtime.get(
-                            "calls", []
-                        ) + result.processing.title_runtime.get("calls", [])
-                        if len(calls) < 2 or any(c.get("device") != "cpu" for c in calls):
+                        sample.update(
+                            {
+                                "result": result.to_dict(),
+                                "attempts": [asdict(a) for a in attempts],
+                                "status": "aprovado",
+                            }
+                        )
+                        issues = result_issues(result, options)
+                        sample["result_issues"] = issues
+                        if issues:
                             sample.update(
-                                status="falhou", reason="CPU não comprovada em resumo e título."
+                                status="falhou", reason=" ".join(issues)
                             )
-                    if args.case in ("cpu-amd", "dml-amd"):
-                        calls = result.summary.runtime.get(
-                            "calls", []
-                        ) + result.processing.title_runtime.get("calls", [])
-                        if len(calls) < 2 or any(c.get("device") not in ("gpu", "misto") for c in calls):
-                            sample.update(
-                                status="falhou",
-                                reason="Alocação GPU/mista não comprovada em resumo e título via /api/ps.",
-                            )
-                        else:
-                            ok_log, log_reason, log_info = correlate_server_log(
-                                log_path, sample_log_start, args.expect_adapter
-                            )
-                            if log_info is not None:
-                                sample["server_log"] = log_info
-                            if not ok_log:
-                                sample.update(status="falhou", reason=log_reason)
-                except Exception as exc:
-                    sample.update(status="falhou", reason=str(exc))
-                finally:
-                    monitor.finish()
-                # O campo legado realtime_factor é duração/execução. Aqui
-                # usamos o tempo total, incluindo a coleta final, na razão inversa.
-                duration = sample.get("audio_duration_seconds")
-                sample["execution_to_audio_ratio"] = (sample["elapsed_seconds"] / duration
-                                                       if duration and duration > 0 else None)
-                if options.summarize and not sample["peak_ollama_rss_bytes"]:
-                    sample.update(status="falhou", reason="RAM do Ollama local não foi observada; limite combinado não verificável.")
-                evidence["samples"].append(sample)
+                        sample["stage_timings"] = [asdict(stage) for stage in result.processing.stages]
+                        duration = result.probe.duration
+                        sample["audio_duration_seconds"] = duration
+                        if args.case in ("cpu-cpu", "amd-fallback") and options.summarize:
+                            calls = result.summary.runtime.get(
+                                "calls", []
+                            ) + result.processing.title_runtime.get("calls", [])
+                            if len(calls) < 2 or any(c.get("device") != "cpu" for c in calls):
+                                sample.update(
+                                    status="falhou", reason="CPU não comprovada em resumo e título."
+                                )
+                        if args.case in ("cpu-amd", "dml-amd"):
+                            calls = result.summary.runtime.get(
+                                "calls", []
+                            ) + result.processing.title_runtime.get("calls", [])
+                            if len(calls) < 2 or any(c.get("device") not in ("gpu", "misto") for c in calls):
+                                sample.update(
+                                    status="falhou",
+                                    reason="Alocação GPU/mista não comprovada em resumo e título via /api/ps.",
+                                )
+                            else:
+                                ok_log, log_reason, log_info = correlate_server_log(
+                                    log_path, sample_log_start, args.expect_adapter
+                                )
+                                if log_info is not None:
+                                    sample["server_log"] = log_info
+                                if not ok_log:
+                                    sample.update(status="falhou", reason=log_reason)
+                    except Exception as exc:
+                        sample.update(status="falhou", reason=str(exc))
+                    finally:
+                        monitor.finish()
+                    # O campo legado realtime_factor é duração/execução. Aqui
+                    # usamos o tempo total, incluindo a coleta final, na razão inversa.
+                    duration = sample.get("audio_duration_seconds")
+                    sample["execution_to_audio_ratio"] = (sample["elapsed_seconds"] / duration
+                                                           if duration and duration > 0 else None)
+                    if options.summarize and not sample["peak_ollama_rss_bytes"]:
+                        sample.update(status="falhou", reason="RAM do Ollama local não foi observada; limite combinado não verificável.")
+                    evidence["samples"].append(sample)
+            finally:
+                for key, value in previous_env.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
             evidence["status"] = (
                 "aprovado"
                 if all(s["status"] == "aprovado" for s in evidence["samples"])

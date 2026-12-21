@@ -95,6 +95,7 @@ from .widgets import (
     UnifiedPathField,
     draw_icon,
     mix,
+    trace_var,
 )
 
 try:  # pragma: no cover - depende do ambiente
@@ -864,7 +865,7 @@ class LaudaApp:
         }
         self._restore_prefs()
         for variavel in self._prefs_vars.values():
-            variavel.trace_add("write", lambda *_a: self._on_pref_changed())
+            trace_var(self.root, variavel, lambda *_a: self._on_pref_changed())
 
     def _on_pref_changed(self) -> None:
         """Guarda a escolha e reavalia o que ela custa de máquina.
@@ -1189,8 +1190,9 @@ class LaudaApp:
         # Roda ligada uma vez para o app todo; `_on_wheel` decide pelo widget sob
         # o mouse. (Ligar no <Enter> e desligar no <Leave> parava a roda em cima
         # de botões: entrar num filho dispara <Leave> no painel.)
+        self._wheel_bindings: list[tuple[str, str]] = []
         for evento in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.root.bind_all(evento, self._on_wheel)
+            self._wheel_bindings.append((evento, self.root.bind_all(evento, self._on_wheel)))
         body.columnconfigure(0, weight=1)
         row = 0
 
@@ -1272,13 +1274,17 @@ class LaudaApp:
         self.density_hint = ttk.Label(body, style="Hint.TLabel", justify="left")
         self.density_hint.grid(row=row, column=0, sticky="w", pady=(6, 4))
         row += 1
-        self.density_var.trace_add("write", lambda *_a: self._update_density_hint())
+        trace_var(self.root, self.density_var, lambda *_a: self._update_density_hint())
         self._update_density_hint()
         # Sem formato de legenda ligado, o tamanho não vale para nada.
         for variavel in (self.var_srt, self.var_vtt):
-            variavel.trace_add("write", lambda *_a: self.density_segments.set_enabled(
-                bool(self.var_srt.get() or self.var_vtt.get())
-            ))
+            trace_var(
+                self.root,
+                variavel,
+                lambda *_a: self.density_segments.set_enabled(
+                    bool(self.var_srt.get() or self.var_vtt.get())
+                ),
+            )
 
         ttk.Label(body, text="Processamento e arquivo", style="Section.TLabel").grid(
             row=row, column=0, sticky="w", pady=(10, 4)
@@ -1334,7 +1340,7 @@ class LaudaApp:
             parent_bg=self.theme.surface, fill=self.theme.nav_active, outline=self.theme.line,
         )
         self.ollama_model_pill.grid(row=2, column=0, sticky="w", pady=(8, 0))
-        self.var_summarize.trace_add("write", lambda *_a: self._paint_ollama_card())
+        trace_var(self.root, self.var_summarize, lambda *_a: self._paint_ollama_card())
         self._paint_ollama_card()
         row = self._divider(body, row)
 
@@ -1722,7 +1728,7 @@ class LaudaApp:
             width=2 * segmento + SegmentedPill.GAP + 2 * SegmentedPill.PAD)
         self.theme_segments.pack(side="left")
         self._segmented.append(self.theme_segments)
-        self.theme_var.trace_add("write", lambda *_a: self._on_theme_segment())
+        trace_var(self.root, self.theme_var, lambda *_a: self._on_theme_segment())
         ttk.Label(
             linha,
             text="A escolha fica salva para as próximas vezes.",
@@ -1962,7 +1968,7 @@ class LaudaApp:
         self._build_perf_limits(limites)
         self._build_perf_diagnostics(diagnostico)
 
-        self.perf_var.trace_add("write", lambda *_a: self._show_perf_page())
+        trace_var(self.root, self.perf_var, lambda *_a: self._show_perf_page())
         self._show_perf_page()
 
         self._refresh_limits_summary()
@@ -3536,6 +3542,17 @@ class LaudaApp:
 
     def shutdown(self) -> None:
         logging.getLogger("lauda").removeHandler(self.log_handler)
+
+        tcl_root = self.root._root()  # type: ignore[attr-defined]
+        for evento, func_id in getattr(self, "_wheel_bindings", ()):
+            try:
+                if func_id and func_id in (self.root.bind_all(evento) or ""):
+                    self.root.unbind_all(evento)
+                if func_id:
+                    tcl_root.deletecommand(func_id)
+            except tk.TclError:  # pragma: no cover - janela já destruída
+                pass
+        self._wheel_bindings = []
 
         # Fechar logo depois de mexer numa opção não pode perder a escolha.
         if self._prefs_after is not None:

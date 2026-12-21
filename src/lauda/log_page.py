@@ -28,6 +28,7 @@ from .widgets import (
     SegmentedPill,
     TextPill,
     mix,
+    trace_var,
 )
 
 LINE = re.compile(r"^(\d{2}:\d{2}:\d{2})  (Info|Aviso|Erro)  (.*)$", re.S)
@@ -90,7 +91,7 @@ class LogView:
                               + len(FILTERS) * (maior + 28))
         self.filter.pack(side="left")
         app._segmented.append(self.filter)
-        self.filter_var.trace_add("write", lambda *_a: self.render())
+        trace_var(self.filter, self.filter_var, lambda *_a: self.render())
         self.stage_pill = TextPill(topo, text="", font=app.font_small, dot=True)
 
         # .leitura do protótipo: caixa com contorno fino e raio 12 dentro do cartão.

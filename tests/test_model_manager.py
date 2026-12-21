@@ -50,10 +50,10 @@ class _ModelFileServer:
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args) -> None:  # noqa: A002
+            def log_message(self, format: str, *args) -> None:
                 return
 
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 rel = self.path.lstrip("/")
                 range_hdr = self.headers.get("Range")
                 parent.requests.append((rel, range_hdr))
@@ -135,6 +135,8 @@ def test_download_limits_valida_campos():
 
 
 def test_install_e_uninstall_ctranslate2_onnx_e_ecapa(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("LAUDA_OFFLINE", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     opts = _options(tmp_path)
     server = _ModelFileServer({
         "ct2/model.bin": b"M" * 40_000,
@@ -228,6 +230,8 @@ def test_install_e_uninstall_ctranslate2_onnx_e_ecapa(tmp_path: Path, monkeypatc
 
 
 def test_download_aplica_limite_de_banda_retomada_range_e_retentativas(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("LAUDA_OFFLINE", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     opts = _options(tmp_path)
     payload = b"X" * (128 * 1024)  # 128 KB
     server = _ModelFileServer({
@@ -348,10 +352,10 @@ def test_ollama_install_e_uninstall_via_api_local(tmp_path: Path):
     deleted_calls: list[str] = []
 
     class FakeOllama(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
+        def log_message(self, format: str, *args) -> None:
             return
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             if self.path == "/api/version":
                 body = json.dumps({"version": "0.9.0"}).encode()
             elif self.path == "/api/tags":
@@ -367,7 +371,7 @@ def test_ollama_install_e_uninstall_via_api_local(tmp_path: Path):
             self.end_headers()
             self.wfile.write(body)
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(length).decode() or "{}")
             if self.path == "/api/pull":
@@ -380,7 +384,7 @@ def test_ollama_install_e_uninstall_via_api_local(tmp_path: Path):
             self.send_response(404)
             self.end_headers()
 
-        def do_DELETE(self) -> None:  # noqa: N802
+        def do_DELETE(self) -> None:
             length = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(length).decode() or "{}")
             if self.path == "/api/delete":

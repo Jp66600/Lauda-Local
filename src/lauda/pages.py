@@ -24,7 +24,7 @@ from typing import Any
 from . import APP_NAME, history, serialize
 from . import dialogs as messagebox
 from .archive import locate_job, write_archive
-from .config import WORK_DIRNAME
+from .config import LAUDA_META_DIRNAME, WORK_DIRNAME
 from .cues import DENSITY_LABELS
 from .organize import JOB_ROOT_DIRNAME, subject_from_job_name
 from .subtitles import write_srt, write_vtt
@@ -38,6 +38,7 @@ from .widgets import (
     TextPill,
     draw_icon,
     mix,
+    trace_var,
 )
 
 log = logging.getLogger("lauda.pages")
@@ -332,7 +333,7 @@ class FileTabsPage:
         )
         self.search_hint.bind("<Button-1>", lambda _e: self.search_entry.focus_set())
         self._place_hint()
-        self.search_var.trace_add("write", self._search_changed)
+        trace_var(card, self.search_var, self._search_changed)
 
         # Legendas: um chip por trabalho; o seletor escolhe o arquivo (.srt/.vtt).
         self._syncing = False
@@ -346,7 +347,7 @@ class FileTabsPage:
             self.format_select.configure(width=116)
             self.format_select.pack(side="left", padx=(10, 0))
             app._segmented.append(self.format_select)
-            self.format_var.trace_add("write", lambda *_a: self._on_format())
+            trace_var(card, self.format_var, lambda *_a: self._on_format())
 
         # Botões pequenos do topo (.btn.peq do protótipo: 28 px de altura).
         self.button_backfill: RoundedButton | None = None
@@ -532,6 +533,8 @@ class FileTabsPage:
                 pacote = locate_job(arquivo.parent, Path(base).name)
                 if pacote.job_name:
                     nome = subject_from_job_name(pacote.job_name)
+            elif conhecido is None and arquivo.parent.parent.name == JOB_ROOT_DIRNAME:
+                nome = subject_from_job_name(arquivo.parent.name)
             rotulo = history._cut(nome, LABEL_WIDTH)
             if self.spec.label_suffix and formatos[base] > 1:
                 rotulo = history._cut(nome, LABEL_WIDTH - len(sufixo) - 3) + f" ({sufixo})"
@@ -563,9 +566,27 @@ class FileTabsPage:
         return entradas
 
     def _folders(self) -> list[Path]:
-        """Onde há resultado: a de Lauda-Transcrições e, de versões antigas, as outras."""
+        """Onde há resultado: pastas de trabalho de Lauda-Transcrições e legadas."""
         pasta = Path(self.app.folder_var.get().strip() or ".")
-        return [pasta / JOB_ROOT_DIRNAME / WORK_DIRNAME, pasta / WORK_DIRNAME, pasta]
+        job_root = pasta / JOB_ROOT_DIRNAME
+        pastas: list[Path] = []
+        if job_root.is_dir():
+            try:
+                pastas.extend(
+                    sorted(
+                        (
+                            p
+                            for p in job_root.iterdir()
+                            if p.is_dir() and p.name not in (WORK_DIRNAME, LAUDA_META_DIRNAME)
+                        ),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                )
+            except OSError:  # pragma: no cover - pasta inacessível durante varredura
+                pass
+        pastas.extend([job_root / WORK_DIRNAME, pasta / WORK_DIRNAME, pasta])
+        return pastas
 
     def _history_index(self) -> dict[str, history.HistoryEntry]:
         """Casa arquivo com trabalho pela **base** do caminho de saída."""

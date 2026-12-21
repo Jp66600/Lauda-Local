@@ -147,10 +147,9 @@ def test_processa_e_mostra_a_previa_na_janela(app, silent_video: Path, tmp_path:
 
     # Os arquivos existem mesmo, na pasta do trabalho dentro da escolhida.
     raiz = tmp_path / JOB_ROOT_DIRNAME
-    assert (raiz / nome / f"{nome}.zip").exists()
     assert (raiz / nome / origem.name).exists(), "o original foi para a pasta"
     assert not origem.exists()
-    gerado = raiz / ".arquivos" / f"{silent_video.stem}.report.txt"
+    gerado = raiz / nome / f"{silent_video.stem}.report.txt"
     assert gerado.exists()
 
     for button in (app.page_report.button_folder, app.page_report.button_copy,

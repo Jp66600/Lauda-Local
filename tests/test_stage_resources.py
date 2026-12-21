@@ -28,7 +28,7 @@ def test_failed_gpu_cycles_released_before_cpu_load(tmp_path, monkeypatch, engin
         assert retained.cycle is retained
         raise RuntimeError("out of memory")
 
-    def cpu_load(*_):
+    def cpu_load(*_a, **_kw):
         assert released, "ASR GPU model still alive at CPU load"
         return object(), RuntimeChoice("cpu", "int8", "tiny", "CPU", [])
 
@@ -38,7 +38,7 @@ def test_failed_gpu_cycles_released_before_cpu_load(tmp_path, monkeypatch, engin
         return transcribe.TranscriptionOutput(runtime=runtime)
 
     monkeypatch.setattr(transcribe, "_run_onnx", failed_onnx)
-    monkeypatch.setattr(transcribe, "load_model_with_fallback", cpu_load if engine == "onnx" else lambda _: (Model(), choice))
+    monkeypatch.setattr(transcribe, "load_model_with_fallback", cpu_load if engine == "onnx" else lambda *_a, **_kw: (Model(), choice))
     monkeypatch.setattr(transcribe, "_load_model", lambda *_: cpu_load()[0])
     monkeypatch.setattr(transcribe, "_run_transcription", run)
     try:
@@ -92,7 +92,7 @@ def test_successful_asr_cycles_released_before_return(tmp_path, monkeypatch):
     choice = RuntimeChoice("cpu", "int8", "tiny", "CPU", [])
     monkeypatch.setattr(transcribe, "select_runtime", lambda **_: choice)
     monkeypatch.setattr(transcribe, "detect_hardware", lambda: None)
-    monkeypatch.setattr(transcribe, "load_model_with_fallback", lambda _: (Model(), choice))
+    monkeypatch.setattr(transcribe, "load_model_with_fallback", lambda *_a, **_kw: (Model(), choice))
     monkeypatch.setattr(transcribe, "_run_transcription", lambda *_a, **_kw: transcribe.TranscriptionOutput(runtime=choice))
     try:
         transcribe.transcribe_audio(tmp_path / "a.wav", JobOptions(input_path=tmp_path / "a.wav", output_dir=tmp_path / "out"))

@@ -38,7 +38,6 @@ from .config import MODEL_CHOICES, JobOptions
 from .diarize import ECAPA_MODEL, PYANNOTE_PIPELINE
 from .hardware import (
     ASR_MODELS_ORDER,
-    MODEL_MEMORY_GB,
     asr_compatibility_matrix,
     detect_hardware,
     inspect_asr_model_local,
@@ -254,7 +253,7 @@ def _format_bytes_pt(num_bytes: float) -> str:
 def _format_eta_pt(seconds: float | None) -> str:
     if seconds is None or seconds < 0:
         return ""
-    total = int(round(seconds))
+    total = round(seconds)
     if total < 60:
         return f"~{total}s restantes"
     minutes, secs = divmod(total, 60)
@@ -416,7 +415,8 @@ def list_models_inventory(options: JobOptions) -> dict[str, Any]:
         if not isinstance(raw_entry, dict) or not raw_entry.get("name"):
             continue
         name = str(raw_entry["name"])
-        details = raw_entry.get("details") if isinstance(raw_entry.get("details"), dict) else {}
+        raw_details = raw_entry.get("details")
+        details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
         installed_ollama.append({
             "name": name,
             "size_bytes": int(raw_entry["size"]) if isinstance(raw_entry.get("size"), int | float) else None,
@@ -541,7 +541,7 @@ def _download_single_file(
 
         request = urllib.request.Request(spec.url, headers=req_headers)  # noqa: S310
         try:
-            with urllib.request.urlopen(request, timeout=limits.timeout_seconds) as response:
+            with urllib.request.urlopen(request, timeout=limits.timeout_seconds) as response:  # noqa: S310
                 status = getattr(response, "status", 200)
                 resumed = status == 206 and existing > 0
                 mode = "ab" if resumed else "wb"
@@ -719,19 +719,26 @@ def _download_specs_to_staging(
 
         part_path = staging_dir / (spec.rel_path + ".part")
 
-        def handle_bytes(file_bytes: int, file_total: int | None, speed_bps: float) -> None:
-            overall_done = completed_bytes + file_bytes
+        def handle_bytes(
+            file_bytes: int,
+            file_total: int | None,
+            speed_bps: float,
+            *,
+            _idx: int = idx,
+            _done_before: int = completed_bytes,
+        ) -> None:
+            overall_done = _done_before + file_bytes
             overall_total = total_known
             if overall_total is None and file_total is not None and len(specs) == 1:
                 overall_total = file_total
             fraction = (
                 min(1.0, max(0.0, overall_done / overall_total))
                 if overall_total and overall_total > 0
-                else (idx - 1) / max(1, len(specs))
+                else (_idx - 1) / max(1, len(specs))
             )
             eta = (
                 (overall_total - overall_done) / speed_bps
-                if overall_total and overall_total > overall_done and speed_bps > 1024
+                if overall_total and overall_total > 0 and overall_total > overall_done and speed_bps > 1024
                 else None
             )
             limit_tag = (
@@ -748,7 +755,7 @@ def _download_specs_to_staging(
             emit_progress({
                 "t": "task-progress",
                 "fraction": fraction,
-                "message": f"Baixando {label} ({idx}/{len(specs)}): {details}{limit_tag}",
+                "message": f"Baixando {label} ({_idx}/{len(specs)}): {details}{limit_tag}",
                 "downloaded_bytes": int(overall_done),
                 **({"total_bytes": int(overall_total)} if overall_total else {}),
                 **({"speed_bps": float(speed_bps)} if speed_bps > 0 else {}),
@@ -832,8 +839,8 @@ def install_model(
             )
             if rec_entry and isinstance(rec_entry.get("size_gb"), int | float):
                 est_bytes = int(float(rec_entry["size_gb"]) * 1024**3)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Não foi possível estimar tamanho do modelo Ollama '%s': %s", clean_model, exc)
 
         if est_bytes > 0 and (diagnose_ollama_local(options)):
             _check_disk_headroom(options.models_dir, est_bytes, dl_limits)
@@ -927,15 +934,15 @@ def install_model(
             }
 
         if kind == "asr-onnx":
-            repo = onnx_engine.supported_model(clean_model)
-            if repo is None:
+            onnx_repo = onnx_engine.supported_model(clean_model)
+            if onnx_repo is None:
                 raise ValueError(f"Não existe build ONNX/DirectML publicado para '{clean_model}'.")
             est_bytes = int(ONNX_EST_SIZE_GB.get(clean_model, 0.5) * 1024**3)
             _check_disk_headroom(models_dir, est_bytes, dl_limits)
             emit({"t": "task-progress", "fraction": None, "message": f"Consultando arquivos ONNX de {clean_model}...", "indeterminate": True})
             required = tuple(onnx_engine._ONNX_FILES.keys())
             optional = tuple(onnx_engine._CONFIG_FILES)
-            _, specs = _resolve_hf_repo_files(repo, required_names=required, optional_names=optional, token=token)
+            _, specs = _resolve_hf_repo_files(onnx_repo, required_names=required, optional_names=optional, token=token)
             exact_total = sum(s.size_bytes for s in specs if s.size_bytes)
             if exact_total > 0:
                 _check_disk_headroom(models_dir, exact_total, dl_limits)
@@ -1066,8 +1073,8 @@ def uninstall_model(
                     if isinstance(entry, dict) and entry.get("name") == clean_model and isinstance(entry.get("size"), int | float):
                         known_size = int(entry["size"])
                         break
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Não foi possível consultar tamanho prévio do modelo Ollama '%s': %s", clean_model, exc)
             deleted, message = delete_model(options, clean_model)
             if not deleted:
                 return {"ok": False, "kind": kind, "model": clean_model, "freed_bytes": 0, "message": message}

@@ -83,6 +83,21 @@ def _hex_to_rgb(color: str) -> tuple[int, int, int]:
     return red, green, blue
 
 
+def trace_var(
+    owner: tk.Misc, variable: tk.Variable, callback: Callable[..., Any]
+) -> str:
+    """Observa `variable` enquanto `owner` existir, removendo o trace ao destruir."""
+    cb_id = variable.trace_add("write", callback)
+
+    def _untrace(event: tk.Event) -> None:
+        if event.widget is owner:
+            with contextlib.suppress(tk.TclError):
+                variable.trace_remove("write", cb_id)
+
+    owner.bind("<Destroy>", _untrace, add="+")
+    return cb_id
+
+
 def mix(color_a: str, color_b: str, amount: float) -> str:
     """Mistura duas cores. `amount=0` devolve a primeira, `1` a segunda."""
     red_a, green_a, blue_a = _hex_to_rgb(color_a)
@@ -494,6 +509,8 @@ class RoundedProgress(RoundedSurface):
         self.delete("bar")
         width = max(1, self.winfo_width())
         height = max(1, self.winfo_height())
+        if width <= 1 or height <= 1:
+            return
         fraction = 0.0 if self._maximum <= 0 else min(1.0, self._value / self._maximum)
         if fraction <= 0:
             return
@@ -996,7 +1013,7 @@ class RoundedCheck(tk.Canvas):
         self.bind("<Enter>", self._enter, add="+")
         self.bind("<Leave>", self._leave, add="+")
         # Marcar por código repinta do mesmo jeito que o clique.
-        variable.trace_add("write", lambda *_a: self.redraw())
+        trace_var(self, variable, lambda *_a: self.redraw())
 
     # ------------------------------------------------------------- desenho --
     def _measure(self) -> None:
@@ -1673,7 +1690,7 @@ class ToggleSwitch(tk.Canvas):
         self.bind("<Leave>", self._leave, add="+")
         self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
         self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
-        variable.trace_add("write", lambda *_a: self.redraw())
+        trace_var(self, variable, lambda *_a: self.redraw())
 
     def _row_colors(self) -> tuple[str, str | None]:
         """(fundo, borda) da linha no estado atual."""
@@ -1813,7 +1830,7 @@ class FormatChip(RoundedSurface):
         self.bind("<Leave>", self._leave, add="+")
         self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
         self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
-        variable.trace_add("write", lambda *_a: self._restyle())
+        trace_var(self, variable, lambda *_a: self._restyle())
         self._restyle()
 
     def _restyle(self) -> None:
@@ -1923,7 +1940,7 @@ class SegmentedPill(tk.Canvas):
         self.bind("<Key-Right>", lambda _e: self._step(1), add="+")
         self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
         self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
-        variable.trace_add("write", lambda *_a: self.redraw())
+        trace_var(self, variable, lambda *_a: self.redraw())
         if item_padx is not None and "width" not in kwargs:
             self.configure(width=round(self.natural_width()))
 
@@ -2580,7 +2597,7 @@ class CustomSelect(tk.Canvas):
         self.bind("<Leave>", self._leave, add="+")
         for tecla in ("<Key-Return>", "<Key-space>", "<Key-Down>"):
             self.bind(tecla, self._open_key, add="+")
-        variable.trace_add("write", lambda *_a: self.redraw())
+        trace_var(self, variable, lambda *_a: self.redraw())
 
     # -------------------------------------------------------------- dados --
     @property

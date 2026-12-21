@@ -25,6 +25,7 @@ from .widgets import (
     TextPill,
     draw_icon,
     mix,
+    trace_var,
 )
 
 #: (título, largura mínima em px com o respiro, alinhamento); a coluna 1 (Arquivo) estica.
@@ -321,8 +322,8 @@ class FilesPage:
         self.filter.configure(width=round(self.filter.natural_width()))
         self.filter.pack(side="right")
         app._segmented.append(self.filter)
-        self.search_var.trace_add("write", self._search_changed)
-        self.filter_var.trace_add("write", lambda *_a: self.refresh())
+        trace_var(self.filter, self.search_var, self._search_changed)
+        trace_var(self.filter, self.filter_var, lambda *_a: self.refresh())
 
         # tabela: cabeçalho + linhas roláveis
         self.header = tk.Frame(corpo, height=28)

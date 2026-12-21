@@ -62,7 +62,7 @@ def test_falha_tem_evento_e_historico(tmp_path, monkeypatch, capsys):
 def test_supervisor_real_entrega_zip_e_historico(tmp_path, silent_video):
     home = tmp_path / "home"
     home.mkdir()
-    payload = {"input_path": str(silent_video), "output_dir": str(tmp_path / "saida")}
+    payload = {"input_path": str(silent_video), "output_dir": str(tmp_path / "saida"), "create_zip": True}
     script = (
         "import json,sys,threading; from lauda.electron_bridge import run_job; "
         "raise SystemExit(run_job(json.loads(sys.argv[1]),threading.Event()))"
