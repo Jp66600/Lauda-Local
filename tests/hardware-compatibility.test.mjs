@@ -155,3 +155,15 @@ test('GI-39: avaliação de encaixe Ollama reage ao modelo escolhido e ao modo C
   assert.equal(customBig?.fit, 'Misto GPU+RAM');
   assert.match(customBig?.warning || '', /Excede os 8\.0 GB de VRAM/);
 });
+
+test('RUN-53: configuração pendente não promete GPU ativa nem sugere uma troca sem motor', () => {
+  const pending = { ...rx580Compat.models[0], gpu_state: 'setup_required', gpu_action: 'setup_vulkan',
+    device_badge: 'GPU compatível · configurar Vulkan', reason: 'Falta configurar o motor Vulkan.' };
+  const banner = hw.describeAsrBanner(pending, rx580Compat, { device: 'auto' });
+  assert.equal(banner.tone, 'info');
+  assert.equal(banner.secondaryTarget, null);
+  assert.equal(banner.switchTarget, null);
+  assert.match(hw.asrBadgeClass('cpu', 'setup_required'), /amber/);
+  assert.match(hw.asrBadgeClass('vulkan', 'ready'), /emerald/);
+  assert.doesNotMatch(hw.asrBadgeClass('cpu', 'cpu_only'), /emerald|amber/);
+});

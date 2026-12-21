@@ -408,6 +408,11 @@ def test_ollama_install_e_uninstall_via_api_local(tmp_path: Path):
             {"kind": "ollama", "model": "qwen3:0.6b", "options": {"models_dir": str(opts.models_dir), "ollama_host": host}},
         )
         assert pull_res["ok"] is True
+        inventory = list_models_inventory(opts)["ollama"]
+        assert inventory["status_code"] == "ready"
+        assert inventory["user_message"].startswith("Ollama disponível")
+        assert inventory["can_start_local"] is False
+        assert any(m["name"] == "qwen3:0.6b" for m in inventory["installed_models"])
 
         del_res = run_task(
             "uninstall-model",
@@ -444,3 +449,55 @@ def test_electron_bridge_model_catalog_cli(tmp_path: Path):
     tiny = next(m for m in data["asr"] if m["id"] == "tiny")
     assert tiny["onnx"]["installed"] is True
     assert len(data["diarization"]) == 2
+
+
+def test_catalogo_preserva_estado_e_detalhe_sem_repetir_erro(tmp_path, monkeypatch):
+    opts = _options(tmp_path)
+    diagnosis = {
+        "available": False, "endpoint": {"host": opts.ollama_host, "local": True},
+        "status_code": "service_stopped", "binary_found": True, "binary_path": "/fixture/ollama",
+        "can_start_local": True, "user_message": "O Ollama está instalado, mas o serviço local não está rodando.",
+        "technical_detail": "conexão recusada", "errors": {"/api/version": "conexão recusada"},
+    }
+    monkeypatch.setattr(model_manager, "diagnose_ollama", lambda _: diagnosis)
+    result = list_models_inventory(opts)["ollama"]
+    for key in ("status_code", "binary_found", "binary_path", "can_start_local", "user_message", "technical_detail"):
+        assert result[key] == diagnosis[key]
+    assert result["reason"] == diagnosis["user_message"]
+
+
+def test_tarefa_iniciar_ollama_valida_payload_e_propaga_cancelamento(tmp_path, monkeypatch):
+    from lauda import ollama_service
+
+    event = threading.Event()
+    observed = []
+
+    def start(opts, **kwargs):
+        observed.append((opts, kwargs))
+        return {"ok": True}
+
+    monkeypatch.setattr(ollama_service, "start_local", start)
+    assert run_task("start-ollama", {"options": {"ollama_host": "http://127.0.0.1:12345"}}, cancel=event)["ok"]
+    assert observed[0][0].ollama_host == "http://127.0.0.1:12345"
+    assert observed[0][1]["cancel"] is event
+    for bad in ({"binary_path": "evil.exe"}, {"options": []}):
+        with pytest.raises(ValueError):
+            run_task("start-ollama", bad)
+
+
+def test_gerenciamento_de_modelos_nao_inicia_servico_implicitamente(tmp_path, monkeypatch):
+    from lauda import summarize
+
+    observed = []
+    monkeypatch.setattr(model_manager, "diagnose_ollama", lambda _: {})
+
+    def ensure(opts):
+        observed.append(opts.ollama_autostart)
+        return False, None
+
+    monkeypatch.setattr(summarize, "ensure_ollama", ensure)
+    opts = _options(tmp_path)
+    for operation in (install_model, uninstall_model):
+        with pytest.raises(RuntimeError, match="Ollama indisponível"):
+            operation("ollama", "qwen3:0.6b", opts)
+    assert observed == [False, False]

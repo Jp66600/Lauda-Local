@@ -56,8 +56,8 @@ LIMITACOES = (
     "a legenda no tamanho \"curta\" fica menos precisa sem o tempo das palavras",
 )
 
-#: Os modelos que existem em ONNX. O resto da lista do programa não tem build
-#: publicado, e inventar um substituto seria trocar a qualidade sem avisar.
+#: Integrações locais auditadas; não é uma lista de tudo publicado em ONNX.
+#: large-v3-ONNX existe, mas publicação não equivale a homologação DirectML.
 ONNX_MODELS: dict[str, str] = {
     "tiny": "onnx-community/whisper-tiny",
     "base": "onnx-community/whisper-base",

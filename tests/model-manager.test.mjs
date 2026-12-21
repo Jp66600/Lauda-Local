@@ -9,6 +9,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { parseInfoResult, parsePreferences, parseTaskEvent, parseTaskPayload } from '../dist/electron/validation.js';
 import { mergePrefs } from '../dist/electron/storage.js';
 
+test('RUN-53: IPC aceita Vulkan e só os pesos GGML integrados, sem caminhos de execução', () => {
+  assert.equal(parseTaskPayload('install-model', { kind: 'asr-vulkan', model: 'medium' }).payload.kind, 'asr-vulkan');
+  assert.throws(() => parseTaskPayload('install-model', { kind: 'asr-vulkan', model: '../../motor.exe' }));
+  assert.throws(() => parseTaskPayload('install-model', { kind: 'asr-vulkan', model: 'base' }));
+  assert.throws(() => parseTaskPayload('install-model', { kind: 'asr-vulkan', model: 'small', command: 'arbitrary.exe' }));
+  assert.equal(parsePreferences({ options: { device: 'vulkan' } }).options.device, 'vulkan');
+});
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 fs.mkdirSync(path.join(root, 'build'), { recursive: true });
 const compiledDir = fs.mkdtempSync(path.join(root, 'build', 'model-manager-test-'));
@@ -21,6 +29,7 @@ await esbuild.build({
     path.join(root, 'src/pages/SettingsPage.tsx'),
     path.join(root, 'src/pages/JobPage.tsx'),
     path.join(root, 'src/pages/LimitsPage.tsx'),
+    path.join(root, 'src/components/OllamaServiceStatus.tsx'),
   ],
   outdir: compiledDir,
   bundle: true,
@@ -38,6 +47,7 @@ const { ModelsManagerPanel } = await import(pathToFileURL(path.join(compiledDir,
 const { SettingsPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/SettingsPage.mjs')).href);
 const { JobPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/JobPage.mjs')).href);
 const { LimitsPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/LimitsPage.mjs')).href);
+const { OllamaServiceStatus } = await import(pathToFileURL(path.join(compiledDir, 'components/OllamaServiceStatus.mjs')).href);
 
 test.after(() => {
   fs.rmSync(compiledDir, { recursive: true, force: true });
@@ -158,4 +168,38 @@ test('ModelsManagerPanel e SettingsPage renderizam controles de limite de downlo
 
   const limitsHtml = renderWithDesktop(React.createElement(LimitsPage));
   assert.match(limitsHtml, /Quanto da máquina o Lauda pode usar/);
+});
+
+test('RUN-51: iniciar Ollama aceita apenas ação explícita sem caminho, endpoint ou comando do renderer', () => {
+  assert.deepEqual(parseTaskPayload('start-ollama', {}), { action: 'start-ollama', payload: {} });
+  for (const bad of [{ binary_path: 'evil.exe' }, { command: 'ollama serve' }, { options: { ollama_host: 'http://server.example' } }]) {
+    assert.throws(() => parseTaskPayload('start-ollama', bad));
+  }
+});
+
+test('RUN-51: estado humano, instalação e detalhe técnico recolhido são compartilhados pelas duas telas', () => {
+  for (const status of ['not_installed', 'service_stopped', 'unreachable_external', 'ready', 'timeout', 'invalid_endpoint', 'api_error']) {
+    const diagnosis = {
+      status_code: status, user_message: 'Mensagem humana de estado.',
+      can_start_local: status === 'service_stopped', technical_detail: '[WinError 10061] conexão recusada',
+    };
+    const html = renderWithDesktop(React.createElement(OllamaServiceStatus, { diagnosis, onRefresh: async () => {}, onEditDestination: () => {} }));
+    assert.match(html, /role="status">Mensagem humana de estado/);
+    assert.match(html, /<details><summary[^>]*>Ver detalhe técnico<\/summary><pre/);
+    assert.equal(html.includes('Iniciar Ollama agora'), status === 'service_stopped');
+    assert.equal(html.includes('Instalar Ollama (site oficial)'), status === 'not_installed');
+    assert.match(html, /Verificar novamente/);
+    assert.match(html, /Editar Destino do Ollama/);
+  }
+});
+
+test('RUN-51: catálogo valida estados de serviço e impede inicialização externa inconsistente', () => {
+  const catalog = { models_dir: path.resolve('models'), asr: [], diarization: [], ollama: {
+    local: true, available: false, status_code: 'service_stopped', binary_found: true,
+    binary_path: path.resolve('ollama.exe'), can_start_local: true, user_message: 'Ollama parado.', technical_detail: '',
+  } };
+  assert.equal(parseInfoResult('model-catalog', catalog).ollama.can_start_local, true);
+  for (const bad of [{ local: false }, { binary_found: false }, { binary_path: null }, { available: true }, { status_code: 'unknown' }, { can_start_local: 'true' }]) {
+    assert.throws(() => parseInfoResult('model-catalog', { ...catalog, ollama: { ...catalog.ollama, ...bad } }));
+  }
 });

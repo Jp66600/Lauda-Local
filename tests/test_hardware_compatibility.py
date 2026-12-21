@@ -45,14 +45,18 @@ def test_rx580_sem_directml_explica_cada_modelo_sem_falsas_promessas(tmp_path, m
         assert by[m]["expected_device"] == "cpu"
         assert by[m]["has_onnx_build"] is False
         assert by[m]["gpu_compatible"] is False
-        assert "Sem build DirectML" in by[m]["reason"]
+        if m == "distil-large-v3":
+            assert "Sem integração DirectML homologada" in by[m]["reason"]
+        else:
+            assert by[m]["gpu_state"] == "setup_required"
+            assert by[m]["gpu_action"] == "setup_vulkan"
 
     for m in ("tiny", "base", "small", "large-v3-turbo"):
         assert by[m]["expected_device"] == "cpu"
         assert by[m]["has_onnx_build"] is True
         assert by[m]["directml_capable"] is True
-        assert by[m]["device_badge"] == "Somente CPU"
-        assert "requirements-amd.txt" in by[m]["reason"]
+        assert by[m]["gpu_state"] == "setup_required"
+        assert "GPU compatível" in by[m]["device_badge"]
 
 
 def test_rx580_com_directml_aguardando_e_com_medicao_favoravel(tmp_path, monkeypatch):
@@ -66,7 +70,7 @@ def test_rx580_com_directml_aguardando_e_com_medicao_favoravel(tmp_path, monkeyp
     assert by_pending["large-v3-turbo"]["expected_device"] == "cpu"
     assert by_pending["large-v3-turbo"]["gpu_compatible"] is True
     assert "Aguardando medição CPU vs DirectML" in by_pending["large-v3-turbo"]["reason"]
-    assert "Sem build DirectML" in by_pending["medium"]["reason"]
+    assert by_pending["medium"]["gpu_action"] == "setup_vulkan"
 
     gpu_bench.save(
         gpu_bench.BenchResult(

@@ -103,6 +103,8 @@ def engine_label_for(choice: RuntimeChoice, options: JobOptions) -> str:
     if choice.engine == "onnx":
         gpu = short_gpu_label(choice.device_name) or "GPU"
         return f"{gpu} · DirectML"
+    if choice.engine == "vulkan":
+        return f"{short_gpu_label(choice.device_name) or 'GPU'} · Vulkan"
     if choice.device == "cuda":
         gpu = short_gpu_label(choice.device_name) or "NVIDIA"
         return f"{gpu} · CUDA"
@@ -121,6 +123,7 @@ def load_model_with_fallback(
         requested_model=options.model,
         hardware=detect_hardware(),
         limits=options.limits,
+        models_dir=options.models_dir,
     )
     label = engine_label_for(choice, options)
     installed, _, _, _ = inspect_asr_model_local(choice.model, options.models_dir)
@@ -235,7 +238,13 @@ def transcribe_audio(
         requested_model=options.model,
         hardware=detect_hardware(),
         limits=options.limits,
+        models_dir=options.models_dir,
     )
+    if escolha.engine == "vulkan":
+        from .vulkan_asr import transcribe
+
+        # Pedido explícito: erro fica visível, sem refazer silenciosamente em CPU.
+        return transcribe(wav_path, options, escolha, progress=progress, media_duration=media_duration)
     onnx_failure = ""
     if escolha.engine == "onnx":
         try:

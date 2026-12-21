@@ -388,6 +388,21 @@ def section_interface() -> list:
                  "Acrescenta ao laudo o Bloco C, com início, fim e confiança de cada "
                  "palavra.",
                  "Edição fina de legenda. Deixa o arquivo bem maior."],
+                ["O que você quer fazer? (Electron)",
+                 "Marque de 1 a N saídas independentes: texto, laudo, falas em "
+                 "TXT/Markdown/DOCX/PDF/CSV/JSON, SRT/VTT, vídeo MP4/MKV ou "
+                 "dados JSON. ZIP é opcional. As opções de fala, densidade, "
+                 "codec e estilo aparecem conforme a seleção.",
+                 "Modelo, resumo e tempos por palavra são escolhas separadas. "
+                 "Limpar seleção bloqueia o envio até escolher uma saída. "
+                 "Pastas monitoradas usam a mesma seleção individual."],
+                ["Falantes deste vídeo (Electron)",
+                 "Lista de nomes por arquivo: Adicionar falante cria linha; Enter "
+                 "avança ou cria a próxima; Remover devolve o foco ao campo "
+                 "anterior ou a Adicionar. Pontuação pertence ao nome. Vazios "
+                 "e duplicatas são ignorados. Até 128 nomes de 128 caracteres.",
+                 "Antes de enfileirar ou em itens pendentes, confirmando em "
+                 "Salvar falantes deste vídeo. Os nomes persistem ao reabrir."],
                 ["Gerar legenda .srt",
                  "<b>Já vem ligado.</b> A legenda é o Bloco B do laudo noutro "
                  "formato, e sai junto com ele.",
@@ -447,11 +462,20 @@ def section_interface() -> list:
         Spacer(1, 2 * mm),
         para(
             "<b>Registro</b> é página separada, e mostra o que está acontecendo "
-            "agora: cada etapa aparece na hora em que acontece. Os dois botões dela "
+            "agora: cada etapa aparece na hora em que acontece. Os botões dela "
             "abrem a pasta dos logs e copiam o registro — é o que eu peço quando "
             "alguém relata um problema."
         ),
         Spacer(1, 3 * mm),
+        para(
+            "Para AMD/Intel, configure whisper.cpp Vulkan e baixe GGML em Modelos e Downloads; depois clique em Usar GPU Vulkan. Os estados distinguem GPU pronta, configuração ou pesos pendentes e CPU. O driver e o backend efetivo são conferidos durante a inferência; tempos por palavra são experimentais. DirectML exige ambiente Python separado e medição favorável. Veja docs/ASR-AMD-INTEL.md. No desktop Electron, a tela <b>Logs</b> mostra os números originais de cada "
+            "arquivo, preservados sob busca, filtros e paginação. A coluna de números "
+            "não é copiada com o texto. <b>Exportar…</b> abre Salvar como para .log ou .txt: "
+            "a visão filtrada inclui todas as páginas carregadas; o arquivo completo "
+            "inclui registros anteriores à cauda exibida, sem filtros. Aplicativo / supervisor "
+            "reúne lauda.log e electron-main.log, identificados separadamente. Após salvar, "
+            "use <b>Revelar na pasta</b> para localizar o arquivo."
+        ),
         *bullets([
             "<b>Relatório</b> — o laudo completo de cada arquivo processado.",
             "<b>Registro</b> — o que está acontecendo agora, etapa por etapa.",
@@ -484,6 +508,15 @@ def section_interface() -> list:
         ),
         Spacer(1, 2 * mm),
         heading("Ollama: verificar e baixar pela janela", "h2"),
+        para(
+            "No Electron, as abas <b>Modelos e Downloads</b> e <b>Resumo e IA (Ollama)</b> "
+            "distinguem serviço parado, instalação ausente e servidor externo inacessível. "
+            "Com o Ollama instalado e parado, clique em <b>Iniciar Ollama agora</b>: o status "
+            "é atualizado e os downloads são liberados quando o serviço responde. "
+            "Sem instalação, abra o site oficial pelo botão, instale e use <b>Verificar novamente</b>. "
+            "<b>Ver detalhe técnico</b> mostra o erro completo. A inicialização usa o destino "
+            "salvo, só funciona neste computador e mantém o serviço disponível após fechar o Lauda."
+        ),
         para(
             "A página Configurações mostra se o servidor do Ollama está no ar e se o "
             "modelo está baixado. Se não estiver, o botão <b>Baixar</b> faz o download "
@@ -554,7 +587,7 @@ def section_interface() -> list:
         note(
             "O que muda quando a placa ganha",
             "O laudo deixa de trazer o <b>Bloco C</b>, o tempo de cada palavra: o "
-            "motor da placa não o calcula. Se você precisa dele, processe no "
+            "motor DirectML não o calcula. Vulkan oferece tempos experimentais por palavra. Se você precisa dele em DirectML, processe no "
             "processador. Também só entram os modelos Rascunho, Recomendado e "
             "Turbo — os outros não têm versão publicada para este motor, e trocar "
             "um por outro parecido seria mudar a qualidade sem avisar.",

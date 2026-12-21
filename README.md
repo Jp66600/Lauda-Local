@@ -21,7 +21,10 @@ Para desenvolvimento: `npm run electron:dev`.
 O desktop Electron tem fila persistente de múltiplos arquivos e pastas,
 pausa/retomada real do worker, limites de recursos e presets, medição DirectML,
 configuração e download de modelos Ollama, geração de legendas antigas,
-histórico, logs e reorganização com prévia. A prévia é conferida novamente ao
+histórico, logs e reorganização com prévia. Em **Logs**, os números de linha
+permanecem iguais aos dos arquivos, mesmo com busca, filtros e paginação.
+**Exportar…** salva a visão filtrada de todas as páginas carregadas ou o arquivo
+completo da fonte em `.log`/`.txt`, pelo diálogo nativo. A prévia é conferida novamente ao
 aplicar; originais só são movidos se a opção for marcada, e cópias antigas são
 preservadas. Os resultados continuam compatíveis com os formatos anteriores.
 
@@ -32,10 +35,8 @@ requer o computador ligado e a sessão do usuário iniciada. Acordar o PC é
 opcional e depende das configurações de energia. Veja [fila e agendamento](docs/FILA-AGENDAMENTO.md)
 e a [revisão de dev_iakee](docs/REVISAO-DEV-IAKEE.md).
 
-O Tkinter continua disponível por `Lauda Local Tkinter.bat`,
-`lauda app --tkinter` ou `python -m lauda.desktop`. Os PDFs abaixo descrevem
-essa interface de compatibilidade. Veja [o port desktop](docs/PORT-ELECTRON.md)
-para os recursos, instalação e validação da nova interface.
+Veja [o port desktop](docs/PORT-ELECTRON.md) para os recursos, instalação e
+validação da interface Electron.
 
 [![CI](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml/badge.svg)](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml)
 [![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE)
@@ -54,15 +55,25 @@ ao destino Ollama configurado, que pode ser outro computador; o endereço efetiv
 aparece em Novo trabalho e Configurações. Sem API paga, conta ou telemetria.
 Modelos previamente baixados podem ser reutilizados offline.
 
-Em **Novo trabalho**, selecione arquivos ou arraste uma pasta e escolha um objetivo:
-**Reunião com falantes**, **Legendar vídeo**, **Transcrição rápida**, **Laudo técnico
-completo** ou **Personalizado**. As saídas continuam editáveis. A seleção mostra
-tipo e tamanho; **Abrir pasta**, ao lado de **Alterar**, abre o destino atual.
-O estilo do vídeo fica em **Personalizar estilo e prévia**.
+**GPU AMD/Intel para transcrição:** o desktop oferece `whisper.cpp` Vulkan com
+pesos GGML separados e seleção explícita em **Usar GPU Vulkan**. tiny, small,
+medium, large-v3-turbo e large-v3 quantizados foram executados na RX 580 de 8 GB.
+O guia **Configurar aceleração AMD/Intel** informa o passo faltante nas telas de
+trabalho, desempenho e modelos. Veja [instalação, medições e limites](docs/ASR-AMD-INTEL.md).
+O modo Automático conserva CPU/DirectML; downloads de GGML são explícitos.
+
+Em **Novo trabalho**, selecione arquivos ou arraste uma pasta. Em **O que você
+quer fazer?**, marque uma ou mais saídas independentes: texto corrido, laudo,
+falas (TXT/Markdown/DOCX/PDF/CSV/JSON), legendas (SRT/VTT), vídeo legendado
+(MP4/MKV) e dados JSON. Modelo, resumo e tempos por palavra são escolhas separadas.
+O contador e a lista mostram as entregas; **Limpar seleção** exige escolher ao
+menos uma saída para processar. O pacote ZIP é opcional. A seleção mostra tipo
+e tamanho; **Abrir pasta**, ao lado de **Alterar**, abre o destino atual.
+O estilo do vídeo fica em **Personalizar estilo e prévia**, junto às saídas de vídeo.
 
 Em **Configurações → Pastas monitoradas** ou no bloco de mesmo nome em
-**Novo trabalho**, adicione pastas locais de gravação. Escolha objetivo, plano de
-saídas, Projeto, subpastas e janela de estabilidade (padrão 10 s). As opções são
+**Novo trabalho**, adicione pastas locais de gravação. Escolha as
+saídas individualmente, Projeto, subpastas e janela de estabilidade (padrão 10 s). As opções são
 capturadas na regra; os limites de recursos vigentes continuam valendo.
 O destino das saídas deve ficar fora das pastas monitoradas. Arquivos existentes
 são ignorados por padrão; incluí-los exige confirmação. O monitoramento funciona
@@ -89,6 +100,13 @@ Ela orienta a instalação sem baixar pesos nem iniciar serviços. GPU e diariza
 são opcionais; ASR e legendas podem funcionar sem Ollama. Em novos perfis, o título
 por IA começa desligado. Resumo e título só exigem Ollama quando ativados. Veja os detalhes em
 [diagnóstico do desktop](docs/PORT-ELECTRON.md#diagnóstico-inicial).
+
+Em **Configurações → Modelos e Downloads** ou **Resumo e IA (Ollama)**, o diagnóstico
+distingue instalação ausente, serviço parado e destino inacessível. Se o Ollama
+local estiver instalado e parado, use **Iniciar Ollama agora**: o app confirma o
+servidor e libera os downloads automaticamente. Sem instalação, o botão abre o
+site oficial. **Ver detalhe técnico** mostra o erro completo; **Editar Destino do
+Ollama** leva ao endereço salvo.
 
 ```bash
 lauda run entrevista.mp4 --diarize -o saida
@@ -1138,7 +1156,8 @@ src/lauda/
   worker.py       processo filho que executa um trabalho
   runner.py       supervisor: mata se travar e retoma
   cli.py          interface de linha de comando
-  desktop.py      aplicativo em janela própria (Tkinter)
+  launcher.py     lançador do aplicativo Electron
+  electron_bridge.py  ponte JSON para o processo principal Electron
   ui.py           interface Gradio local (alternativa)
 
 scripts/
@@ -1173,15 +1192,18 @@ py -3.12 -m venv .venv-build; .\.venv-build\Scripts\python.exe -m pip install -r
 ```
 
 ```bash
-.\.venv-build\Scripts\python.exe scripts\build_release.py
+.\.venv-build\Scripts\python.exe scripts\build_release.py --target backend --skip-installer
+npm run package:electron
 ```
 
 Consulte [docs/RELEASE-VERSIONS.md](docs/RELEASE-VERSIONS.md) para travas por
 stack/hardware, verificação de versão (`scripts/check_release_integrity.py`) e
 atualização a partir do `upstream`.
 
-Sai em `dist/`: a pasta portátil **Lauda Local** (~600 MB) e o instalador
-**Lauda Local-<versão>-setup.exe**.
+Sai em `release/`: o backend portátil em `release/backend/lauda-worker/`, o
+aplicativo em `release/electron/Lauda Local/` e o instalador
+`release/installers/LaudaLocal-Electron-<versão>-setup.exe` (`dist/` é
+preservado intacto).
 
 O ambiente de build é separado de propósito. Ele **não** tem as bibliotecas
 CUDA (1,7 GB) nem o Gradio: o aplicativo de janela não usa nenhum dos dois, e

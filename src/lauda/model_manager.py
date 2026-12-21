@@ -27,13 +27,13 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from . import disk, onnx_engine
+from . import disk, onnx_engine, vulkan_asr
 from .config import MODEL_CHOICES, JobOptions
 from .diarize import ECAPA_MODEL, PYANNOTE_PIPELINE
 from .hardware import (
@@ -108,6 +108,7 @@ ASR_DESCRIPTIONS: dict[str, str] = {
 VALID_MODEL_KINDS = frozenset({
     "asr-ctranslate2",
     "asr-onnx",
+    "asr-vulkan",
     "diarize-ecapa",
     "diarize-pyannote",
     "ollama",
@@ -338,6 +339,16 @@ def list_models_inventory(options: JobOptions) -> dict[str, Any]:
             "est_ram_gb": compat["est_ram_gb"],
             "est_vram_gb": compat["est_vram_gb"],
             "reason": compat["reason"],
+            "gpu_state": compat["gpu_state"],
+            "gpu_action": compat["gpu_action"],
+            "vulkan": {
+                "kind": "asr-vulkan", "supported": model in vulkan_asr.MODELS,
+                "repo": vulkan_asr.REPO,
+                "installed": vulkan_asr.installed(models_dir, model),
+                "size_bytes": vulkan_asr.MODELS[model][1] if vulkan_asr.installed(models_dir, model) else 0,
+                "est_size_gb": vulkan_asr.MODELS[model][1] / 1024**3 if model in vulkan_asr.MODELS else 0,
+                "path": str(vulkan_asr.model_path(models_dir, model)) if model in vulkan_asr.MODELS else "",
+            },
             "ctranslate2": {
                 "kind": "asr-ctranslate2",
                 "repo": ct2_repo,
@@ -404,10 +415,13 @@ def list_models_inventory(options: JobOptions) -> dict[str, Any]:
     except (ValueError, OSError) as exc:
         ollama_diag = {
             "available": False,
-            "endpoint": {"host": options.ollama_host, "local": True, "scope": "loopback"},
+            "endpoint": {"host": options.ollama_host, "local": False, "scope": "externo"},
             "models": [],
             "errors": {"endpoint": str(exc)},
             "recommendations": None,
+            "status_code": "api_error", "binary_found": False, "binary_path": None,
+            "can_start_local": False, "user_message": "Não foi possível verificar o Ollama. Confira o destino e tente novamente.",
+            "technical_detail": str(exc)[:8192],
         }
 
     installed_ollama: list[dict[str, Any]] = []
@@ -442,7 +456,8 @@ def list_models_inventory(options: JobOptions) -> dict[str, Any]:
             "available": bool(ollama_diag.get("available")),
             "host": (ollama_diag.get("endpoint") or {}).get("host", options.ollama_host),
             "local": bool((ollama_diag.get("endpoint") or {}).get("local", True)),
-            "reason": "; ".join(f"{k}: {v}" for k, v in (ollama_diag.get("errors") or {}).items()),
+            "reason": ollama_diag.get("user_message", "Ollama indisponível. Verifique o destino configurado."),
+            **{key: ollama_diag.get(key) for key in ("status_code", "binary_found", "binary_path", "can_start_local", "user_message", "technical_detail")},
             "installed_models": installed_ollama,
             "recommendations": ollama_diag.get("recommendations"),
         },
@@ -846,7 +861,7 @@ def install_model(
             _check_disk_headroom(options.models_dir, est_bytes, dl_limits)
 
         emit({"t": "task-progress", "fraction": None, "message": f"Conectando ao Ollama em {options.ollama_host}...", "indeterminate": True})
-        ok, process = ensure_ollama(options)
+        ok, process = ensure_ollama(replace(options, ollama_autostart=False))
         if not ok:
             raise RuntimeError("Ollama indisponível. Instale e abra o serviço Ollama para baixar modelos.")
         try:
@@ -932,6 +947,25 @@ def install_model(
                 "size_bytes": installed_size,
                 "message": f"Modelo Whisper '{clean_model}' (CTranslate2) instalado ({_format_bytes_pt(installed_size)}).",
             }
+
+        if kind == "asr-vulkan":
+            if clean_model not in vulkan_asr.MODELS:
+                raise ValueError(f"Modelo Vulkan não homologado: {clean_model!r}")
+            name, size = vulkan_asr.MODELS[clean_model]
+            _check_disk_headroom(models_dir, size, dl_limits)
+            _, specs = _resolve_hf_repo_files(vulkan_asr.REPO, required_names=(name,), token=token)
+            downloaded = _download_specs_to_staging(
+                specs, staging_dir, label=f"Whisper GGML {clean_model}", limits=dl_limits,
+                headers=headers, cancel=cancel, emit_progress=emit,
+            )
+            target = vulkan_asr.model_path(models_dir, clean_model)
+            _ensure_within(models_dir, target)
+            if len(downloaded) != 1 or downloaded[0][1].stat().st_size != size:
+                raise DownloadValidationError("Pesos GGML inesperados ou incompletos; instalação recusada.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(downloaded[0][1], target)
+            return {"ok": True, "kind": kind, "model": clean_model, "size_bytes": size,
+                    "message": f"Modelo {clean_model} (GGML Vulkan) instalado. Selecione GPU Vulkan em Novo trabalho."}
 
         if kind == "asr-onnx":
             onnx_repo = onnx_engine.supported_model(clean_model)
@@ -1062,7 +1096,7 @@ def uninstall_model(
     if kind == "ollama":
         from .summarize import delete_model, ensure_ollama, list_models, stop_ollama
 
-        ok, process = ensure_ollama(options)
+        ok, process = ensure_ollama(replace(options, ollama_autostart=False))
         if not ok:
             raise RuntimeError("Ollama indisponível. Abra o serviço Ollama para desinstalar modelos.")
         try:
@@ -1096,6 +1130,9 @@ def uninstall_model(
         lock_repo = models_dir / ".locks" / ("models--" + repo.replace("/", "--"))
         if lock_repo.exists() and not lock_repo.is_symlink():
             freed += _safe_rmtree(models_dir, lock_repo)
+    elif kind == "asr-vulkan":
+        dest_dir = vulkan_asr.model_path(models_dir, clean_model).parent
+        freed += _safe_rmtree(models_dir, dest_dir)
     elif kind == "asr-onnx":
         if onnx_engine.supported_model(clean_model) is None:
             raise ValueError(f"Modelo ONNX inválido: {clean_model!r}")

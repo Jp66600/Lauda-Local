@@ -173,6 +173,9 @@ test('UI: JobPage mostra o seletor e a fila mostra cada entrega e a repetição 
   // Hidratação de preferências antigas (só write_*) acontece no efeito; a regra é a de formPlan.
   assert.deepEqual(ids(formPlan({ ...withPlan({}, planFromLegacy({})), write_vtt: true, write_txt: false, output_plan: undefined })), ['transcript.txt', 'subtitles.srt', 'subtitles.vtt', 'data.json']);
   assert.match(page, /Saídas esperadas/);
+  assert.equal((page.match(/O que você quer fazer\?/g) || []).length, 1);
+  assert.doesNotMatch(page, /aria-pressed=|Objetivo da pasta|Reunião com falantes|Transcrição rápida|Laudo técnico completo/);
+  assert.ok(page.indexOf('O que você quer fazer?') < page.indexOf('Como processar os arquivos'));
   assert.doesNotMatch(page, /Formatos de saída/);
   const deliveries = [
     { id: 'report.txt', label: 'Laudo técnico (TXT)', status: 'done', path: 'C:\\saida\\a.report.txt' },
@@ -189,4 +192,24 @@ test('UI: JobPage mostra o seletor e a fila mostra cada entrega e a repetição 
   assert.match(panel, /Repetir saídas que faltaram/);
   const complete = render(React.createElement(QueuePanel), { items: [{ ...item, deliveries: [deliveries[0]] }] });
   assert.doesNotMatch(complete, /Repetir saídas que faltaram/);
+});
+
+test('GI-54: opções e dicas são contextuais, com ativação explícita de recursos e ZIP independente', () => {
+  const props = { onChange: () => {}, onEnableFeature: () => {}, onToggleZip: () => {}, videoSettings: React.createElement('p', null, 'Personalizar estilo e prévia') };
+  const empty = render(React.createElement(OutputPlanPicker, { ...props, form: { output_plan: [], create_zip: true } }));
+  assert.match(empty, /0 saídas selecionadas/);
+  assert.match(empty, /role="alert"[^>]*>Escolha ao menos uma saída/);
+  assert.doesNotMatch(empty, /Incluir horários|Incluir falantes|Incluir resumo no topo|Agrupamento das falas|Personalizar estilo e prévia|Ativar resumo/);
+  const speech = render(React.createElement(OutputPlanPicker, { ...props, form: { output_plan: [{ content: 'speech', format: 'md', options: {} }], diarize: false, summarize: false } }));
+  assert.match(speech, /1 saída selecionada/);
+  assert.match(speech, /Ativar identificação de falantes/);
+  assert.match(speech, /Ativar resumo com Ollama/);
+  assert.match(speech, /Agrupamento das falas/);
+  const enabled = render(React.createElement(OutputPlanPicker, { ...props, form: { output_plan: [{ content: 'speech', format: 'pdf', options: {} }], diarize: true, summarize: true } }));
+  assert.doesNotMatch(enabled, /Ativar identificação|Ativar resumo/);
+  const video = render(React.createElement(OutputPlanPicker, { ...props, form: { output_plan: [{ content: 'video', format: 'mkv', options: {} }] }, selectedFiles: ['voz.wav'] }));
+  assert.match(video, /Personalizar estilo e prévia/);
+  assert.match(video, /apenas de áudio e não gerarão vídeo legendado/);
+  assert.match(video, /Perfil de vídeo MKV/);
+  assert.match(video, /Tamanho das legendas no vídeo MKV/);
 });

@@ -12,6 +12,7 @@ import {
 import { CheckpointsPanel } from '../components/CheckpointsPanel';
 import { MigrationPanel } from '../components/MigrationPanel';
 import { OpenFolderButton } from '../components/ActionButtons';
+import { MediaFileName } from '../components/MediaFileName';
 
 const HISTORY_PAGE_SIZE = 100;
 const DEFAULT_RETENTION = 60;
@@ -293,7 +294,7 @@ export const FilesPage: React.FC = () => {
                         setSelected(item);
                       }}
                     >
-                      {item.name || item.path}
+                      <MediaFileName name={item.name || item.path} truncate className="block" />
                     </button>
                   </td>
                   <td className="p-3">
@@ -340,7 +341,7 @@ export const FilesPage: React.FC = () => {
 
         {selected && (
           <section aria-label={`Detalhes do trabalho ${selected.name || selected.path}`} className="space-y-3 rounded-lg border border-lauda-line bg-lauda-surface p-4 text-xs">
-            <strong>{selected.name}</strong>
+            <strong><MediaFileName name={selected.name || selected.path} className="font-bold" /></strong>
             <p className="break-all select-text text-lauda-inkSoft">{selected.path}</p>
             <p>
               CPU/GPU: {selected.device || 'não informado'} · Cobertura: {percent(selected.coverage)} · Confiança média:{' '}
@@ -455,7 +456,15 @@ export const FilesPage: React.FC = () => {
                   {importPreview.replaceTrimmedCount > 0 ? ` (${importPreview.replaceTrimmedCount} cortado(s) pelo limite)` : ''}.
                 </p>
                 {importPreview.sampleNames.length > 0 && (
-                  <p className="text-[11px] text-lauda-inkSoft">Amostra: {importPreview.sampleNames.join(', ')}</p>
+                  <p className="text-[11px] text-lauda-inkSoft">
+                    Amostra:{' '}
+                    {importPreview.sampleNames.map((sample, idx) => (
+                      <React.Fragment key={`${sample}-${idx}`}>
+                        {idx > 0 && ', '}
+                        <MediaFileName name={sample} />
+                      </React.Fragment>
+                    ))}
+                  </p>
                 )}
               </div>
               <div className="flex flex-wrap justify-end gap-2">

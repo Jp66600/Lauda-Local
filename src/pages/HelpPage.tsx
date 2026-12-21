@@ -31,7 +31,7 @@ const topics = [
     title: 'Qual modelo escolher para minha placa', icon: Cpu, page: 'limits', action: 'Abrir Desempenho',
     steps: [
       'Em Desempenho, abra Compatibilidade de modelos e confira a recomendação de transcrição. Para começar com menos memória, tente tiny ou base.',
-      'Placas NVIDIA podem usar CUDA. Em AMD e Intel, o DirectML precisa estar disponível e vencer o teste de velocidade em Desempenho para o modelo escolhido.',
+      'Placas NVIDIA podem usar CUDA. Em AMD e Intel, configure whisper.cpp Vulkan e baixe GGML em Modelos e Downloads; depois clique em Usar GPU Vulkan. O guia de aceleração explica os passos. DirectML continua disponível mediante instalação isolada e medição favorável.',
       'Para resumo e título, abra Resumo e IA (Ollama) em Configurações e confira as recomendações para o destino configurado.',
     ],
   },

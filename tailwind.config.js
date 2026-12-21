@@ -23,6 +23,7 @@ export default {
           accentWarm: 'var(--lauda-accent-warm)',
           danger: 'var(--lauda-danger)',
           success: 'var(--lauda-success)',
+          media: 'var(--lauda-media-name)',
           primary: 'var(--lauda-primary)',
           primaryActive: 'var(--lauda-primary-active)',
           primaryText: 'var(--lauda-primary-text)',

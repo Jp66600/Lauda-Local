@@ -25,9 +25,6 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = ["gradio>=5,<7"]
-# Janela nativa: Pillow suaviza os cantos arredondados e o tkinterdnd2 liga o
-# arrastar-e-soltar. Sem eles o aplicativo abre igual, só um pouco mais cru.
-desktop = ["pillow>=10", "tkinterdnd2>=0.4"]
 diarize = ["torch>=2.2", "torchaudio>=2.2", "speechbrain>=1.0,<2"]
 pyannote = ["torch>=2.2", "torchaudio>=2.2", "pyannote.audio>=3.3,<4"]
 gpu = ["nvidia-cublas-cu12>=12.3", "nvidia-cudnn-cu12>=9.1,<10"]
@@ -49,7 +46,7 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-lauda = ["resources/stopwords/*.txt", "resources/icons/*.png"]
+lauda = ["resources/stopwords/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

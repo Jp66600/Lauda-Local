@@ -7,6 +7,7 @@ import { pickResultTarget } from '../electron/taskbar-progress';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { MediaFileName } from './components/MediaFileName';
 import { JobPage } from './pages/JobPage';
 import { VideoEditorPage } from './pages/VideoEditorPage';
 import { ResultsPage } from './pages/ResultsPage';
@@ -51,7 +52,7 @@ export const App: React.FC = () => {
   const [reconciliation, setReconciliation] = useState<ScheduleReconciliation | null>(null);
   const [task, setTask] = useState<TaskProgress | null>(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState<{ id: number; message: string } | null>(null);
+  const [notice, setNotice] = useState<{ id: number; message: React.ReactNode } | null>(null);
   const noticeId = useRef(0);
   const [systemDark, setSystemDark] = useState(() => (typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)').matches : false));
   const [closeReq, setCloseReq] = useState<CloseConfirmationRequest | null>(null);
@@ -84,7 +85,7 @@ export const App: React.FC = () => {
   const darkMode = prefs.theme === 'escuro' || (prefs.theme === 'auto' && systemDark);
 
   function reportError(value: unknown) { setError(value instanceof Error ? value.message : String(value)); }
-  const notify = useCallback((message: string) => { setNotice({ id: ++noticeId.current, message }); }, []);
+  const notify = useCallback((message: React.ReactNode) => { setNotice({ id: ++noticeId.current, message }); }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -234,7 +235,7 @@ export const App: React.FC = () => {
                       {Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%
                     </span>
                   )}
-                  {['pull-model', 'install-model', 'benchmark', 'plan-migration', 'export-video-clip', 'map-topics', 'ask-transcript'].includes(task.action) && (
+                  {['start-ollama', 'pull-model', 'install-model', 'benchmark', 'plan-migration', 'export-video-clip', 'map-topics', 'ask-transcript'].includes(task.action) && (
                     <button type="button" className={buttonClass} onClick={() => { void api().cancelTask().catch(reportError); }}>
                       Cancelar operação
                     </button>
@@ -320,7 +321,9 @@ export const App: React.FC = () => {
             ? 'Aguarde a conclusão da operação de manutenção ou agendamento antes de fechar o Lauda Local.'
             : closeReq?.editorDirty
               ? 'Fechar descarta as alterações feitas desde o último salvamento.'
-              : `O arquivo ${closeReq?.activeName || 'atual'} está sendo processado. Fechar cancela o arquivo atual; a fila restante e os pontos de retomada salvos em disco serão preservados.`}
+              : closeReq?.activeName
+                ? <>O arquivo <MediaFileName name={closeReq.activeName} /> está sendo processado. Fechar cancela o arquivo atual; a fila restante e os pontos de retomada salvos em disco serão preservados.</>
+                : 'O arquivo atual está sendo processado. Fechar cancela o arquivo atual; a fila restante e os pontos de retomada salvos em disco serão preservados.'}
         </p>
         <div className="flex justify-end gap-2 pt-2">
           <button

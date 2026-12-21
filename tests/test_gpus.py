@@ -138,7 +138,7 @@ def test_o_resumo_diz_nucleos_e_threads_separados():
     resumo = _maquina([RADEON], nucleos=8, threads=16).summary
 
     assert "8 núcleos / 16 threads" in resumo
-    assert "não acelera a transcrição" in resumo
+    assert "Vulkan/DirectML requerem configuração própria" in resumo
 
 
 # ------------------------------------------- a detecção na máquina de verdade --

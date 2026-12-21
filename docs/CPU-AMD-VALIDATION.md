@@ -5,6 +5,12 @@ documentação distingue contratos, ensaios reais pontuais e homologação da ma
 completa. RUN-11 a RUN-17 têm inferência real em CPU e alocação GPU na Radeon RX 580
 via Vulkan; DirectML ASR, perfis de 8/16 GB de RAM e OOM físico permanecem pendentes. Registros de 15/12 abaixo são históricos.
 
+**Atualização RUN-53 (20/12/2026):** ASR whisper.cpp Vulkan foi executado na
+RX 580 com cinco modelos/quantizações, e ONNX DirectML com small FP16.
+Instalação, comparação com CPU int8, memória amostrada, evidências e limites
+estão em [ASR AMD/Intel](ASR-AMD-INTEL.md). A pendência DirectML acima descreve
+a rodada RUN-17; não altera os recortes ainda pendentes de 8/16 GB e OOM físico.
+
 ## O que foi integrado
 
 - Preferências, fila e histórico usam substituição atômica, backup `.bak` e

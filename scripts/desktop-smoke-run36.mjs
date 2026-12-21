@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export async function checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until }) {
+export async function checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until, userData }) {
   const profile = path.join(temporary, 'profile-run36');
   const output = path.join(temporary, 'out-run36');
   const gate = path.join(temporary, 'gate-run36');
@@ -100,38 +100,86 @@ export async function checkRun36({ temporary, media, launch, connect, connectSoc
     el.dispatchEvent(new Event('change', { bubbles: true }));
   })()`;
 
+  const editor = name => `fieldset[aria-label="Falantes esperados em ${name}"]`;
+  const input = (name, index) => `${editor(name)} input[aria-label="Falante ${index} em ${name}"]`;
+  const addSpeaker = async name => {
+    await ui(`[...document.querySelector(${JSON.stringify(editor(name))}).querySelectorAll('button')].find(b => b.textContent.trim() === 'Adicionar falante').click()`);
+  };
+  const enter = async () => {
+    await ui.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await ui.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  };
+
   await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Falantes deste vídeo para ${name0}"]`)}).click()`);
-  await wait(() => ui(`Boolean(document.querySelector(${JSON.stringify(`input[aria-label="Nomes esperados em ${name0}"]`)}))`), 'input falantes arquivo 1');
-  await ui(setReactInput(`input[aria-label="Nomes esperados em ${name0}"]`, 'Ana, Bruno'));
+  await addSpeaker(name0);
+  await wait(() => ui(`document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(`Falante 1 em ${name0}`)}`), 'adicionar foca campo novo');
+  await ui(setReactInput(input(name0, 1), ' Ana, diretora '));
+  await enter();
+  await wait(() => ui(`document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(`Falante 2 em ${name0}`)}`), 'Enter adiciona e foca próxima linha');
+  await ui(setReactInput(input(name0, 2), 'Bruno'));
+  await enter();
+  await ui(setReactInput(input(name0, 3), 'ana, DIRETORA'));
+  await wait(() => ui(`document.querySelector(${JSON.stringify(editor(name0))}).innerText.includes('Nome repetido')`), 'duplicata sinalizada');
+  await enter(); // Linha vazia ignorada no payload.
+  await ui(`document.querySelector(${JSON.stringify(input(name0, 1))}).focus()`);
+  await enter();
+  await wait(() => ui(`document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(`Falante 2 em ${name0}`)}`), 'Enter avança para linha existente');
+  assert.equal((await ui('window.laudaAPI.getQueue()')).items.length, 0, 'Enter não pode enfileirar');
 
   await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Falantes deste vídeo para ${name1}"]`)}).click()`);
-  await wait(() => ui(`Boolean(document.querySelector(${JSON.stringify(`input[aria-label="Nomes esperados em ${name1}"]`)}))`), 'input falantes arquivo 2');
-  await ui(setReactInput(`input[aria-label="Nomes esperados em ${name1}"]`, 'Carla, Daniel'));
+  await addSpeaker(name1);
+  await ui(setReactInput(input(name1, 1), 'Carla'));
+  await enter();
+  await ui(setReactInput(input(name1, 2), 'Daniel'));
+  await ui(`document.querySelector(${JSON.stringify(editor(name1))}).querySelector('button[aria-label^="Remover falante 2"]').click()`);
+  await wait(() => ui(`document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(`Falante 1 em ${name1}`)}`), 'remoção foca anterior');
+  await enter();
+  await ui(setReactInput(input(name1, 2), 'Daniel'));
 
   await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('Adicionar à fila')).click()`);
   const queued = await wait(async () => {
     const q = await ui('window.laudaAPI.getQueue()');
     return q.items.length === 2 ? q : null;
   }, 'dois itens na fila');
-  assert.deepEqual(queued.items[0].options.speaker_hints, ['Ana', 'Bruno']);
+  assert.deepEqual(queued.items[0].options.speaker_hints, ['Ana, diretora', 'Bruno']);
   assert.deepEqual(queued.items[1].options.speaker_hints, ['Carla', 'Daniel']);
+  await wait(() => ui(`document.querySelectorAll('li[data-queue-id]').length === 2 && !document.querySelector('section[aria-label="Arquivos selecionados para enfileirar"]')`), 'seleção limpa e fila renderizada');
 
   // 2) Edita falantes do item pending na fila sem sobrescrever o outro.
   await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Falantes deste vídeo para ${name1}"]`)}).click()`);
-  await wait(() => ui(`Boolean(document.querySelector(${JSON.stringify(`input[aria-label="Nomes dos falantes de ${name1}"]`)}))`), 'editar falantes pending');
-  await ui(setReactInput(`input[aria-label="Nomes dos falantes de ${name1}"]`, 'Carla, Eduardo'));
+  await wait(() => ui(`Boolean(document.querySelector(${JSON.stringify(input(name1, 2))}))`), 'editar falantes pending');
+  await ui(setReactInput(input(name1, 2), 'Eduardo'));
   await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Salvar falantes deste vídeo').click()`);
   await wait(async () => {
     const q = await ui('window.laudaAPI.getQueue()');
     return JSON.stringify(q.items[1].options.speaker_hints) === JSON.stringify(['Carla', 'Eduardo']) ? q : null;
   }, 'falantes do item pending atualizados');
   const afterEdit = await ui('window.laudaAPI.getQueue()');
-  assert.deepEqual(afterEdit.items[0].options.speaker_hints, ['Ana', 'Bruno']);
+  assert.deepEqual(afterEdit.items[0].options.speaker_hints, ['Ana, diretora', 'Bruno']);
+
+  // Remover todos os nomes envia null e deixa o foco no botão Adicionar.
+  await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Falantes deste vídeo para ${name1}"]`)}).click()`);
+  for (let i = 0; i < 2; i++) await ui(`document.querySelector(${JSON.stringify(editor(name1))}).querySelector('button[aria-label^="Remover falante 1"]').click()`);
+  await wait(() => ui(`document.activeElement?.textContent.includes('Adicionar falante')`), 'lista vazia foca Adicionar');
+  await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Salvar falantes deste vídeo').click()`);
+  await wait(async () => (await ui('window.laudaAPI.getQueue()')).items[1].options.speaker_hints == null, 'remoção limpa speaker_hints');
+  await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Falantes deste vídeo para ${name1}"]`)}).click()`);
+  await addSpeaker(name1);
+  await ui(setReactInput(input(name1, 1), 'Carla'));
+  await enter();
+  await ui(setReactInput(input(name1, 2), 'Eduardo'));
+  await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Salvar falantes deste vídeo').click()`);
+  await wait(async () => (await ui('window.laudaAPI.getQueue()')).items[1].options.speaker_hints?.length === 2, 'nomes restaurados');
+  await wait(() => ui(`!document.querySelector(${JSON.stringify(editor(name1))})`), 'editor fecha após salvar');
+  await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Falantes deste vídeo para ${name1}"]`)}).click()`);
+  await ui(setReactInput(input(name1, 2), 'Rascunho ainda não salvo'));
 
   // 3) Inicia fila (com gate segurando primeiro item até criar `release` para validar progresso, pill global, taskbar e close dialog).
   await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Iniciar fila').click()`);
   await wait(() => fs.existsSync(path.join(gate, 'entered.jsonl')), 'worker entrou no gate');
   await wait(() => ui(`Boolean(document.querySelector('[data-active-job-id]'))`), 'card ativo exibido');
+  assert.equal(await ui(`document.querySelector(${JSON.stringify(input(name1, 2))}).value`), 'Rascunho ainda não salvo', 'snapshots de progresso preservam a edição do item pendente');
+  await ui(`document.querySelector(${JSON.stringify(`button[aria-label="Falantes deste vídeo para ${name1}"]`)}).click()`);
 
   // Não duplica item ativo na lista <ul>
   const activeId = await ui(`document.querySelector('[data-active-job-id]').dataset.activeJobId`);
@@ -259,10 +307,22 @@ write_json(Path(data_p), res)`,
   await terminateTree(child);
   await wait(() => child.exitCode !== null, 'encerrar RUN-36');
 
+  fs.rmSync(path.join(userData(profile), 'DevToolsActivePort'), { force: true });
+  const reopenedChild = launch(profile);
+  const reopened = await connect(profile, reopenedChild);
+  const restored = await reopened('window.laudaAPI.getQueue()');
+  assert.deepEqual(restored.items[0].options.speaker_hints, ['Ana, diretora', 'Bruno']);
+  assert.deepEqual(restored.items[1].options.speaker_hints, ['Carla', 'Eduardo']);
+  await terminateTree(reopenedChild);
+  await wait(() => reopenedChild.exitCode !== null, 'encerrar reabertura RUN-36');
+
   return {
     status: 'aprovado',
     independentPerVideoSpeakers: true,
     pendingSpeakersEdited: true,
+    dynamicSpeakerListKeyboardAndFocus: true,
+    speakerPunctuationDuplicatesAndEmptyRows: true,
+    speakerHintsClearedAndReopened: true,
     noDuplicateActiveRow: true,
     globalActivityPill: true,
     taskbarProgressAndClear: true,

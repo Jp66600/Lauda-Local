@@ -4,6 +4,7 @@ import type { HardwareInfo, JobOptions, ModelKind } from '../types';
 import { api, useDesktop, Field, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
 import { syncModalDialog } from '../accessibility';
 import { asrBadgeClass, ollamaFitBadgeClass } from '../hardwareCompatibility';
+import { AsrGpuHelp } from '../components/AsrGpuHelp';
 
 const resources = [
   ['cpu_percent', 'CPU', 10, 'Ajusta o número de threads. O Ollama recebe essa preferência como sugestão.'],
@@ -181,7 +182,7 @@ export const LimitsPage: React.FC = () => {
         <summary className="cursor-pointer text-sm font-bold">Compatibilidade de modelos</summary>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-xs text-lauda-inkSoft">Transcrição (Whisper / DirectML ou CUDA) e Resumo (Ollama / Vulkan ou CPU) são motores independentes.</p>
+            <p className="text-xs text-lauda-inkSoft">Transcrição (Whisper / Vulkan, DirectML, CUDA ou CPU) e Resumo (Ollama) são motores independentes.</p>
           </div>
           <span className="rounded-full border border-lauda-accent/40 bg-lauda-accent/10 px-2.5 py-0.5 text-xs font-semibold text-lauda-accent">Recomendado ASR: {hw.asr_compatibility.recommended_model}</span>
         </div>
@@ -201,17 +202,19 @@ export const LimitsPage: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-lauda-line">
               {hw.asr_compatibility.models.map(item => {
-                const kind: ModelKind = item.engine === 'onnx' ? 'asr-onnx' : 'asr-ctranslate2';
+                const kind: ModelKind = item.engine === 'vulkan' ? 'asr-vulkan' : item.engine === 'onnx' ? 'asr-onnx' : 'asr-ctranslate2';
                 const taskBusy = !!desktop.task || desktop.queue.running || !!desktop.queue.activeId;
                 return (
                   <tr key={item.model}>
                     <td className="py-2 pr-3 font-semibold text-lauda-ink">{item.model}{item.model === hw.asr_compatibility?.recommended_model ? ' ★' : ''}</td>
-                    <td className="py-2 pr-3"><span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(item.expected_device)}`}>{item.device_badge}</span></td>
+                    <td className="py-2 pr-3"><span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(item.expected_device, item.gpu_state)}`}>{item.device_badge}</span></td>
                     <td className="py-2 pr-3">{item.has_onnx_build ? 'Sim' : 'Não'}</td>
-                    <td className="py-2 pr-3">{item.est_ram_gb.toFixed(1)} / {item.est_vram_gb.toFixed(1)} GB</td>
+                    <td className="py-2 pr-3">{item.est_ram_gb.toFixed(1)} / {item.vulkan_supported ? item.vulkan_vram_gb?.toFixed(1) : item.est_vram_gb.toFixed(1)} GB</td>
                     <td className="py-2 pr-3">{item.local_state}</td>
                     <td className="py-2 pr-3 text-lauda-inkSoft">{item.reason}</td>
                     <td className="py-2">
+                      {item.vulkan_supported && !item.vulkan_installed && <button type="button" className={buttonClass} disabled={taskBusy} onClick={() => void installAsr('asr-vulkan', item.model)}>Baixar GGML Vulkan</button>}
+                      {item.gpu_action === 'select_vulkan' && <button type="button" className={buttonClass} disabled={taskBusy} onClick={() => { void desktop.save({ options: { device: 'vulkan', model: item.model } }).then(refresh).catch(desktop.error); }}>Usar GPU Vulkan</button>}
                       {item.installed ? (
                         <button type="button" aria-label={`Desinstalar ${item.model}`} className={buttonClass} disabled={taskBusy} onClick={() => setUninstallTarget({ kind, model: item.model })}>
                           <Trash2 aria-hidden="true" size={12} />Desinstalar
@@ -242,9 +245,10 @@ export const LimitsPage: React.FC = () => {
       </details>
     )}
 
+    {canUseDirectML && <AsrGpuHelp modelsDir={desktop.prefs.options.models_dir} />}
     {(canUseDirectML || measurements.length > 0) && <details className={cardClass}>
       <summary className="cursor-pointer text-sm font-bold">Medir velocidade de CPU e DirectML</summary>
-      <p className="text-xs text-lauda-inkSoft">O teste compara 20 segundos do arquivo e guarda o motor mais rápido para a combinação de placa e modelo. AMD e Intel usam a CPU até ter uma medição. Na primeira vez, pode ser necessário baixar o modelo.</p>
+      <p className="text-xs text-lauda-inkSoft">O teste compara 20 segundos do arquivo e guarda o motor mais rápido para a combinação de placa e modelo. No modo Automático, DirectML exige medição favorável. Vulkan é selecionado explicitamente. Baixe os pesos CPU e ONNX antes de medir.</p>
       {!directml && <p className="text-xs">Instale o suporte opcional ao DirectML para medir a placa.</p>}
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-48 flex-1"><Field label="Arquivo para medir"><input readOnly value={file} className={fieldClass} placeholder="Escolha um arquivo de áudio ou vídeo" /></Field></div>

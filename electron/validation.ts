@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { MAX_SPEAKER_HINTS, MAX_SPEAKER_HINT_LENGTH } from './speaker-hints.js';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
 import { parseProjectLibrary, parseProjectSnapshot, parseProjectTask } from './projects.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
@@ -37,7 +38,7 @@ const OPTION_RANGES: Record<string, [number, number]> = {
   ollama_retries: [0, 2],
 };
 const OPTION_ENUMS: Record<string, string[]> = {
-  device: ['auto', 'cpu', 'cuda'],
+  device: ['auto', 'cpu', 'cuda', 'vulkan'],
   compute_type: ['auto', 'int8', 'int8_float16', 'int8_float32', 'float16', 'float32'],
   diarize_backend: ['auto', 'pyannote', 'ecapa'],
   subtitle_density: ['curta', 'equilibrada', 'longa'],
@@ -62,7 +63,7 @@ OPTION_BOOLEANS.add('retry_video');
 ALLOWED_OPTION_KEYS.add('retry_video');
 const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent', 'vram_percent']);
 const ALLOWED_DOWNLOAD_LIMIT_KEYS = new Set(['max_mb_per_sec', 'min_free_gb', 'max_retries']);
-const ALLOWED_MODEL_KINDS = new Set<ModelKind>(['asr-ctranslate2', 'asr-onnx', 'diarize-ecapa', 'diarize-pyannote', 'ollama']);
+const ALLOWED_MODEL_KINDS = new Set<ModelKind>(['asr-ctranslate2', 'asr-onnx', 'asr-vulkan', 'diarize-ecapa', 'diarize-pyannote', 'ollama']);
 const ONNX_MODEL_CHOICES = new Set(['tiny', 'base', 'small', 'large-v3-turbo']);
 const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'download_limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id', 'project_id', 'notify_on_complete']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
@@ -76,8 +77,9 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
-const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['backfill', 'benchmark', 'pull-model', 'install-model', 'uninstall-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'projects', 'rename-job', 'export-video-clip', 'map-topics', 'ask-transcript']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['start-ollama', 'backfill', 'benchmark', 'pull-model', 'install-model', 'uninstall-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'projects', 'rename-job', 'export-video-clip', 'map-topics', 'ask-transcript']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
+  'start-ollama': new Set(),
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
   projects: new Set(['operation', 'id', 'name', 'description', 'keywords', 'replacements', 'meeting_preset_id', 'data_path', 'project_id']),
   backfill: new Set(['output_dir', 'data_path', 'formats', 'density']),
@@ -198,11 +200,11 @@ function parseOutputsMap(value: unknown, label: string): Record<string, string> 
 
 export function parseSpeakerHints(value: unknown): string[] | null {
   if (value === null) return null;
-  if (!Array.isArray(value) || value.length > 128) throw new Error('Lista de falantes esperados inválida.');
+  if (!Array.isArray(value) || value.length > MAX_SPEAKER_HINTS) throw new Error('Lista de falantes esperados inválida.');
   const seen = new Set<string>();
   const cleaned: string[] = [];
   for (const entry of value) {
-    const raw = string(entry, 'speaker_hints[]', 128, { singleLine: true }).trim();
+    const raw = string(entry, 'speaker_hints[]', MAX_SPEAKER_HINT_LENGTH, { singleLine: true }).trim();
     if (!raw) continue;
     const key = raw.toLowerCase();
     if (!seen.has(key)) {
@@ -536,6 +538,20 @@ export function parseTaskEvent(value: unknown): Record<string, any> {
   return structuredClone(data);
 }
 
+function parseOllamaServiceState(raw: unknown, local: boolean, available: boolean) {
+  const data = object(raw, 'Estado do serviço Ollama inválido.');
+  if (data.status_code === undefined) return;
+  if (!['ready', 'service_stopped', 'not_installed', 'unreachable_external', 'timeout', 'invalid_endpoint', 'api_error'].includes(data.status_code)) throw new Error('Estado Ollama desconhecido.');
+  parseBoolean(data.binary_found, 'binary_found');
+  parseBoolean(data.can_start_local, 'can_start_local');
+  string(data.user_message, 'user_message', 8192, { nonEmpty: true });
+  string(data.technical_detail, 'technical_detail', 8192);
+  if (data.binary_path !== null) string(data.binary_path, 'binary_path', 4096, { nonEmpty: true, singleLine: true });
+  if ((!local && (data.binary_found || data.binary_path || data.can_start_local)) ||
+      (data.can_start_local && (available || data.status_code !== 'service_stopped' || !data.binary_found || !data.binary_path)) ||
+      (data.status_code === 'ready') !== available) throw new Error('Estado Ollama inconsistente.');
+}
+
 export function parseInfoResult(action: string, value: unknown): Record<string, any> {
   const data = object(value, `Resposta inválida de ${action}.`);
   assertMaxJsonBytes(data, MAX_TASK_EVENT_BYTES, `Resposta de ${action} excede o tamanho permitido.`);
@@ -555,6 +571,7 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
       parseBoolean(endpoint.local, 'endpoint.local');
       if (!['loopback', 'externo'].includes(endpoint.scope)) throw new Error('Escopo Ollama inválido.');
       parseBoolean(diagnosis.available, 'diagnosis.available');
+      parseOllamaServiceState(diagnosis, endpoint.local, diagnosis.available);
       if (!Array.isArray(diagnosis.loaded) || !Array.isArray(diagnosis.models)) throw new Error('Modelos do diagnóstico inválidos.');
       for (const item of diagnosis.loaded) object(item, 'Modelo carregado inválido.');
     }
@@ -563,6 +580,7 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
     if (!Array.isArray(data.asr) || !Array.isArray(data.diarization) || typeof data.ollama !== 'object' || !data.ollama) {
       throw new Error('Resposta inválida do catálogo de modelos.');
     }
+    parseOllamaServiceState(data.ollama, data.ollama.local, data.ollama.available);
   } else if (action === 'hardware') {
     if (typeof data.cpu_count !== 'number' || !Number.isFinite(data.cpu_count)) {
       throw new Error('Resposta inválida do diagnóstico de hardware.');
@@ -650,6 +668,7 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
   const maxBytes = typedAction === 'edit-transcript' || typedAction === 'export-video-clip' ? MAX_TRANSCRIPT_EDIT_BYTES : MAX_OPTIONS_BYTES;
   assertMaxJsonBytes(payload, maxBytes, 'Payload da operação excede o tamanho permitido.');
   assertKnownKeys(payload, ALLOWED_TASK_PAYLOAD_KEYS[typedAction], `operação ${typedAction}`);
+  if (typedAction === 'start-ollama') return { action: typedAction, payload: {} };
   if (typedAction === 'voice-profiles') return { action: typedAction, payload: parseVoiceTask(payload) };
   if (typedAction === 'projects') return { action: typedAction, payload: parseProjectTask(payload) };
 
@@ -767,6 +786,7 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
     if (/\s/.test(model)) throw new Error(`Nome de modelo inválido: ${model}`);
     if (kind === 'asr-ctranslate2' && !MODEL_CHOICES.has(model)) throw new Error(`Modelo Whisper inválido: ${model}`);
     if (kind === 'asr-onnx' && !ONNX_MODEL_CHOICES.has(model)) throw new Error(`Modelo ONNX inválido: ${model}`);
+    if (kind === 'asr-vulkan' && !['tiny', 'small', 'medium', 'large-v3-turbo', 'large-v3'].includes(model)) throw new Error(`Modelo Vulkan inválido: ${model}`);
     if (kind === 'diarize-ecapa' && model !== 'ecapa') throw new Error(`Modelo ECAPA inválido: ${model}`);
     if (kind === 'diarize-pyannote' && model !== 'pyannote') throw new Error(`Modelo pyannote inválido: ${model}`);
     const out: Record<string, unknown> = { kind, model };
@@ -948,6 +968,23 @@ export function parseReorderIds(value: unknown): string[] {
 export function parseCopyText(value: unknown): string {
   if (typeof value !== 'string' || value.length > MAX_COPY_TEXT_CHARS) throw new Error('Texto inválido.');
   return value;
+}
+
+export const MAX_LOG_EXPORT_BYTES = 4 * 1024 * 1024;
+
+export function parseLogExportRequest(value: unknown): import('./contracts.js').LogExportRequest {
+  const data = object(value, 'Exportação de log inválida.');
+  assertKnownKeys(data, new Set(['source', 'scope', 'text']), 'exportação de log');
+  if (data.source !== 'worker' && data.source !== 'app') throw new Error('Fonte de log inválida.');
+  if (data.scope === 'complete') {
+    if (data.text !== undefined) throw new Error('O arquivo completo é lido diretamente da fonte.');
+    return { source: data.source, scope: 'complete' };
+  }
+  if (data.scope !== 'filtered' || typeof data.text !== 'string'
+    || Buffer.byteLength(data.text, 'utf8') > MAX_LOG_EXPORT_BYTES) {
+    throw new Error('Conteúdo de exportação inválido ou acima de 4 MiB.');
+  }
+  return { source: data.source, scope: 'filtered', text: data.text };
 }
 
 export function parseOutputFilesOptions(value: unknown): OutputFilesQueryOptions | undefined {

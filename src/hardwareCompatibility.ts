@@ -9,8 +9,9 @@ export interface OllamaFitEvaluation {
 
 const SIZE_TAG_RE = /:(\d+(?:\.\d+)?)b\b/i;
 
-export function asrBadgeClass(expectedDevice: AsrModelCompatibility['expected_device']): string {
-  if (expectedDevice === 'cuda' || expectedDevice === 'directml') {
+export function asrBadgeClass(expectedDevice: AsrModelCompatibility['expected_device'], state?: AsrModelCompatibility['gpu_state']): string {
+  if (state === 'setup_required') return 'border-amber-600/40 bg-amber-500/10 text-amber-800 dark:text-amber-300';
+  if (expectedDevice === 'cuda' || expectedDevice === 'directml' || expectedDevice === 'vulkan' || state === 'ready') {
     return 'border-emerald-600/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
   }
   return 'border-lauda-line bg-lauda-surface text-lauda-inkSoft';
@@ -96,6 +97,11 @@ export function describeAsrBanner(
 } | null {
   if (!selected || !compat) return null;
   if (options.device === 'cpu' || options.processing_profile === 'cpu_only') return null;
+  if (selected.gpu_action && selected.expected_device === 'cpu') return {
+    showBanner: true, tone: 'info', message: `${selected.model}: ${selected.reason}`,
+    switchTarget: null, switchLabel: null, secondaryTarget: null, secondaryLabel: null,
+    showLimitsShortcut: selected.gpu_action === 'benchmark',
+  };
 
   const hasGpu = compat.has_cuda || compat.gpu_vendor === 'amd' || compat.gpu_vendor === 'intel';
   const gpuLabel = compat.gpu_label || 'sua placa';
@@ -116,7 +122,9 @@ export function describeAsrBanner(
         ? `Usar recomendado para sua placa (${primaryTarget})`
         : `Usar recomendado (${primaryTarget})`
       : null;
-    const secondaryLabel = secondaryTarget ? `Usar ${secondaryTarget} (compatível DirectML)` : null;
+    const secondaryLabel = secondaryTarget
+      ? compat.directml_available ? `Usar ${secondaryTarget} (medir DirectML)` : `Usar ${secondaryTarget} (DirectML requer configuração)`
+      : null;
     return {
       showBanner: true,
       tone: 'warning',

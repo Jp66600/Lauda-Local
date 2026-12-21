@@ -33,13 +33,14 @@ export async function checkRun47({ temporary, media, launch, connect, terminateT
     await ui(`[...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === 'Pastas monitoradas').click()`);
     await wait(() => ui(`Boolean(${panel}) && [...${panel}.querySelectorAll('option')].some(o => o.value === ${JSON.stringify(project.id)})`), 'painel e projeto');
     await field('Pasta de entrada', input);
-    await field('Objetivo da pasta', 'quick', 'select');
+    await button('Limpar seleção');
+    await ui(`${panel}.querySelector('input[aria-label="Texto corrido em TXT"]').click()`);
     await field('Projeto da pasta', project.id, 'select');
     await field('Estabilidade de escrita (segundos)', 5);
     await ui(`(() => { const label = [...${panel}.querySelectorAll('label')].find(l => l.textContent.trim() === 'Incluir subpastas'); document.getElementById(label.htmlFor).click(); })()`);
     await button('Adicionar monitoramento');
     const status = await wait(async () => { const s = await ui('window.laudaAPI.getWatchFolders()'); return s.rules.length === 1 ? s : null; }, 'regra salva');
-    const rule = status.rules[0]; assert.equal(rule.recursive, true); assert.equal(rule.goal, 'quick'); assert.equal(rule.options.model, 'tiny');
+    const rule = status.rules[0]; assert.equal(rule.recursive, true); assert.equal(rule.goal, 'custom'); assert.equal(rule.options.model, 'tiny');
     assert.equal(rule.options.project_snapshot.id, project.id); assert.equal(rule.options.output_plan[0].content, 'transcript');
     assert.equal(rule.ignoredPaths.length, 1);
     await wait(() => ui(`document.querySelector('[data-testid="watch-folder-indicator"]')?.textContent.includes('1 pasta')`), 'indicador global');

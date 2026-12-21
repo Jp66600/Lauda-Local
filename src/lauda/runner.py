@@ -123,7 +123,7 @@ def _worker_command(job_path: Path) -> list[str]:
     """Como chamar o processo filho — funciona no venv e no .exe do app."""
     if getattr(sys, "frozen", False):
         # No aplicativo empacotado não existe Python para chamar: o próprio
-        # executável vira worker quando recebe --worker (packaging/entrada.py).
+        # executável vira worker quando recebe --worker (packaging/worker_entry.py).
         return [sys.executable, "--worker", str(job_path)]
 
     executable = sys.executable

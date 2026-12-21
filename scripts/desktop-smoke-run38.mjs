@@ -100,9 +100,10 @@ export async function checkRun38({ temporary, launch, connect, connectSocket, te
     assert.equal(await ui(`document.querySelector('input[aria-label="Laudo técnico em TXT"]').checked`), false);
     assert.equal(await ui(`document.querySelector('input[aria-label="Dados estruturados em JSON"]').checked`), false);
 
-    // 2) Ativar "Identificar quem fala" atualiza o plano padrão para "speech.txt" mantendo o resto intacto.
+    // 2) Identificação de falantes é independente: o plano selecionado permanece intacto (GI-54).
     await ui(`(() => { const l = [...document.querySelectorAll('label')].find(x => x.textContent.trim() === 'Identificar quem fala'); document.getElementById(l.htmlFor).click(); })()`);
-    await wait(() => ui(`document.body.innerText.includes('Falas com horários e falantes (TXT)')`), 'diarize atualiza plano padrão');
+    assert.equal(await ui(`document.querySelector('input[aria-label="Texto corrido em TXT"]').checked`), true);
+    assert.equal(await ui(`document.querySelector('input[aria-label="Falas com horários e falantes em TXT"]').checked`), false);
 
     // 3) Processa áudio real (se tiny local estiver disponível) com DOCX + PDF + SRT + ai_file_naming e sem ZIP;
     // caso contrário valida contrato IPC e fixture direta + rename-job + edit-transcript no Hub.

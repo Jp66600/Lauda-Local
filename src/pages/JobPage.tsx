@@ -2,27 +2,23 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { OpenFolderButton } from '../components/ActionButtons';
 import { Play, Plus, FolderOpen, FileAudio, X, Users, Download } from 'lucide-react';
 import type { MediaInputInfo } from '../../electron/contracts';
-import { applyJobGoal, JOB_GOALS, MODEL_LABELS, formatMediaSize, type JobGoal } from '../jobGoals';
+import { MODEL_LABELS, formatMediaSize } from '../jobGoals';
 import type { HardwareInfo, JobOptions, SummaryStyle, VideoCapabilities, VideoPreset } from '../types';
 import { asrBadgeClass, describeAsrBanner, evaluateOllamaModelFit, ollamaFitBadgeClass } from '../hardwareCompatibility';
+import { AsrGpuHelp } from '../components/AsrGpuHelp';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, iconButtonClass, primaryClass } from '../desktop';
 import { handleLinearKeyNavigation } from '../accessibility';
 import { QueuePanel } from '../components/QueuePanel';
 import { WatchFoldersPanel } from '../components/WatchFoldersPanel';
+import { MediaFileName } from '../components/MediaFileName';
 import { EnvironmentPanel } from '../components/EnvironmentPanel';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 import { captureProject, useProjectLibrary } from '../projects';
 import { formPlan, OutputPlanPicker, withPlan } from '../components/OutputPlanPicker';
 import { VideoSubtitleStylePanel } from '../components/VideoSubtitleStylePanel';
-import { parseSpeakerHintsInput } from '../components/queueState';
-import { NEW_PROFILE_DEFAULT_PLAN } from '../../electron/output-plan';
+import { normalizeSpeakerHintsList, speakerHintsListError } from '../components/queueState';
+import { SpeakerHintsListEditor, type SpeakerHintRow } from '../components/SpeakerHintsListEditor';
 import { DEFAULT_VIDEO_STYLE } from '../../electron/video-style';
-
-const isUntouchedNewDefaultPlan = (entries: JobOptions['output_plan']): boolean => {
-  if (!Array.isArray(entries) || entries.length !== NEW_PROFILE_DEFAULT_PLAN.length) return false;
-  const ids = entries.map(entry => `${entry.content}.${entry.format}`).sort();
-  return ids[0] === 'subtitles.srt' && ids[1] === 'transcript.txt';
-};
 
 const models = ['tiny','base','small','medium','large-v3-turbo','large-v3','distil-large-v3'];
 
@@ -33,10 +29,9 @@ export const JobPage: React.FC = () => {
   const [presetId, setPresetId] = useState('');
   const [projectId, setProjectId] = useState('');
   const [files, setFiles] = useState<string[]>([]);
-  const [fileSpeakers, setFileSpeakers] = useState<Record<string, { hintsText: string; presetId: string; projectId?: string }>>({});
+  const [fileSpeakers, setFileSpeakers] = useState<Record<string, { hints: SpeakerHintRow[]; presetId: string; projectId?: string }>>({});
   const [openSpeakerFile, setOpenSpeakerFile] = useState<string | null>(null);
   const [form, setForm] = useState<JobOptions>(() => { const initial: JobOptions = { ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' }; return withPlan(initial, formPlan(initial)); });
-  const [goal, setGoal] = useState<JobGoal>('custom');
   const [fileInfo, setFileInfo] = useState<Record<string, MediaInputInfo>>({});
   const queueRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState(false);
@@ -75,19 +70,7 @@ export const JobPage: React.FC = () => {
     return () => { active = false; };
   }, []);
   const update = <K extends keyof JobOptions,>(key: K, value: JobOptions[K]) => {
-    setGoal('custom');
-    setForm(old => {
-      const next = { ...old, [key]: value };
-      if (key === 'diarize' && value === true && isUntouchedNewDefaultPlan(old.output_plan)) {
-        const upgraded = (old.output_plan ?? []).map(entry =>
-          entry.content === 'transcript' && entry.format === 'txt'
-            ? { content: 'speech' as const, format: 'txt', options: { times: true, speakers: true } }
-            : entry,
-        );
-        return withPlan(next, upgraded);
-      }
-      return next;
-    });
+    setForm(old => ({ ...old, [key]: value }));
   };
   useEffect(() => {
     if (!desktop.focusQueueToken) return;
@@ -124,7 +107,7 @@ export const JobPage: React.FC = () => {
   const selectedProject = projects.library.projects.find(p => p.id === projectId) || null;
   async function installSelectedAsr() {
     if (!selectedAsr) return;
-    const kind = selectedAsr.engine === 'onnx' ? 'asr-onnx' : 'asr-ctranslate2';
+    const kind = selectedAsr.engine === 'vulkan' ? 'asr-vulkan' : selectedAsr.engine === 'onnx' ? 'asr-onnx' : 'asr-ctranslate2';
     const result = await desktop.runTask('install-model', {
       kind,
       model: selectedAsr.model,
@@ -146,6 +129,10 @@ export const JobPage: React.FC = () => {
   }
   async function enqueue(start: boolean) {
     if (!files.length || !formRef.current?.reportValidity()) return;
+    for (const file of files) {
+      const error = speakerHintsListError((fileSpeakers[file]?.hints ?? []).map(row => row.value));
+      if (error) { desktop.error(error); setOpenSpeakerFile(file); return; }
+    }
     if (!plan.length) { desktop.error('Escolha ao menos uma saída para processar.'); return; }
     if (wantsVideo && !videoLayoutValid) {
       desktop.error(videoLayoutError || 'Ajuste o estilo do vídeo legendado antes de iniciar.');
@@ -171,7 +158,7 @@ export const JobPage: React.FC = () => {
       const projectLib = needsProjectLib ? await projects.refresh() : null;
       const payloads = files.map(input_path => {
         const override = fileSpeakers[input_path];
-        const hints = override?.hintsText ? parseSpeakerHintsInput(override.hintsText) : [];
+        const hints = normalizeSpeakerHintsList((override?.hints ?? []).map(row => row.value));
         const chosenPresetId = override?.presetId === '__none__'
           ? ''
           : (override?.presetId || (form.diarize ? presetId : ''));
@@ -182,7 +169,7 @@ export const JobPage: React.FC = () => {
         const itemProject = chosenProjectId && projectLib ? captureProject(projectLib, chosenProjectId) : null;
         return {
           ...form,
-          ...(hints.length ? { speaker_hints: hints } : {}),
+          speaker_hints: hints.length ? hints : null,
           meeting_preset: itemPreset,
           project_snapshot: itemProject,
           input_path,
@@ -210,14 +197,14 @@ export const JobPage: React.FC = () => {
     </section>
     {files.length > 0 && <section aria-label="Arquivos selecionados para enfileirar" className={cardClass}><div className="flex flex-wrap items-center justify-between gap-2 text-xs"><strong role="status">{files.length} arquivo(s) selecionado(s)</strong><button type="button" className={buttonClass} onClick={() => { setFiles([]); setFileSpeakers({}); setOpenSpeakerFile(null); }}>Limpar seleção</button></div><ul ref={selectedListRef} className={`${openSpeakerFile ? 'max-h-72' : 'max-h-24'} overflow-auto divide-y divide-lauda-line`}>{files.map(file => {
       const baseName = file.split(/[\\/]/).pop() || file;
-      const ov = fileSpeakers[file] ?? { hintsText: '', presetId: '', projectId: '' };
-      const parsedHints = parseSpeakerHintsInput(ov.hintsText);
+      const ov = fileSpeakers[file] ?? { hints: [], presetId: '', projectId: '' };
+      const parsedHints = normalizeSpeakerHintsList(ov.hints.map(row => row.value));
       const hasCustomSpeakers = parsedHints.length > 0 || Boolean(ov.presetId) || Boolean(ov.projectId);
       const isOpen = openSpeakerFile === file;
       return <li className="py-2 text-xs space-y-2" key={file}>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <span className="block truncate select-text font-semibold" title={file}>{baseName}</span>
+            <MediaFileName name={baseName} title={file} truncate className="block select-text" />
             <span className="text-lauda-inkSoft">
               {fileInfo[file]?.kind || (/\.(mp3|wav|m4a|flac|aac|ogg|opus|wma|aiff|aif)$/i.test(file) ? 'Áudio' : 'Vídeo')} · {formatMediaSize(fileInfo[file]?.sizeBytes)}
               {hasCustomSpeakers ? ` · ${parsedHints.length ? `${parsedHints.length} falante(s)` : ov.projectId ? 'Personalizado' : 'Preset próprio'}` : ''}
@@ -252,19 +239,9 @@ export const JobPage: React.FC = () => {
         </div>
         {isOpen && (
           <div className="rounded-lg border border-lauda-line bg-lauda-surface/70 p-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Field label={`Falantes esperados (${baseName})`} hint="Ex.: Ana, Bruno, Carla. Aplicado apenas neste vídeo.">
-              <input
-                aria-label={`Nomes esperados em ${baseName}`}
-                className={`${fieldClass} !py-1.5 !text-xs`}
-                placeholder="Ex.: Ana, Bruno, Carla"
-                value={ov.hintsText}
-                onChange={event => {
-                  const val = event.target.value;
-                  setFileSpeakers(old => ({ ...old, [file]: { ...ov, hintsText: val } }));
-                }}
-              />
-            </Field>
-            <Field label={`Preset de voz (${baseName})`} hint="Opcional; sobrescreve o preset global somente neste vídeo.">
+            <SpeakerHintsListEditor label={<>Falantes esperados (<MediaFileName name={baseName} />)</>} context={baseName} rows={ov.hints}
+              onChange={hints => setFileSpeakers(old => ({ ...old, [file]: { ...ov, hints } }))} disabled={adding} />
+            <Field label={<>Preset de voz (<MediaFileName name={baseName} />)</>} hint="Opcional; sobrescreve o preset global somente neste vídeo.">
               <select
                 aria-label={`Preset de voz de ${baseName}`}
                 className={`${fieldClass} !py-1.5 !text-xs`}
@@ -281,7 +258,7 @@ export const JobPage: React.FC = () => {
                 ))}
               </select>
             </Field>
-            <Field label={`Projeto (${baseName})`} hint="Opcional; sobrescreve o projeto global somente neste arquivo.">
+            <Field label={<>Projeto (<MediaFileName name={baseName} />)</>} hint="Opcional; sobrescreve o projeto global somente neste arquivo.">
               <select
                 aria-label={`Projeto de ${baseName}`}
                 className={`${fieldClass} !py-1.5 !text-xs`}
@@ -306,10 +283,33 @@ export const JobPage: React.FC = () => {
         )}
       </li>;
     })}</ul></section>}
-    <fieldset className="rounded-xl border border-lauda-line bg-lauda-paper p-3">
-      <legend className="px-1 text-sm font-bold">O que você quer fazer?</legend>
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">{JOB_GOALS.map(item => <button key={item.id} type="button" aria-pressed={goal === item.id} title={item.hint} className={`${buttonClass} flex-col !items-start !gap-0 text-left ${goal === item.id ? '!border-lauda-accent !bg-lauda-accent/10' : ''}`} onClick={() => { setGoal(item.id); setForm(old => applyJobGoal(old, item.id)); }}><span>{item.label}</span><span className="text-[10px] font-normal text-lauda-inkSoft">{item.hint}</span></button>)}</div>
-    </fieldset>
+    <section className="rounded-xl border border-lauda-line bg-lauda-paper p-3" aria-label="Escolher saídas do trabalho">
+      <OutputPlanPicker title="O que você quer fazer?" form={form}
+        onChange={next => setForm(old => withPlan(old, next))}
+        onToggleZip={value => update('create_zip', value)}
+        onEnableFeature={feature => update(feature, true)}
+        compact videoProfiles={videoCaps?.profiles} selectedFiles={files}
+        videoSettings={<>
+          <details className="rounded-lg border border-lauda-line p-3"><summary className="min-h-6 cursor-pointer text-xs font-semibold">Personalizar estilo e prévia <span className="font-normal text-lauda-inkSoft">· {form.video_style ? 'Personalizado ou preset salvo' : 'Padrão'} · {form.video_style?.font_family || DEFAULT_VIDEO_STYLE.font_family}</span></summary>
+            <VideoSubtitleStylePanel
+              style={form.video_style ?? DEFAULT_VIDEO_STYLE}
+              onChange={nextStyle => update('video_style', nextStyle)}
+              selectedFiles={files}
+              density={videoEntry?.options.density ?? form.subtitle_density}
+              profileId={videoEntry?.options.profile ?? 'auto'}
+              outputFormat={(videoEntry?.format === 'mkv' ? 'mkv' : 'mp4')}
+              capabilities={videoCaps}
+              presets={videoPresets}
+              onPresetsChange={setVideoPresets}
+              onLayoutValidityChange={(valid, reason) => {
+                setVideoLayoutValid(valid);
+                setVideoLayoutError(reason);
+              }}
+            />
+          </details>
+          {!videoLayoutValid && <p role="alert" className="text-xs text-lauda-danger">{videoLayoutError} Abra Personalizar estilo e prévia para ajustar.</p>}
+        </>} />
+    </section>
     <form ref={formRef} onSubmit={event => { event.preventDefault(); void enqueue(true); }} className={cardClass}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold text-sm">Como processar os arquivos</h2>
@@ -356,7 +356,7 @@ export const JobPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-1.5">
             {selectedAsr && (
               <>
-                <span data-testid="asr-device-badge" className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(selectedAsr.expected_device)}`}>{selectedAsr.device_badge}</span>
+                <span data-testid="asr-device-badge" className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(selectedAsr.expected_device, selectedAsr.gpu_state)}`}>{selectedAsr.device_badge}</span>
                 <span className="rounded-full border border-lauda-line bg-lauda-paper px-2 py-0.5 text-[11px] text-lauda-inkSoft">{selectedAsr.installed ? 'Instalado' : 'Download necessário'}</span>
                 {!selectedAsr.installed && (
                   <button
@@ -393,11 +393,17 @@ export const JobPage: React.FC = () => {
             </div>
           </div>
         )}
+        {(selectedAsr?.vulkan_supported || selectedAsr?.gpu_state === 'setup_required') && form.processing_profile !== 'cpu_only' && form.device !== 'cpu' && <div className="space-y-2" aria-label="Alternativas de aceleração ASR">
+          <p className="text-xs text-lauda-inkSoft">Vulkan · VRAM estimada ~{selectedAsr.vulkan_vram_gb} GB. No modo Automático, o Lauda mantém a escolha CPU/DirectML.</p>
+          {selectedAsr.gpu_action === 'select_vulkan' && <button type="button" className={buttonClass} onClick={() => update('device', 'vulkan')}>Usar GPU Vulkan</button>}
+          {selectedAsr.gpu_action === 'download_vulkan' && <button type="button" className={buttonClass} disabled={!!desktop.task || desktop.queue.running} onClick={() => { void desktop.runTask('install-model', { kind: 'asr-vulkan', model: form.model, options: desktop.prefs.options }).then(() => setEnvRefreshToken(value => value + 1)); }}>Baixar pesos GGML Vulkan</button>}
+          <AsrGpuHelp modelsDir={form.models_dir || desktop.prefs.options.models_dir} />
+        </div>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Toggle label="Identificar quem fala" checked={form.diarize} onChange={value => update('diarize', value)} hint="Separa a transcrição por voz." />
           <Toggle label="Cenas e miniaturas" checked={form.visual} onChange={value => update('visual', value)} hint="Análise visual leve para arquivos de vídeo." />
           <Toggle label="Mover o arquivo original" checked={!!form.move_original} onChange={value => update('move_original', value)} hint="Depois das saídas prontas, leva a mídia para a pasta do trabalho." />
-          <Toggle label="Marcar tempo de cada palavra" checked={!!form.word_timestamps} onChange={value => update('word_timestamps', value)} hint="O motor DirectML avisa quando não suporta esse recurso." />
+          <Toggle label="Marcar tempo de cada palavra" checked={!!form.word_timestamps} onChange={value => update('word_timestamps', value)} hint="Vulkan oferece tempos experimentais por palavra; DirectML não entrega esse recurso." />
         </div>
       </div>
       <div className="rounded-lg border border-lauda-line bg-lauda-surface/40 p-3 space-y-3" aria-label="Resumo e título (Ollama)">
@@ -429,29 +435,10 @@ export const JobPage: React.FC = () => {
         )}
       </div>
 
-      <OutputPlanPicker form={form} onChange={next => { setGoal('custom'); setForm(old => withPlan(old, next)); }} onToggleZip={value => update('create_zip', value)} compact videoProfiles={videoCaps?.profiles} selectedFiles={files} />
-      {wantsVideo && <details className="rounded-lg border border-lauda-line p-3"><summary className="min-h-6 cursor-pointer text-xs font-semibold">Personalizar estilo e prévia <span className="font-normal text-lauda-inkSoft">· {form.video_style ? 'Personalizado ou preset salvo' : 'Padrão'} · {form.video_style?.font_family || DEFAULT_VIDEO_STYLE.font_family}</span></summary>
-        <VideoSubtitleStylePanel
-          style={form.video_style ?? DEFAULT_VIDEO_STYLE}
-          onChange={nextStyle => update('video_style', nextStyle)}
-          selectedFiles={files}
-          density={videoEntry?.options.density ?? form.subtitle_density}
-          profileId={videoEntry?.options.profile ?? 'auto'}
-          outputFormat={(videoEntry?.format === 'mkv' ? 'mkv' : 'mp4')}
-          capabilities={videoCaps}
-          presets={videoPresets}
-          onPresetsChange={setVideoPresets}
-          onLayoutValidityChange={(valid, reason) => {
-            setVideoLayoutValid(valid);
-            setVideoLayoutError(reason);
-          }}
-        />
-      </details>}
-      {wantsVideo && !videoLayoutValid && <p role="alert" className="text-xs text-lauda-danger">{videoLayoutError} Abra Personalizar estilo e prévia para ajustar.</p>}
       {form.diarize && (<div className="space-y-2"><Field label="Preset de reunião" hint="Escolha as pessoas desta reunião. Gerencie os presets em Configurações."><select className={fieldClass} value={presetId} onChange={e => setPresetId(e.target.value)}><option value="">Sem preset</option>{presetId && !voices.library.presets.some(p => p.id === presetId) && <option value={presetId}>Preset indisponível — atualize a lista</option>}{voices.library.presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><button type="button" className={buttonClass} disabled={voices.loading} onClick={() => void voices.refresh().catch(desktop.error)}>Atualizar presets</button>{voices.error && <p role="alert" className="text-xs">{voices.error}</p>}</div>)}
       <details className="rounded-lg border border-lauda-line p-4"><summary className="cursor-pointer text-xs font-semibold">Opções avançadas e identificação de falantes</summary><div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
 
-        <Field label="Dispositivo" hint={form.processing_profile === 'cpu_only' ? 'Definido pelo perfil Somente CPU salvo em Configurações.' : undefined}><select aria-label="Dispositivo da transcrição" className={fieldClass} disabled={form.processing_profile === 'cpu_only'} value={form.processing_profile === 'cpu_only' ? 'cpu' : form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option></select></Field>
+        <Field label="Dispositivo" hint={form.processing_profile === 'cpu_only' ? 'Definido pelo perfil Somente CPU salvo em Configurações.' : undefined}><select aria-label="Dispositivo da transcrição" className={fieldClass} disabled={form.processing_profile === 'cpu_only'} value={form.processing_profile === 'cpu_only' ? 'cpu' : form.device} onChange={event => update('device', event.target.value)}><option value="auto">Automático (inclui medição DirectML)</option><option value="cpu">CPU</option><option value="cuda">NVIDIA CUDA</option><option value="vulkan">GPU Vulkan (whisper.cpp configurado)</option></select></Field>
         <Field label="Precisão numérica"><select className={fieldClass} value={form.compute_type} onChange={event => update('compute_type', event.target.value)}>{['auto','int8','int8_float16','int8_float32','float16','float32'].map(value => <option key={value}>{value}</option>)}</select></Field>
         <Field label="Inferência em lote" hint="0 usa o modo sequencial, com menor uso de memória."><input className={fieldClass} type="number" min={0} max={32} value={form.batch_size || 0} onChange={event => update('batch_size', Number(event.target.value))} /></Field>
         <Field label="Beam size"><input className={fieldClass} type="number" min={1} max={20} value={form.beam_size} onChange={event => update('beam_size', Number(event.target.value))} /></Field>

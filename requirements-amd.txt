@@ -1,5 +1,6 @@
 # Aceleração ASR em placa de vídeo que NÃO é NVIDIA (AMD, Intel, integrada).
-# Estado nesta base (RUN-17): NÃO VALIDADA em hardware real (sem onnxruntime-directml/optimum/pesos ONNX locais).
+# RUN-53: small fp16 executado na RX 580; veja docs/ASR-AMD-INTEL.md.
+# Instale em .venv-amd isolado, nunca sobre o ambiente CPU.
 #
 # O motor principal do programa é o CTranslate2, e ele só tem caminho para CPU
 # e CUDA. Este arquivo define a stack separada para DirectX 12 / DirectML no Windows.
@@ -10,7 +11,7 @@
 #
 # Uso recomendado em ambiente dedicado Windows (.venv-amd):
 #     pip install -r requirements-amd.txt
-#     pip install --force-reinstall --no-deps "onnxruntime-directml>=1.20,<2"
+#     pip install --force-reinstall --no-deps "onnxruntime-directml==1.24.4"
 #     pip install --no-deps -e .
 #
 # ATENÇÃO: o `--force-reinstall --no-deps` acima garante que `onnxruntime-directml`
@@ -18,20 +19,24 @@
 #
 # CONFLITO CONHECIDO: o `transformers` exige `huggingface-hub<1` e o `gradio`
 # exige `>=1.16`. Instalando isto, a interface de navegador (`lauda ui`) pode
-# parar de funcionar. A janela principal Electron e a Tkinter não são afetadas.
+# parar de funcionar. A janela principal Electron não é afetada.
 
 # --- núcleo ASR travado compatível com DirectML ---
 faster-whisper==1.2.1
 ctranslate2==4.8.2
 av==18.1.1
-huggingface-hub>=0.34,<1
+huggingface-hub==0.36.2,<1
 typer==0.27.2
 rich==15.0.0
 python-dotenv==1.2.3
 
 # --- camada DirectML / ONNX (limites conservadores) ---
-transformers>=4.44,<5
-optimum~=2.1.0
-optimum-onnx>=0.1.0,<1
-onnx>=1.16,<2
-onnxruntime-directml>=1.20,<2
+transformers==4.57.6
+optimum==2.1.0
+optimum-onnx==0.1.0
+onnx==1.24.0
+onnxruntime-directml==1.24.4
+
+# Bibliotecas usadas no ensaio real; numpy/torch separados do ambiente CPU.
+numpy==2.5.5
+torch==2.16.0

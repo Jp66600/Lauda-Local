@@ -129,8 +129,13 @@ def run(wav_path: Path, options: JobOptions, gpu_name: str) -> BenchResult:
     import dataclasses
 
     from . import onnx_engine
+    from .hardware import inspect_asr_model_local
     from .transcribe import _run_transcription, load_model_with_fallback
 
+    for engine in ("ctranslate2", "onnx"):
+        installed, _, _, _ = inspect_asr_model_local(options.model, options.models_dir, engine=engine)
+        if not installed:
+            raise FileNotFoundError(f"Baixe explicitamente os pesos {engine} de {options.model} em Modelos e Downloads antes de medir.")
     recorte = _cut(wav_path, options)
     try:
         escolha = RuntimeChoice(

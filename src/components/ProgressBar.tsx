@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Pause } from 'lucide-react';
 import type { QueueItem } from '../types';
 import { DeliveryList } from './OutputPlanPicker';
+import { MediaFileName } from './MediaFileName';
 import { buttonClass } from '../desktop';
 import {
   buildStageSteps,
@@ -117,8 +118,8 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
             )}
           </div>
           {item?.name && (
-            <p className="truncate text-sm font-bold text-lauda-ink" title={item.options.input_path}>
-              {item.name}
+            <p className="truncate text-sm font-bold" title={item.options.input_path}>
+              <MediaFileName name={item.name} className="font-bold" />
             </p>
           )}
           <p className="text-xs font-medium text-lauda-inkSoft break-words">

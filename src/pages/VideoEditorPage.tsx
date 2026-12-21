@@ -6,6 +6,7 @@ import { shouldHandleGlobalPlayShortcut, formatMediaClock } from '../components/
 import { useMediaSyncPlayer } from '../components/MediaSyncPlayer';
 import { editTiming, millisecond, readingRate, VideoTimeline } from '../components/VideoTimeline';
 import { VideoClipDialog, type VideoClipOptions } from '../components/VideoClipDialog';
+import { MediaFileName } from '../components/MediaFileName';
 
 const STYLE_TEXT = [
   ['font_family', 'Família da fonte'], ['font_size', 'Tamanho da fonte', 12, 140],
@@ -237,7 +238,10 @@ function VideoWorkspace({ dataPath, output, source, onDirtyChange, onClose }: { 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center gap-2">
       <button className={buttonClass} onClick={() => dirty ? discard.current?.showModal() : onClose()}>Escolher outro trabalho</button>
-      <span className="mr-auto text-sm font-semibold">{saved.title || dataPath.split(/[\\/]/).at(-1)?.replace(/\.data\.json$/i, '')}{dirty && ' · alterações não salvas'}</span>
+      <span className="mr-auto text-sm font-semibold">
+        <MediaFileName name={saved.title || dataPath.split(/[\\/]/).at(-1)?.replace(/\.data\.json$/i, '') || ''} />
+        {dirty && ' · alterações não salvas'}
+      </span>
       <button className={primaryClass} disabled={disabled || !dirty} onClick={() => attempt(save)}>Salvar e regerar saídas</button>
       <select aria-label="Formato de exportação" className={`${fieldClass} !w-auto`} value={format} onChange={e => setFormat(e.target.value as typeof format)}><option value="mp4">MP4</option><option value="mkv">MKV</option></select>
       <button className={buttonClass} disabled={disabled || !saved.mediaAvailable || cues.length === 0} onClick={() => attempt(exportVideo)}>Exportar vídeo legendado</button>

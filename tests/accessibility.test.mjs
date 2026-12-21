@@ -202,7 +202,7 @@ test('GI-21: todas as páginas principais mantêm botões nomeados, labels assoc
 
   const logHtml = renderWithDesktop(React.createElement(LogPage));
   assert.match(logHtml, /aria-label="Procurar no registro"/);
-  assert.match(logHtml, /<pre tabindex="0" aria-label="Conteúdo do registro"/);
+  assert.match(logHtml, /<div tabindex="0" role="region" aria-label="Conteúdo do registro"/);
   assertButtonsHaveAccessibleNames(logHtml, 'LogPage');
 
   const limitsHtml = renderWithDesktop(React.createElement(LimitsPage));

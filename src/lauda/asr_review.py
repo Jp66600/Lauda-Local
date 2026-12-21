@@ -61,7 +61,7 @@ def review_segments(
         if progress:
             progress(0, f"segunda passada: carregando modelo para {len(records)} trecho(s)")
         choice = select_runtime(
-            requested_device=review_options.effective_device,
+            requested_device="cpu" if review_options.effective_device == "vulkan" else review_options.effective_device,
             requested_compute_type=review_options.compute_type,
             requested_model=review_options.model, hardware=detect_hardware(),
             limits=review_options.limits,

@@ -19,19 +19,14 @@ Como usar
 ---------
 1. Abra o programa e vá em "Novo trabalho".
 2. Arraste o áudio ou vídeo para a área pontilhada (ou clique nela).
-3. Confira a pasta de saída, no canto de baixo do painel da direita.
-4. Ligue o que quiser: identificar quem fala, tempo por palavra, .vtt.
-   (a legenda .srt já vem ligada)
-5. Clique em Processar e acompanhe a trilha de etapas no rodapé.
+3. Confira a pasta de saída e marque em "O que você quer fazer?" as entregas
+   desejadas (texto corrido, laudo, falas, legendas .srt/.vtt, vídeo legendado,
+   dados .json).
+4. Ligue identificação de falantes, tempos por palavra ou resumo se quiser.
+5. Clique em Processar e acompanhe a fila e o progresso na tela.
 
-O relatório aparece na página "Relatório" e os arquivos ficam salvos na pasta
-que você escolheu. As páginas "Relatório", "Transcrição" e "Legendas" mostram
-uma aba por arquivo da pasta de saída — inclusive o que você processou noutro
-dia.
-
-Se você já tinha trabalhos processados antes desta versão, eles não têm
-legenda. O botão "Gerar as que faltam", na página "Legendas", cria a legenda
-deles a partir do arquivo .data.json de cada um, sem transcrever nada de novo.
+Os resultados aparecem no Hub de Resultados e ficam salvos na pasta do trabalho.
+A tela "Arquivos" reúne o histórico e permite abrir ou reprocessar legendas.
 
 
 Vários arquivos de uma vez
@@ -67,25 +62,12 @@ as MESMAS opções, ele pula tudo que já estava pronto.
 
 As páginas de resultado
 -----------------------
-"Relatório", "Transcrição" e "Legendas" são a mesma página com outro arquivo:
-cada uma mostra uma aba para cada arquivo daquele tipo que existe na sua pasta
-de saída — inclusive os de antes, feitos em outro dia. Clique na aba para ler.
-Acima do texto aparecem o nome do arquivo, a duração e o caminho completo.
+O Hub de Resultados organiza cada trabalho em abas integradas (Resumo,
+Transcrição/Falantes, Legendas e Arquivos/Vídeo) para leitura, edição e cópia
+direta dentro do aplicativo.
 
-"Registro" é página separada: mostra o que o programa está fazendo agora,
-etapa por etapa. Os botões dela abrem a pasta dos logs e copiam o registro —
-é o que eu peço quando alguém relata um problema.
-
-Embaixo, três botões:
-
-    Abrir o local do arquivo   abre a pasta com o .txt já selecionado,
-                               pronto para copiar ou arrastar
-    Copiar o texto             manda tudo para a área de transferência
-    Abrir o laudo              o relatório completo daquele mesmo arquivo
-
-Trocou a pasta de saída? As abas acompanham. A lista se atualiza sozinha
-quando você abre a página e quando um trabalho termina — e tem um botão
-"Atualizar" ali em cima, para quando você mexer na pasta por fora.
+"Logs" é página separada: mostra o que o aplicativo e o worker estão fazendo
+agora, etapa por etapa, com busca, filtros, exportação e acesso à pasta dos logs.
 
 
 A página "Arquivos"

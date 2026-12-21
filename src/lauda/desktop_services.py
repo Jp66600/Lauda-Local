@@ -1,4 +1,4 @@
-"""Serviços de desktop sem dependência de Tkinter, usados pelo Electron."""
+"""Serviços de desktop usados pelo aplicativo Electron."""
 
 from __future__ import annotations
 
@@ -340,6 +340,13 @@ def rename_job(payload: dict) -> dict:
 def run_task(action: str, payload: dict, *, cancel: threading.Event | None = None) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Payload de operação inválido.")
+    if action == "start-ollama":
+        from .ollama_service import start_local
+
+        if set(payload) - {"options"} or not isinstance(payload.get("options", {}), dict):
+            raise ValueError("Opções inválidas para iniciar Ollama.")
+        options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **payload.get("options", {})})
+        return start_local(options, cancel=cancel, progress=lambda message: _progress(message, None))
     if action == "ask-transcript":
         from .ask_transcript import ask_transcript
 

@@ -1,14 +1,13 @@
-"""Temas claro e escuro do aplicativo de janela.
+"""Temas claro e escuro e persistência de preferências (`~/.lauda/ui.json`).
 
 Três decisões que importam aqui:
 
-1. O tema padrão é **auto**: segue o que o Windows já usa. Quem trabalha no
+1. O tema padrão é **auto**: segue o que o sistema já usa. Quem trabalha no
    escuro não deveria precisar configurar nada.
 2. A escolha do usuário fica guardada no perfil dele (`~/.lauda/ui.json`),
    não na pasta do projeto — assim sobrevive a mover ou reinstalar o programa.
-3. O ttk só deixa recolorir tudo (botões, campos, abas, barras) no tema
-   `clam`. Os temas nativos ignoram cor de fundo em vários widgets, o que
-   produziria um "modo escuro" com botões brancos.
+3. As paletas `LIGHT` e `DARK` servem como referência compartilhada entre as
+   interfaces e scripts do projeto.
 """
 
 from __future__ import annotations
@@ -205,27 +204,3 @@ def load_flag(name: str, default: bool = False) -> bool:
 
 def save_flag(name: str, value: bool) -> None:
     save_value(name, bool(value))
-
-def apply_titlebar(window, dark: bool) -> None:
-    """Pinta a barra de título do Windows 10/11 de escuro.
-
-    Sem isto o modo escuro fica com uma faixa branca em cima, que denuncia
-    que o tema é só pintura por dentro.
-    """
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-
-        window.update_idletasks()
-        handle = ctypes.windll.user32.GetParent(window.winfo_id())
-        value = ctypes.c_int(1 if dark else 0)
-        # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (19 nas builds antigas do Win10).
-        for attribute in (20, 19):
-            result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                handle, attribute, ctypes.byref(value), ctypes.sizeof(value)
-            )
-            if result == 0:
-                return
-    except Exception as exc:  # pragma: no cover - API ausente
-        log.debug("Não consegui pintar a barra de título: %s", exc)

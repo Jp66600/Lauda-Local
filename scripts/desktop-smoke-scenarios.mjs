@@ -9,6 +9,9 @@ import { checkRun43 } from './desktop-smoke-run43.mjs';
 import { checkRun44 } from './desktop-smoke-run44.mjs';
 import { checkRun45 } from './desktop-smoke-run45.mjs';
 import { checkRun47 } from './desktop-smoke-run47.mjs';
+import { checkRun51 } from './desktop-smoke-run51.mjs';
+import { checkRun52 } from './desktop-smoke-run52.mjs';
+import { checkRun53 } from './desktop-smoke-run53.mjs';
 
 async function openSection(ui, label) {
   const section = { 'Relatório': 'Visão geral e Resumo', 'Transcrição': 'Transcrição', 'Legendas': 'Legendas' }[label];
@@ -87,9 +90,10 @@ const run38 = process.argv.includes('--run38');
 const run39 = process.argv.includes('--run39');
 const run41 = process.argv.includes('--run41');
 const run42 = process.argv.includes('--run42');
+const run52 = process.argv.includes('--run52');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41;
-const deadline = Date.now() + (run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
+const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52;
+const deadline = Date.now() + (process.argv.includes('--run53') ? 360000 : run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
   while (Date.now() < deadline) { const value = await fn(); if (value) return value; await sleep(100); }
@@ -218,7 +222,7 @@ try {
   if (run34) report.run34 = await checkRun34({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run35) report.run35 = await checkRun35({ temporary, media, launch, connect, connectSocket, terminateTree, until });
   if (run37) report.run37 = await checkRun37({ temporary, media, launch, connect, terminateTree, until });
-  if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until });
+  if (run36) report.run36 = await checkRun36({ temporary, media, launch, connect, connectSocket, terminateTree, until, userData });
   if (run38) report.run38 = await checkRun38({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (process.argv.includes('--run40')) report.run40 = await checkRun40({ temporary, launch, connect, terminateTree, until, python });
   if (process.argv.includes('--run46')) report.run46 = await checkRun46({ temporary, launch, connect, terminateTree, until, python });
@@ -229,6 +233,9 @@ if (process.argv.includes('--run43')) report.run43 = await checkRun43({ temporar
 if (process.argv.includes('--run44')) report.run44 = await checkRun44({ temporary, launch, connect, terminateTree, until });
 if (process.argv.includes('--run45')) report.run45 = await checkRun45({ temporary, launch, connect, terminateTree, until });
 if (process.argv.includes('--run47')) report.run47 = await checkRun47({ temporary, media, launch, connect, terminateTree });
+if (process.argv.includes('--run51')) report.run51 = await checkRun51({ temporary, launch, connect, terminateTree, python });
+if (run52) report.run52 = await checkRun52({ temporary, launch, connect, connectSocket, terminateTree, until });
+if (process.argv.includes('--run53')) report.run53 = await checkRun53({ temporary, launch, connect, terminateTree, until, python });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
     const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
@@ -1284,7 +1291,7 @@ if ctrl_dir:
     };
   }
   if (run06) {
-    // 1) Migração v1 -> v2 e preservação de chaves legadas Tkinter em ui.json, mais recusa de payloads IPC inválidos sem mutação.
+    // 1) Migração v1 -> v2 e preservação de chaves legadas em ui.json, mais recusa de payloads IPC inválidos sem mutação.
     const profile6a = path.join(temporary, 'profile-run06-a');
     const out6a = path.join(temporary, 'out-run06-a');
     fs.mkdirSync(profile6a, { recursive: true });
@@ -1310,11 +1317,11 @@ if ctrl_dir:
     const child6a = launch(profile6a);
     const ui6a = await connect(profile6a, child6a);
     const initialPrefs6a = await ui6a('window.laudaAPI.getPrefs()');
-    if (initialPrefs6a.theme !== 'escuro') throw new Error('Preferências com chaves Tkinter legadas falharam ao carregar.');
+    if (initialPrefs6a.theme !== 'escuro') throw new Error('Preferências com chaves legadas falharam ao carregar.');
     await ui6a('window.laudaAPI.savePrefs({ open_folder: false })');
     const savedUi6a = JSON.parse(fs.readFileSync(path.join(profile6a, 'ui.json'), 'utf8'));
     if (savedUi6a.job?.srt !== true || !savedUi6a.gpu_bench?.['gpu|small'] || savedUi6a.open_folder !== false) {
-      throw new Error('savePrefs perdeu chaves legadas do Tkinter ou não gravou open_folder.');
+      throw new Error('savePrefs perdeu chaves legadas de ui.json ou não gravou open_folder.');
     }
     const restored6a = await ui6a('window.laudaAPI.getQueue()');
     if (restored6a.items.length !== 1 || restored6a.items[0].id !== 'legacy-1' || restored6a.items[0].status !== 'pending') {
@@ -2282,6 +2289,26 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
     await wait24(() => ui24(`document.activeElement?.dataset?.queueId === ${JSON.stringify(secondId24)}`), 'Alt+ArrowUp preservou foco no item');
     await wait24(() => ui24(`[...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('posição 1 de 2'))`), 'anúncio de posição na fila');
 
+    // RUN-49: edição por teclado não reordena a fila nem submete outro formulário.
+    await ui24(`document.querySelector('li[data-queue-id] button[aria-label^="Falantes deste vídeo"]').click()`);
+    await ui24(`[...document.querySelector('li[data-queue-id] fieldset').querySelectorAll('button')].find(b => b.textContent.includes('Adicionar falante')).click()`);
+    await wait24(() => ui24(`document.activeElement?.getAttribute('aria-label')?.startsWith('Falante 1 em ')`), 'lista de falantes foca novo campo');
+    await sendKey('Enter', 'Enter', 13);
+    await wait24(() => ui24(`document.activeElement?.getAttribute('aria-label')?.startsWith('Falante 2 em ')`), 'Enter cria segunda linha');
+    await sendKey('Tab', 'Tab', 9);
+    await wait24(() => ui24(`document.activeElement?.getAttribute('aria-label')?.startsWith('Remover falante 2 em ')`), 'Tab acessa Remover');
+    await sendKey('Enter', 'Enter', 13);
+    await wait24(() => ui24(`document.activeElement?.getAttribute('aria-label')?.startsWith('Falante 1 em ')`), 'Remover devolve foco ao campo anterior');
+    const speakerTargets24 = await ui24(`(() => {
+      const editor = document.querySelector('li[data-queue-id] fieldset');
+      return [...editor.querySelectorAll('button')].every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width >= 24 && rect.height >= 24 && Boolean(button.getAttribute('aria-label') || button.textContent.trim());
+      }) && [...editor.querySelectorAll('input')].every(input => document.getElementById(input.getAttribute('aria-describedby')) || input.getAttribute('aria-label'));
+    })()`);
+    assert.equal(speakerTargets24, true, 'Editor deve ter alvos >= 24px e nomes acessíveis');
+    assert.equal(await ui24(`document.querySelector('li[data-queue-id]').dataset.queueId`), secondId24);
+
     // 4) Legendas: tabela com caption, scope="col", leitura de horário falada, navegação por setas e feedback ao copiar.
     console.error('[run24] step 4: subtitles + file tabs');
     await openSection(ui24, 'Legendas');
@@ -2387,6 +2414,7 @@ if any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.argv:
       skipLinkAndMainFocus: true,
       sidebarArrowNavigationAndTitle: true,
       queueReorderPreservedFocus: true,
+      speakerListKeyboardFocusAndTargets: true,
       subtitlesSpokenTimeRangeAndCopyStatus: true,
       historyArrowsDialogFocusAndEscapeReturn: true,
       allPagesNamedAndTargetSized: Object.keys(pageAudits).length,
@@ -3065,7 +3093,7 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
     for (const label of ['Texto corrido em TXT', 'Legendas em SRT', 'Legendas em VTT', 'Dados estruturados em JSON']) await toggle31(label);
     await wait31(() => ui31(`document.body.innerText.includes('O que será gerado (5 entregas)')`), 'resumo de 5 entregas');
     await ui31(`(() => { const el = document.querySelector('select[aria-label="Tamanho das legendas SRT"]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(el, 'curta'); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-    await wait31(() => ui31(`document.body.innerText.includes('Legendas (SRT) — legendas curtas')`), 'densidade própria do SRT');
+    await wait31(() => ui31(`document.querySelector('select[aria-label="Tamanho das legendas SRT"]')?.value === 'curta' && document.body.innerText.includes('Legendas (SRT) — dinâmico / redes (19 cps)')`), 'densidade própria do SRT');
     await wait31(async () => { const b = await buttonByText31('Adicionar à fila'); if (b && !b.disabled) { await ui31(`[...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Adicionar à fila').click()`); return true; } return false; }, 'adicionar à fila');
     const queued31 = await wait31(async () => { const q = await ui31('window.laudaAPI.getQueue()'); return q.items.find(i => i.options.input_path === media31) ? q : null; }, 'item enfileirado');
     const item31 = queued31.items.find(i => i.options.input_path === media31);

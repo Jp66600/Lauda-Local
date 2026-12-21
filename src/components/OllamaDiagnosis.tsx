@@ -1,7 +1,8 @@
 import { ollamaFitBadgeClass } from '../hardwareCompatibility';
-import type { OllamaRecommendations } from '../types';
+import type { OllamaRecommendations, OllamaServiceState } from '../types';
+import { OllamaServiceStatus } from './OllamaServiceStatus';
 
-export interface OllamaDiagnosisData {
+export interface OllamaDiagnosisData extends OllamaServiceState {
   recommendations?: OllamaRecommendations;
   endpoint?: { host: string; local: boolean };
   selected_models?: { role: string; requested: string; resolved?: string | null; state: string; readiness: string }[];
@@ -32,7 +33,7 @@ function memory(bytes: number | null | undefined) {
   return `${(bytes / 10 ** 6).toFixed(bytes > 0 && bytes < 100_000 ? 3 : 1)} MB`;
 }
 
-export function OllamaDiagnosis({ diagnosis, available }: { diagnosis: OllamaDiagnosisData; available: boolean }) {
+export function OllamaDiagnosis({ diagnosis, available, onRefresh, onEditDestination, checking, disabled }: { diagnosis: OllamaDiagnosisData; available: boolean; onRefresh?: () => Promise<void>; onEditDestination?: () => void; checking?: boolean; disabled?: boolean }) {
   const state = available ? 'Disponível' : 'Indisponível';
   return (
     <section aria-label="Diagnóstico Ollama" className="space-y-3 rounded-lg border border-lauda-line bg-lauda-surface p-3 text-xs">
@@ -41,6 +42,7 @@ export function OllamaDiagnosis({ diagnosis, available }: { diagnosis: OllamaDia
         <span className={`rounded-full border px-2 py-0.5 ${available ? 'border-lauda-accent/40 text-lauda-accent' : 'border-lauda-danger/40 text-lauda-danger'}`}>{state}</span>
       </div>
       <p className="break-all"><strong>Destino efetivo</strong> {diagnosis.endpoint?.host || 'Não informado'}{diagnosis.endpoint && (diagnosis.endpoint.local ? ' · neste computador' : ' · servidor externo')}</p>
+      {diagnosis.status_code && <OllamaServiceStatus diagnosis={diagnosis} onRefresh={onRefresh} onEditDestination={onEditDestination} checking={checking} disabled={disabled} />}
       {diagnosis.selected_models?.map(item => (
         <div key={item.role} aria-label={`Estado do modelo ${item.role}`} className="flex flex-wrap items-center gap-2">
           <span className="capitalize">{item.role}</span>

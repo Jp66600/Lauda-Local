@@ -50,6 +50,11 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
   const firstCheck = useRef(false);
   const downloadId = useId();
   const downloadHintId = useId();
+  const ollamaHostRef = useRef<HTMLInputElement | null>(null);
+  function editDestination() {
+    setActiveTab(1);
+    requestAnimationFrame(() => ollamaHostRef.current?.focus());
+  }
 
   const savedDownloadLimits: DownloadLimitsConfig = {
     max_mb_per_sec: desktop.prefs.download_limits?.max_mb_per_sec ?? 0,
@@ -110,14 +115,14 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
       setAvailable(result.available);
       setModels(result.models);
       setReason(result.reason || (result.available ? 'Ollama disponível.' : 'Ollama indisponível.'));
-    } catch (error) { desktop.error(error); }
+    } catch (error) { setAvailable(false); setDiagnosis(null); setReason('Não foi possível verificar o Ollama. Tente novamente.'); desktop.error(error); }
     finally { setChecking(false); }
   }
   useEffect(() => {
-    if (activeTab !== 1 || firstCheck.current) return;
+    if (activeTab !== 1) return;
     firstCheck.current = true;
     void refresh();
-  }, [activeTab]);
+  }, [activeTab, desktop.prefs.options.ollama_host]);
   async function save() {
     setSaving(true);
     try {
@@ -199,12 +204,12 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
       </fieldset>
     </div>
     <div {...panelProps(1)}>
-      <fieldset disabled={saving} className={cardClass}><legend className="sr-only">Resumo e títulos com Ollama</legend><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-bold">Resumo e títulos com Ollama</h2><button type="button" className={buttonClass} disabled={checking} onClick={() => void refresh()}><RefreshCw aria-hidden="true" size={14} />Verificar</button></div><p role="status" className={`text-xs ${available ? 'text-lauda-accent' : 'text-lauda-inkSoft'}`}>{checking ? 'Verificando o Ollama…' : reason}</p>
+      <fieldset disabled={saving} className={cardClass}><legend className="sr-only">Resumo e títulos com Ollama</legend><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-sm font-bold">Resumo e títulos com Ollama</h2><button type="button" className={buttonClass} disabled={checking} onClick={() => void refresh()}><RefreshCw aria-hidden="true" size={14} />Verificar</button></div>{!diagnosis && <p role="status" className="text-xs text-lauda-inkSoft">{checking ? 'Verificando o Ollama…' : reason}</p>}
         <Field label="Perfil de processamento" hint="Somente CPU prevalece sobre o dispositivo da transcrição, da diarização e do Ollama, inclusive com GPU presente. Os limites de memória continuam sendo estimativas."><select aria-label="Perfil de processamento" className={fieldClass} value={options.processing_profile || 'auto'} onChange={e => patch({ processing_profile: e.target.value as 'auto' | 'cpu_only' })}><option value="auto">Escolhas independentes por motor</option><option value="cpu_only">Somente CPU: transcrição e Ollama</option></select></Field>
         <Field label="Dispositivo do Ollama" hint="CPU é solicitada ao servidor; o resultado registra confirmação, divergência ou dispositivo desconhecido. Isso vale também para servidor externo. O serviço existente não é reiniciado."><select aria-label="Dispositivo do Ollama" className={fieldClass} disabled={options.processing_profile === 'cpu_only'} value={options.processing_profile === 'cpu_only' ? 'cpu' : options.ollama_device || 'auto'} onChange={e => patch({ ollama_device: e.target.value as 'auto' | 'cpu' })}><option value="auto">Automático (CPU / GPU / misto)</option><option value="cpu">Solicitar CPU</option></select></Field>
-        <Field label="Destino do Ollama" hint="Em branco, usa OLLAMA_HOST ou o servidor local. Ao usar um servidor externo, o texto será enviado a esse endereço."><input className={fieldClass} value={options.ollama_host || ''} placeholder="http://127.0.0.1:11434" onChange={e => patch({ ollama_host: e.target.value })} /></Field>
+        <Field label="Destino do Ollama" hint="Em branco, usa OLLAMA_HOST ou o servidor local. Ao usar um servidor externo, o texto será enviado a esse endereço."><input ref={ollamaHostRef} className={fieldClass} value={options.ollama_host || ''} placeholder="http://127.0.0.1:11434" onChange={e => patch({ ollama_host: e.target.value })} /></Field>
         <p className="text-xs text-lauda-inkSoft">Verificar e Baixar modelo usam o destino salvo. Após editar o destino, salve as configurações e clique em Verificar para conferir o endereço efetivo. Espaço livre e downloads em curso no servidor não são verificáveis por esta consulta; o progresso do download solicitado aqui aparece durante a operação.</p>
-        {diagnosis && <OllamaDiagnosis diagnosis={diagnosis} available={available} />}
+        {diagnosis && <OllamaDiagnosis diagnosis={diagnosis} available={available} onRefresh={refresh} onEditDestination={editDestination} checking={checking} disabled={saving} />}
         {recs && (
           <div className="space-y-3 rounded-lg border border-lauda-line bg-lauda-surface/40 p-3 text-xs" aria-label="Modelos Ollama recomendados para este hardware">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -277,7 +282,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
           ] as const).map(([key, label, min, max, fallback]) => <Field key={key} label={label}><input aria-label={label} type="number" className={fieldClass} min={min} max={max} value={options[key] ?? fallback} onChange={e => patch({ [key]: Number(e.target.value) })} /></Field>)}</div>
           <Toggle label="Liberar o modelo Ollama após a resposta" checked={options.ollama_unload ?? true} onChange={value => patch({ ollama_unload: value })} hint="Libera a memória do modelo quando a resposta termina. O serviço Ollama continua disponível." />
         </details>
-        <div className="border-t border-lauda-line pt-4"><Field label="Baixar um modelo no destino salvo" inputId={downloadId} hintId={downloadHintId} hint="O servidor Ollama escolhido baixa e armazena os pesos. Nenhum arquivo de áudio ou vídeo é enviado."><div className="flex gap-2"><input id={downloadId} aria-label="Modelo para baixar" aria-describedby={downloadHintId} className={fieldClass} value={download} onChange={event => setDownload(event.target.value)} /><button type="button" className={buttonClass} disabled={!download.trim() || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void pullModel(download)}><Download aria-hidden="true" size={14} />Baixar modelo</button></div></Field></div>
+        <div className="border-t border-lauda-line pt-4"><Field label="Baixar um modelo no destino salvo" inputId={downloadId} hintId={downloadHintId} hint="O servidor Ollama escolhido baixa e armazena os pesos. Nenhum arquivo de áudio ou vídeo é enviado."><div className="flex gap-2"><input id={downloadId} aria-label="Modelo para baixar" aria-describedby={downloadHintId} className={fieldClass} value={download} onChange={event => setDownload(event.target.value)} /><button type="button" className={buttonClass} disabled={!available || checking || !download.trim() || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void pullModel(download)}><Download aria-hidden="true" size={14} />Baixar modelo</button></div></Field></div>
       </fieldset>
     </div>
     <div {...panelProps(2)}>
@@ -286,6 +291,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void }> = (
           downloadLimits={effectiveDownloadLimits}
           onChangeDownloadLimits={setDownloadLimitsDraft}
           disabled={saving}
+          onEditDestination={editDestination}
           onModelsChanged={() => { if (firstCheck.current) void refresh(); }}
         />
       )}

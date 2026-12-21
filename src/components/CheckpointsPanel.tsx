@@ -4,6 +4,7 @@ import type { CheckpointDeletePreview, CheckpointEntry, CheckpointListResponse }
 import { api, buttonClass, cardClass, primaryClass, useDesktop } from '../desktop';
 import { OpenFolderButton } from './ActionButtons';
 import { handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
+import { MediaFileName } from './MediaFileName';
 
 export function formatCheckpointBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -207,9 +208,7 @@ export const CheckpointsPanel: React.FC = () => {
                     />
                   </td>
                   <td className="max-w-xs p-3">
-                    <p className="truncate font-semibold" title={item.sourcePath || item.sourceName}>
-                      {item.sourceName}
-                    </p>
+                    <MediaFileName name={item.sourceName} title={item.sourcePath || item.sourceName} truncate className="block" />
                     <p className="truncate text-[11px] text-lauda-inkSoft" title={item.directory}>
                       {item.key}
                     </p>
@@ -278,7 +277,7 @@ export const CheckpointsPanel: React.FC = () => {
               {preview.items.map(item => (
                 <li key={item.key} className="border-b border-lauda-line pb-2 last:border-b-0 last:pb-0">
                   <p className="font-semibold">
-                    {item.sourceName} — {formatCheckpointBytes(item.sizeBytes)} · idade {formatCheckpointAge(item.ageSeconds)} · etapa {item.stage}
+                    <MediaFileName name={item.sourceName} /> — {formatCheckpointBytes(item.sizeBytes)} · idade {formatCheckpointAge(item.ageSeconds)} · etapa {item.stage}
                   </p>
                   <p className="break-all text-[11px] text-lauda-inkSoft">Pasta temporária: {item.directory}</p>
                   <p className="text-[11px] text-lauda-inkSoft">Arquivos: {item.files.join(', ') || 'vazio'}</p>

@@ -1,4 +1,5 @@
 import type { LaudaAPI } from '../electron/contracts';
+export type { OllamaServiceState } from '../electron/contracts';
 export type { TranscriptChatMessage, TranscriptAnswer } from '../electron/contracts';
 export type { VoicePerson, VoiceLibrary, MeetingPreset, VoiceMatch } from '../electron/contracts';
 export type { ProjectReplacement, ProjectEntry, ProjectSnapshot, ProjectLibrary, ProjectMentionOccurrence, ProjectKeywordMention } from '../electron/contracts';
@@ -10,4 +11,5 @@ export type { VideoSubtitleStyle, VideoProfileInfo, VideoPreset, VideoCapabiliti
 export type { OutputWork, JobOptions, ResourceLimits, Preferences, HardwareInfo, OutputFileEntry, OutputFilesQueryOptions, OutputSpeechWord, OutputSpeechSegment, OutputDiarizationSummary, OutputDataSummary, AudioClipResult, MediaStreamResult, TranscriptSegmentEdit, EditTranscriptPayload, LogCursor, LogCursorEntry, LogsResponse, HistoryItem, HistoryImportMode, HistoryImportPreview, HistoryImportResult, HistoryRetentionResult, CheckpointEntry, CheckpointListResponse, CheckpointDeletePreview, CheckpointDeleteResult, ProgressMeta, CloseConfirmationRequest, OpenJobResultTarget, QueueState, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ScheduleRecurrence, ScheduleWeekday, ScheduleWaitReason, QueueControlState, ScheduleReconciliation, ScheduleReconciliationStatus, ScheduleReconcileAction, TaskAction, TaskProgress, TaskResult, Density, ThinkLevel, SummaryStyle, SpeechGrouping, SearchHighlightPart, GlobalSearchHit, GlobalSearchRequest, GlobalSearchResponse, TopicMention, TopicGroup, TopicMapResponse } from '../electron/contracts';
 declare global { interface Window { laudaAPI?: LaudaAPI } }
 export type PageKey = 'results' | 'video' | 'job' | 'report' | 'log' | 'transcript' | 'subtitles' | 'files' | 'limits' | 'settings' | 'help';
+export type { LogPosition, LogExportRequest, LogExportResult } from '../electron/contracts';
 export interface ProgressState { isProcessing: boolean; stage: string; fraction: number; message: string; error?: string; doneResult?: string }

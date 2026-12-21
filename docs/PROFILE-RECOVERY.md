@@ -1,7 +1,7 @@
 # Persistência e recuperação do perfil
 
 Preferências (`ui.json`), fila (`electron-queue.json`) e histórico (`history.json`)
-usam o mesmo protocolo nas interfaces Electron e Tkinter e na ponte Python.
+usam o mesmo protocolo no desktop Electron e na ponte Python.
 Cada operação adquire um diretório `<arquivo>.lock`. Atualizações leem o estado
 atual dentro desse lock; inclusão de histórico e alterações de preferências
 preservam as entradas/chaves dos demais escritores. Limpar ou substituir o
@@ -23,8 +23,8 @@ No Electron, falhas internas do consumidor do protocolo interrompem o consumo,
 cancelam o worker e pausam a fila. Os detalhes ficam em
 `<perfil>/logs/electron-main.log` (rotação com uma cópia de até cerca de 1 MB),
 também disponível na tela Registro, fonte Aplicativo / supervisor. A interface
-recebe um aviso. O Tkinter usa seu tratamento de erros da interface e o log Python;
-uma falha ao abrir o perfil mostra um diagnóstico e encerra a inicialização.
+recebe um aviso. Os comandos Python também propagam erros de leitura/escrita e
+logs de diagnóstico sem sobrescrever perfis ilegíveis.
 
 ## Lock após encerramento forçado
 

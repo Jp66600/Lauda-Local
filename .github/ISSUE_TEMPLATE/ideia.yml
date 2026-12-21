@@ -33,8 +33,8 @@ body:
         **Três coisas que o projeto não vai fazer**, para poupar seu tempo:
 
         - Enviar seu arquivo para qualquer serviço na nuvem, ou usar API paga.
-        - Virar uma aplicação web. A interface é uma janela nativa em Tkinter, de
-          propósito.
+        - Virar uma aplicação web. A interface é um aplicativo desktop local
+          (Electron), sem servidor na nuvem.
         - Coletar telemetria de uso.
 
         O porquê de cada uma está em `docs/Lauda-Local-Decisoes-Tecnicas.pdf`.

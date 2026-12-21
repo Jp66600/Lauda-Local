@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { JobOptions, WatchFolderStatus } from '../../electron/contracts';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, primaryClass } from '../desktop';
-import { applyJobGoal, JOB_GOALS, type JobGoal } from '../jobGoals';
+import { LEGACY_JOB_GOALS } from '../jobGoals';
 import { captureProject, useProjectLibrary } from '../projects';
 import { OutputPlanPicker, formPlan, withPlan } from './OutputPlanPicker';
 import { syncModalDialog } from '../accessibility';
 import { entryLabel } from '../../electron/output-plan';
+import { renderTextWithMediaFileNames } from './MediaFileName';
 
 function useWatchFolders() {
   const [status, setStatus] = useState<WatchFolderStatus>({ rules: [], active: 0, scanning: false, events: [] });
@@ -36,7 +37,6 @@ export function WatchFoldersPanel({ currentOptions, compact = false }: { current
   const [recursive, setRecursive] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
   const [includeExisting, setIncludeExisting] = useState(false);
-  const [goal, setGoal] = useState<JobGoal>('custom');
   const [projectId, setProjectId] = useState('');
   const [stabilitySeconds, setStabilitySeconds] = useState(10);
   const [optionDraft, setOptionDraft] = useState<Partial<JobOptions>>({});
@@ -57,7 +57,7 @@ export function WatchFoldersPanel({ currentOptions, compact = false }: { current
     if (includeExisting && !confirmed) { setConfirm(true); return; }
     setConfirm(false);
     await act(async () => {
-      const result = await api().addWatchFolder({ folder, recursive, autoStart, includeExisting, confirmExisting: confirmed, stabilitySeconds, goal,
+      const result = await api().addWatchFolder({ folder, recursive, autoStart, includeExisting, confirmExisting: confirmed, stabilitySeconds, goal: 'custom',
         options: { ...options, input_path: undefined, project_snapshot: captureProject(projects.library, projectId) },
       });
       setFolder(''); desktop.notify('Pasta monitorada adicionada.');
@@ -72,7 +72,7 @@ export function WatchFoldersPanel({ currentOptions, compact = false }: { current
       <ul className="space-y-2" aria-label="Regras de pasta monitorada">
         {status.rules.map(rule => <li key={rule.id} className="rounded border border-lauda-line p-3 text-xs space-y-2">
           <p className="break-all font-semibold">{rule.folder}</p>
-          <p>{rule.enabled ? 'Ativa' : 'Pausada'} · {JOB_GOALS.find(g => g.id === rule.goal)?.label} · {rule.recursive ? 'Com subpastas' : 'Só esta pasta'} · {rule.autoStart ? 'Iniciar automaticamente' : 'Apenas adicionar'} · estabilidade {rule.stabilitySeconds} s</p>
+          <p>{rule.enabled ? 'Ativa' : 'Pausada'} · {LEGACY_JOB_GOALS.find(g => g.id === rule.goal)?.label || 'Saídas escolhidas'} · {rule.recursive ? 'Com subpastas' : 'Só esta pasta'} · {rule.autoStart ? 'Iniciar automaticamente' : 'Apenas adicionar'} · estabilidade {rule.stabilitySeconds} s</p>
           <p>Projeto: {rule.options.project_snapshot?.name || 'Sem projeto'} · Modelo: {rule.options.model || 'Padrão'} · Saídas: {rule.options.output_plan?.map(entryLabel).join(', ')}</p>
           <p className="break-all">Destino: {rule.options.output_dir}</p>
           <div className="flex flex-wrap gap-2">
@@ -86,13 +86,12 @@ export function WatchFoldersPanel({ currentOptions, compact = false }: { current
         <Field label="Pasta de entrada"><input className={fieldClass} value={folder} onChange={e => setFolder(e.target.value)} /></Field>
         <button type="button" className={buttonClass} onClick={() => void act(async () => { const selected = await api().selectFolder(); if (selected) setFolder(selected); return api().getWatchFolders(); })}>Escolher pasta de entrada</button>
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label="Objetivo da pasta"><select className={fieldClass} value={goal} onChange={e => { const next = e.target.value as JobGoal; setGoal(next); setOptionDraft(applyJobGoal(options, next)); }}>{JOB_GOALS.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}</select></Field>
           <Field label="Projeto da pasta"><select className={fieldClass} value={projectId} onChange={e => setProjectId(e.target.value)}><option value="">Sem projeto</option>{projects.library.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
           <Field label="Pasta de saídas" hint="Escolha um destino fora das pastas monitoradas para evitar ciclos de importação."><input className={fieldClass} value={options.output_dir || ''} onChange={e => setOptionDraft(old => ({ ...old, output_dir: e.target.value }))} /></Field>
           <Field label="Estabilidade de escrita (segundos)" hint="De 5 a 300 segundos. Gravações abertas são recusadas pelo Windows."><input className={fieldClass} type="number" min={5} max={300} value={stabilitySeconds} onChange={e => setStabilitySeconds(Number(e.target.value))} /></Field>
         </div>
         {projects.error && <p role="alert">{projects.error}</p>}
-        <OutputPlanPicker compact form={options} onChange={plan => { setGoal('custom'); setOptionDraft(withPlan(options, plan)); }} />
+        <OutputPlanPicker compact form={options} onChange={plan => setOptionDraft(withPlan(options, plan))} onToggleZip={value => setOptionDraft(old => ({ ...old, create_zip: value }))} onEnableFeature={feature => setOptionDraft(old => ({ ...old, [feature]: true }))} />
         <Toggle checked={recursive} onChange={setRecursive} label="Incluir subpastas" />
         <Toggle checked={autoStart} onChange={setAutoStart} label="Iniciar fila automaticamente" />
         <p className="text-xs text-lauda-inkSoft">Desligado: apenas adicionar à fila. Ligado: iniciar se a fila estiver ociosa, sem pausa, parada ou agendamento. Uma fila já em execução continua normalmente.</p>
@@ -100,7 +99,7 @@ export function WatchFoldersPanel({ currentOptions, compact = false }: { current
         <p className="text-xs text-lauda-inkSoft">Por padrão, caminhos já existentes são ignorados permanentemente nesta regra. Pausar preserva a regra e a deduplicação; ao retomar, novos arquivos acumulados aguardam a janela de estabilidade. Remover não cancela trabalhos enfileirados. Recriar uma regra inicia um novo histórico.</p>
         <button type="button" className={primaryClass} disabled={!folder.trim() || !formPlan(options).length || projects.loading} onClick={() => void add()}>Adicionar monitoramento</button>
       </fieldset>
-      <details><summary className="cursor-pointer text-xs">Atividade recente do monitoramento</summary><ul className="mt-2 space-y-1 text-xs break-all">{status.events.map((e, i) => <li key={i}>{new Date(e.at).toLocaleTimeString('pt-BR')} · {e.message}</li>)}</ul><p className="text-xs">Registro persistente completo em Logs → Abrir pasta de logs.</p></details>
+      <details><summary className="cursor-pointer text-xs">Atividade recente do monitoramento</summary><ul className="mt-2 space-y-1 text-xs break-all">{status.events.map((e, i) => <li key={i}>{new Date(e.at).toLocaleTimeString('pt-BR')} · {renderTextWithMediaFileNames(e.message)}</li>)}</ul><p className="text-xs">Registro persistente completo em Logs → Abrir pasta de logs.</p></details>
     </div>
     <dialog ref={dialogRef} aria-labelledby={titleId} onCancel={e => { e.preventDefault(); setConfirm(false); }} className="max-w-lg rounded-xl border border-lauda-line bg-lauda-paper p-5 text-lauda-ink backdrop:bg-black/50">
       <h3 id={titleId} className="font-bold">Incluir arquivos existentes?</h3>

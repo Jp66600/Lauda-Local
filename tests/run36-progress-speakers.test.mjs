@@ -18,6 +18,7 @@ await esbuild.build({
     path.join(root, 'src/components/QueuePanel.tsx'),
     path.join(root, 'src/components/VideoSpeakersPanel.tsx'),
     path.join(root, 'src/components/queueState.ts'),
+    path.join(root, 'src/components/SpeakerHintsListEditor.tsx'),
     path.join(root, 'src/pages/JobPage.tsx'),
     path.join(root, 'src/desktop.tsx'),
   ],
@@ -36,7 +37,8 @@ const { ProgressBar } = await import(pathToFileURL(path.join(compiledDir, 'compo
 const { Header } = await import(pathToFileURL(path.join(compiledDir, 'components/Header.mjs')).href);
 const { QueuePanel } = await import(pathToFileURL(path.join(compiledDir, 'components/QueuePanel.mjs')).href);
 const { VideoSpeakersPanel } = await import(pathToFileURL(path.join(compiledDir, 'components/VideoSpeakersPanel.mjs')).href);
-const { buildStageSteps, computeEtaSeconds, deriveEngineLabel, parseSpeakerHintsInput, summarizeDeliveries } = await import(pathToFileURL(path.join(compiledDir, 'components/queueState.mjs')).href);
+const { buildStageSteps, computeEtaSeconds, deriveEngineLabel, parseSpeakerHintsInput, normalizeSpeakerHintsList, speakerHintsListError, summarizeDeliveries } = await import(pathToFileURL(path.join(compiledDir, 'components/queueState.mjs')).href);
+const { SpeakerHintsListEditor, createSpeakerHintRows } = await import(pathToFileURL(path.join(compiledDir, 'components/SpeakerHintsListEditor.mjs')).href);
 const { Desktop, defaults } = await import(pathToFileURL(path.join(compiledDir, 'desktop.mjs')).href);
 
 const { JobQueue } = await import(pathToFileURL(path.join(root, 'dist/electron/jobs.js')).href);
@@ -81,6 +83,57 @@ function renderWithDesktop(element, overrides = {}) {
   };
   return renderToStaticMarkup(React.createElement(Desktop.Provider, { value: ctx }, element));
 }
+
+test('GI-53: lista preserva pontuação, limpa vazios e duplicatas e respeita os mesmos limites do IPC', () => {
+  const names = [' Ana, diretora ', '', 'Bruno; financeiro', 'ana, DIRETORA', '  ', 'Érica'];
+  const clean = normalizeSpeakerHintsList(names);
+  assert.deepEqual(clean, ['Ana, diretora', 'Bruno; financeiro', 'Érica']);
+  assert.deepEqual(parseSpeakerHints(names), clean);
+  assert.equal(speakerHintsListError(names), null);
+  for (const invalid of [Array(129).fill('Ana'), ['a'.repeat(129)], ['Ana\nBruno'], ['Ana\0']]) {
+    assert.ok(speakerHintsListError(invalid));
+    assert.throws(() => parseSpeakerHints(invalid));
+  }
+  const boundary = Array.from({ length: 128 }, (_, i) => `${i}`.padEnd(128, 'x'));
+  assert.equal(speakerHintsListError(boundary), null);
+  assert.deepEqual(parseSpeakerHints(boundary), boundary);
+  assert.deepEqual(normalizeSpeakerHintsList([' ', '']), []);
+});
+
+test('GI-53: editor expõe nomes acessíveis, duplicatas, botões sem submit e limite de linhas', () => {
+  const rows = createSpeakerHintRows(['Ana, diretora', 'ANA, DIRETORA', '']);
+  assert.equal(new Set(rows.map(row => row.id)).size, 3);
+  const render = entries => renderToStaticMarkup(React.createElement(SpeakerHintsListEditor, {
+    label: 'Falantes esperados', context: 'entrevista.mp4', rows: entries, onChange: () => {},
+  }));
+  const html = render(rows);
+  assert.equal((html.match(/type="text"/g) || []).length, 3);
+  assert.match(html, /value="Ana, diretora"/);
+  assert.match(html, /Nome repetido; será enviado apenas uma vez/);
+  assert.match(html, /aria-label="Remover falante 2 em entrevista.mp4"/);
+  assert.match(html, /aria-label="Falante 1 em entrevista.mp4"/);
+  assert.match(html, /maxLength="128"/);
+  assert.doesNotMatch(html, /type="submit"/);
+  assert.match(render(createSpeakerHintRows(Array(128).fill('Ana'))), /disabled=""[^>]*>.*?Adicionar falante/s);
+  assert.match(render(createSpeakerHintRows(['a'.repeat(129)])), /aria-invalid="true"/);
+});
+
+test('GI-53: snapshots e reabertura preservam nomes com pontuação e remoção envia null', () => {
+  const factory = () => ({ control: () => {}, done: new Promise(() => {}) });
+  const queue = new JobQueue(factory, () => {});
+  queue.enqueue([baseOptions('entrevista.mp4', { speaker_hints: ['Ana, diretora', 'Bruno'] })]);
+  const original = queue.snapshot();
+  queue.updateSpeakers(original.items[0].id, parseUpdateSpeakersPayload(original.items[0].id, {
+    speaker_hints: normalizeSpeakerHintsList(['Carla; RH', '', 'carla; rh']), meeting_preset: null,
+  }).patch);
+  const restored = new JobQueue(factory, () => {}, JSON.parse(JSON.stringify(queue.snapshot().items)));
+  assert.deepEqual(restored.snapshot().items[0].options.speaker_hints, ['Carla; RH']);
+  assert.deepEqual(original.items[0].options.speaker_hints, ['Ana, diretora', 'Bruno']);
+  const cleared = parseUpdateSpeakersPayload(original.items[0].id, { speaker_hints: null });
+  assert.equal(cleared.patch.speaker_hints, null);
+  restored.updateSpeakers(original.items[0].id, cleared.patch);
+  assert.equal(restored.snapshot().items[0].options.speaker_hints, undefined);
+});
 
 test('GI-40: validadores IPC e taskbar progress cobrem telemetria, speaker_hints e estados Windows', () => {
   assert.deepEqual(parseSpeakerHints([' Ana ', 'Bruno', 'ana', '']), ['Ana', 'Bruno']);

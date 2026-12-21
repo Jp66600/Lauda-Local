@@ -76,29 +76,3 @@ def test_unrecoverable_corruption_cannot_be_overwritten(tmp_path):
     with pytest.raises(OSError, match="corrompido"):
         json_store.write(file, {})
     assert file.read_bytes() == b"\xff"
-
-
-def test_tk_startup_reports_profile_failure_without_opening_empty_profile(monkeypatch):
-    from lauda import desktop
-
-    class Root:
-        destroyed = False
-
-        def destroy(self):
-            self.destroyed = True
-
-    root = Root()
-    notices = []
-
-    def denied(*args, **kwargs):
-        raise PermissionError("ACL negada no perfil")
-
-    monkeypatch.setattr(desktop, "setup_logging", lambda **kwargs: None)
-    monkeypatch.setattr(desktop, "log_uncaught", lambda: None)
-    monkeypatch.setattr(desktop, "migrate_legacy_profile", lambda: None)
-    monkeypatch.setattr(desktop, "Tk", lambda: root)
-    monkeypatch.setattr(desktop, "LaudaApp", denied)
-    monkeypatch.setattr(desktop.messagebox, "showerror", lambda *args, **kwargs: notices.append(args))
-    assert desktop.main() == 1
-    assert root.destroyed
-    assert "ACL negada no perfil" in notices[0][1]

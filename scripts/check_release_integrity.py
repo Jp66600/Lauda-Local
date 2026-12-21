@@ -78,7 +78,6 @@ def read_versions(root: Path) -> dict[str, str]:
         'package-lock.json (packages[""])': str(lock_root_pkg["version"]),
         "src/lauda/__init__.py": _read_init_version(root / "src" / "lauda" / "__init__.py"),
         "pyproject.toml": str(pyproject["project"]["version"]),
-        "packaging/installer.iss": _read_iss_version(root / "packaging" / "installer.iss"),
         "packaging/installer-electron.iss": _read_iss_version(root / "packaging" / "installer-electron.iss"),
         "packaging/LEIA-ME.txt": _read_readme_pkg_version(root / "packaging" / "LEIA-ME.txt"),
     }
@@ -101,7 +100,6 @@ def check_versions(root: Path, *, check_installed: bool = False) -> list[str]:
         "package-lock.json (root)",
         'package-lock.json (packages[""])',
         "src/lauda/__init__.py",
-        "packaging/installer.iss",
         "packaging/installer-electron.iss",
         "packaging/LEIA-ME.txt",
     ):
@@ -233,7 +231,7 @@ def check_dependency_locks(root: Path) -> list[str]:
     errors.extend(dev_errors)
     if "requirements.txt" not in dev_constraints:
         errors.append("requirements-dev.txt deve referenciar `-c requirements.txt`.")
-    for pkg in ("pytest", "mypy", "ruff", "pillow", "tkinterdnd2"):
+    for pkg in ("pytest", "mypy", "ruff", "pillow"):
         if pkg not in dev_pins:
             errors.append(f"requirements-dev.txt deve fixar {pkg!r}.")
 
@@ -253,13 +251,8 @@ def check_dependency_locks(root: Path) -> list[str]:
         if not _has_upper_bound(spec):
             errors.append(f"packaging/requirements-build.txt: {entry!r} precisa de trava superior (<, ~= ou ==).")
         build_map[pkg] = spec
-    for pkg in ("pillow", "tkinterdnd2"):
-        if pkg not in build_map or not build_map[pkg].startswith("=="):
-            errors.append(f"packaging/requirements-build.txt deve fixar {pkg!r} com ==.")
-        elif pkg in dev_pins and build_map[pkg] != f"=={dev_pins[pkg][0]}":
-            errors.append(
-                f"packaging/requirements-build.txt: {pkg}{build_map[pkg]} diverge de requirements-dev.txt ({dev_pins[pkg][0]})."
-            )
+    if "pyinstaller" not in build_map:
+        errors.append("packaging/requirements-build.txt deve declarar 'pyinstaller'.")
 
     amd_path = root / "requirements-amd.txt"
     _, amd_entries = _iter_req_lines(amd_path)

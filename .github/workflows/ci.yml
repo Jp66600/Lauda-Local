@@ -101,7 +101,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb
+          sudo apt-get install -y ffmpeg
 
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
@@ -116,11 +116,9 @@ jobs:
       - name: versões e travas de dependências
         run: python scripts/check_release_integrity.py --check-env --check-dev-env --check-installed
 
-      # A janela é criada e escondida (withdraw); no Linux ela ainda precisa de
-      # um servidor gráfico, senão os testes de interface se pulam.
       - name: pytest (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a python -m pytest tests -q
+        run: python -m pytest tests -q
 
       - name: pytest (Windows)
         if: runner.os == 'Windows'

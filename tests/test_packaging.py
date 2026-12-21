@@ -8,8 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from lauda import electron_bridge, environment_check, ffmpeg_tools, hardware
 from lauda.config import JobOptions
 
@@ -53,28 +51,15 @@ def test_dispatch_frozen_bridge_e_worker(tmp_path, monkeypatch):
     ]
 
 
-def test_dispatch_frozen_recusa_sem_modo_quando_headless(capsys):
-    rc = electron_bridge.dispatch_frozen(["desconhecido"], allow_desktop=False)
+def test_dispatch_frozen_recusa_sem_modo(capsys):
+    rc = electron_bridge.dispatch_frozen(["desconhecido"])
     assert rc == 2
     payload = json.loads(capsys.readouterr().out.strip())
     assert payload["t"] == "error"
     assert "--bridge" in payload["message"]
 
 
-def test_dispatch_frozen_permite_desktop_apenas_quando_habilitado(monkeypatch):
-    import types
-
-    called: list[str] = []
-    fake_desktop = types.ModuleType("lauda.desktop")
-    fake_desktop.main = lambda: called.append("desktop") or 0  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "lauda.desktop", fake_desktop)
-
-    assert electron_bridge.dispatch_frozen([], allow_desktop=True) == 0
-    assert called == ["desktop"]
-
-
-@pytest.mark.parametrize("entrypoint", ["worker_entry.py", "entrada.py"])
-def test_entrypoints_empacotados_despacham_bridge_em_subprocesso(tmp_path, entrypoint):
+def test_entrypoints_empacotados_despacham_bridge_em_subprocesso(tmp_path):
     req = tmp_path / "request.json"
     req.write_text(json.dumps({"output_dir": str(tmp_path / "saida")}), encoding="utf-8")
     profile = tmp_path / "profile"
@@ -89,7 +74,7 @@ def test_entrypoints_empacotados_despacham_bridge_em_subprocesso(tmp_path, entry
         "HF_HUB_OFFLINE": "1",
     }
     proc = subprocess.run(
-        [sys.executable, str(ROOT / "packaging" / entrypoint), "--bridge", "models", str(req)],
+        [sys.executable, str(ROOT / "packaging" / "worker_entry.py"), "--bridge", "models", str(req)],
         env=env,
         capture_output=True,
         text=True,
@@ -190,7 +175,6 @@ def test_build_release_separa_destinos_e_preserva_dist(tmp_path, monkeypatch):
 
     monkeypatch.setattr(build_release, "RAIZ", fake_root)
     monkeypatch.setattr(build_release, "RELEASE_ROOT", fake_root / "release")
-    monkeypatch.setattr(build_release, "TKINTER_DIST", fake_root / "release" / "tkinter")
     monkeypatch.setattr(build_release, "BACKEND_DIST", fake_root / "release" / "backend")
     monkeypatch.setattr(build_release, "_pyinstaller_exe", lambda: "pyinstaller-mock")
 

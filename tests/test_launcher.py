@@ -1,8 +1,7 @@
-"""O comando principal abre Electron; Tkinter é uma escolha explícita."""
+"""O comando `lauda app` abre exclusivamente o aplicativo Electron."""
 from __future__ import annotations
 
 import sys
-import types
 
 import pytest
 from typer.testing import CliRunner
@@ -18,14 +17,9 @@ def test_app_abre_electron_por_padrao(monkeypatch):
     assert calls == ['electron']
 
 
-def test_tkinter_permanece_opcao_explicita(monkeypatch):
-    calls = []
-    desktop = types.ModuleType('lauda.desktop')
-    desktop.main = lambda **kwargs: calls.append(kwargs) or 0
-    monkeypatch.setitem(sys.modules, 'lauda.desktop', desktop)
-    result = CliRunner().invoke(cli.app, ['app', '--tkinter', '--theme', 'claro'])
-    assert result.exit_code == 0, result.output
-    assert calls == [{'theme': 'claro'}]
+def test_app_recusa_flag_tkinter_removida():
+    result = CliRunner().invoke(cli.app, ['app', '--tkinter'])
+    assert result.exit_code != 0
 
 
 @pytest.mark.parametrize('missing', ['renderer/index.html', 'electron/main.js', 'electron/preload.cjs'])

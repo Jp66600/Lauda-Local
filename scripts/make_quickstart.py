@@ -250,6 +250,14 @@ def build() -> Path:
         "a pasta, abrem o arquivo no bloco de notas ou copiam o texto inteiro.",
     ))
 
+    story.append(para(
+        "No Electron, <b>O que você quer fazer?</b> oferece saídas independentes: "
+        "texto, laudo, falas em seis formatos, SRT/VTT, MP4/MKV e JSON. Marque "
+        "uma ou mais; o contador mostra o que será gerado. ZIP é opcional. "
+        "Escolher saídas preserva modelo, resumo e tempos por palavra. "
+        "Limpar seleção bloqueia o processamento até escolher alguma saída."
+    ))
+
     # ------------------------------------------------------------- opções -----
     story.append(Paragraph("As opções, em português claro", SECTION))
     story.append(grid(
@@ -260,6 +268,11 @@ def build() -> Path:
              "O relatório passa a dizer SPEAKER_00, SPEAKER_01 e quanto tempo cada um falou."],
             ["Marcar o tempo das palavras",
              "você for editar legenda com precisão. Deixa o arquivo bem maior."],
+            ["Falantes deste vídeo (Electron)",
+             "souber os nomes: use Adicionar falante, um nome por linha. Enter "
+             "avança ou cria linha; Remover exclui. Na fila pendente, confirme em "
+             "Salvar falantes deste vídeo. Vírgulas fazem parte do nome; vazios "
+             "e duplicatas são ignorados. Até 128 nomes de 128 caracteres por arquivo."],
             ["Gerar legenda .vtt",
              "você for publicar o vídeo numa página web. A legenda .srt, que "
              "serve para todo o resto, já vem ligada."],
@@ -267,7 +280,9 @@ def build() -> Path:
              "quiser uma noção rápida do ritmo de edição do vídeo."],
             ["Integrar com Ollama",
              "você já tiver servidor e modelo instalados. No Electron, Configurações "
-             "permite escolher preferido/reserva, contexto, raciocínio e prazos. "
+             "distingue serviço parado de instalação ausente: use Iniciar Ollama agora "
+             "para o serviço local ou abra o site oficial para instalar e verifique novamente. "
+             "A tela permite escolher preferido/reserva, contexto, raciocínio e prazos. "
              "A memória exibida antes da carga é estimativa. Se o Ollama falhar, "
              "o motivo fica registrado e a transcrição é preservada."],
         ],
@@ -294,8 +309,16 @@ def build() -> Path:
     ))
 
 
+    story.append(para("No Electron, AMD/Intel podem transcrever por <b>Vulkan</b>: configure whisper.cpp, baixe a variante GGML em Modelos e Downloads e clique em <b>Usar GPU Vulkan</b>. A caixa Configurar aceleração AMD/Intel explica o passo que falta. CPU, DirectML e GGML usam pesos distintos."))
+
     # ------------------------------------------------------------- problemas --
     story.append(Paragraph("Se algo não sair como esperado", SECTION))
+    story.append(para(
+        "No desktop Electron, abra <b>Logs</b> para buscar ou filtrar mensagens. "
+        "Os números continuam iguais aos dos arquivos originais. Em <b>Exportar…</b>, "
+        "escolha salvar a visão filtrada de todas as páginas carregadas ou o arquivo "
+        "completo da fonte, em .log ou .txt. Depois, use <b>Revelar na pasta</b>."
+    ))
     story.append(grid(
         ["Situação", "O que fazer"],
         [

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import ipaddress
 import json
 import os
 import platform
 import re
+import shutil
+import socket
 import sys
+import urllib.error
 import urllib.request
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -36,7 +40,8 @@ def endpoint(host: str) -> dict[str, Any]:
             "Endpoint Ollama precisa ser HTTP/HTTPS, sem credenciais, query ou fragmento."
         )
     # Accessing port rejects invalid/non-numeric ports before any request.
-    _ = parsed.port
+    if parsed.port == 0:
+        raise ValueError("A porta do Ollama precisa ser maior que zero.")
     try:
         local = ipaddress.ip_address(parsed.hostname).is_loopback
     except ValueError:
@@ -47,6 +52,69 @@ def endpoint(host: str) -> dict[str, Any]:
         "scope": "loopback" if local else "externo",
         "notice": "Resumo e título enviam texto ao endpoint configurado. Loopback não comprova modelo offline.",
     }
+
+
+def find_local_binary() -> str | None:
+    """Discovery only: never run a candidate or accept a renderer-supplied path."""
+    candidates = [shutil.which("ollama")]
+    if sys.platform == "win32":
+        for variable, suffix in (("LOCALAPPDATA", "Programs/Ollama/ollama.exe"),
+                                 ("ProgramFiles", "Ollama/ollama.exe")):
+            if root := os.environ.get(variable):
+                candidates.append(str(Path(root) / suffix))
+    else:
+        candidates.extend(["/usr/local/bin/ollama", "/usr/bin/ollama",
+                           "/opt/homebrew/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"])
+    for candidate in candidates:
+        if candidate and sys.platform == "win32" and Path(candidate).suffix.lower() != ".exe":
+            continue
+        if candidate and Path(candidate).is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+            return str(Path(candidate).resolve())
+    return None
+
+
+def _connection_failure(exc: BaseException) -> str | None:
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, TimeoutError):
+        return "timeout"
+    if isinstance(exc, urllib.error.HTTPError):
+        return None
+    if isinstance(reason, ConnectionRefusedError) or getattr(reason, "errno", None) == errno.ECONNREFUSED or getattr(reason, "winerror", None) == 10061:
+        return "refused"
+    if isinstance(reason, OSError) and (isinstance(reason, socket.gaierror) or getattr(reason, "errno", None) in (errno.ENETUNREACH, errno.EHOSTUNREACH)):
+        return "unreachable"
+    return None
+
+
+def _service_status(info: dict, failure: str | None = None) -> None:
+    local = info["endpoint"]["local"]
+    binary = info.get("binary_path")
+    if info["available"]:
+        status = "ready"
+    elif failure == "timeout":
+        status = "timeout"
+    elif failure and not local:
+        status = "unreachable_external"
+    elif failure == "refused":
+        status = "service_stopped" if binary else "not_installed"
+    else:
+        status = "api_error"
+    host = info["endpoint"]["host"]
+    parsed = urlparse(host)
+    info.update({
+        "status_code": status,
+        "binary_found": bool(binary),
+        "can_start_local": bool(status == "service_stopped" and binary and parsed.scheme == "http" and parsed.path in ("", "/")),
+        "user_message": {
+            "ready": "Ollama disponível. Você já pode baixar e usar modelos de resumo.",
+            "service_stopped": f"O Ollama está instalado, mas o serviço local não está rodando em {host}. Inicie o Ollama para baixar e usar modelos de resumo.",
+            "not_installed": "O Ollama não foi encontrado neste computador. Instale o Ollama para baixar modelos de resumo e IA local.",
+            "unreachable_external": f"Não foi possível conectar ao servidor Ollama externo em {host}. Confira o endereço, a rede e o firewall.",
+            "timeout": f"O servidor Ollama em {host} não respondeu a tempo. Confira o serviço, a rede e o firewall e verifique novamente.",
+            "api_error": f"O destino {host} não respondeu como uma API Ollama disponível. Confira o endereço, a versão e as permissões do servidor.",
+        }[status],
+        "technical_detail": "; ".join(dict.fromkeys(info["errors"].values()))[:8192],
+    })
 
 
 def request(options: JobOptions, route: str, body: dict | None = None, timeout: float = 5) -> dict:
@@ -251,9 +319,20 @@ def assess_model(options: JobOptions, model: str, *, installed: dict | None = No
     return info
 
 
-def diagnose(options: JobOptions) -> dict:
+def diagnose(options: JobOptions, *, timeout: float = 5) -> dict:
+    try:
+        target = endpoint(options.ollama_host)
+    except ValueError as exc:
+        return {
+            "endpoint": {"host": options.ollama_host, "local": False, "scope": "externo"},
+            "available": False, "models": [], "loaded": [], "errors": {"endpoint": str(exc)},
+            "status_code": "invalid_endpoint", "binary_found": False, "binary_path": None,
+            "can_start_local": False, "user_message": "O endereço do Ollama é inválido. Informe um destino HTTP/HTTPS válido, sem credenciais.",
+            "technical_detail": str(exc),
+        }
     info: dict[str, Any] = {
-        "endpoint": endpoint(options.ollama_host),
+        "endpoint": target,
+        "binary_path": find_local_binary() if target["local"] else None,
         "available": False,
         "models": [],
         "loaded": [],
@@ -268,22 +347,26 @@ def diagnose(options: JobOptions) -> dict:
         "gpu_readiness": "não verificável pela API; modelo instalado ou carregado não comprova inferência AMD",
         "support_notice": "Compatibilidade depende de SO, GPU, driver e versão do servidor. Consulte a fonte; a API não certifica essa combinação.",
     }
+    failure = None
     for route, key in (
         ("/api/version", "server"),
         ("/api/tags", "installed"),
         ("/api/ps", "running"),
     ):
         try:
-            payload = request(options, route)
+            payload = request(options, route) if timeout == 5 else request(options, route, None, timeout)
             if route == "/api/version":
                 if not isinstance(payload.get("version"), str) or not payload["version"].strip():
                     raise ValueError("Versão do servidor ausente ou inválida.")
             else:
                 model_entries(payload)
             info[key] = payload
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
             info["errors"][route] = str(exc)
-    info["available"] = "installed" in info
+            failure = _connection_failure(exc)
+            if failure:
+                break
+    info["available"] = "installed" in info and "server" in info
     info["models"] = [
         m["name"]
         for m in info.get("installed", {}).get("models", [])
@@ -295,6 +378,7 @@ def diagnose(options: JobOptions) -> dict:
     info["state"] = (
         "carregado" if info["loaded"] else "detectado" if info["available"] else "não verificável"
     )
+    _service_status(info, failure)
     # Diagnose only installed preferred/reserve models; never trigger a download or load.
     from .summarize import _resolve_model
 

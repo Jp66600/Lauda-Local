@@ -5,6 +5,8 @@ import { api, useDesktop, buttonClass, iconButtonClass, primaryClass, fieldClass
 import { formatDisplayDateTime, formatSpokenDateTime, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { ProgressBar } from './ProgressBar';
 import { DeliveryList } from './OutputPlanPicker';
+import { MediaFileName } from './MediaFileName';
+import { createSpeakerHintRows, SpeakerHintsListEditor } from './SpeakerHintsListEditor';
 import { missingDeliveries } from '../../electron/output-plan';
 import { pickResultTarget } from '../../electron/taskbar-progress';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
@@ -13,8 +15,8 @@ import {
   describeQueueState,
   formatCapturedOptions,
   formatScheduleSummary,
-  formatSpeakerHintsInput,
-  parseSpeakerHintsInput,
+  normalizeSpeakerHintsList,
+  speakerHintsListError,
   summarizeDeliveries,
   WEEKDAY_FULL_NAMES,
   WEEKDAY_SHORT_NAMES,
@@ -55,13 +57,15 @@ const QueueRow = memo<QueueRowProps>(({
   const deliverySummary = useMemo(() => summarizeDeliveries(item.deliveries), [item.deliveries]);
   const missingList = useMemo(() => missingDeliveries(item.deliveries), [item.deliveries]);
   const [speakersOpen, setSpeakersOpen] = useState(false);
-  const [hintsDraft, setHintsDraft] = useState(() => formatSpeakerHintsInput(item.options.speaker_hints));
+  const [hintsDraft, setHintsDraft] = useState(() => createSpeakerHintRows(item.options.speaker_hints ?? []));
   const [presetDraft, setPresetDraft] = useState(() => item.options.meeting_preset?.id || '');
+  // Snapshots de progresso clonam o array; só nomes alterados devem substituir o rascunho.
+  const savedHintsKey = JSON.stringify(item.options.speaker_hints ?? []);
 
   useEffect(() => {
-    setHintsDraft(formatSpeakerHintsInput(item.options.speaker_hints));
+    setHintsDraft(createSpeakerHintRows(JSON.parse(savedHintsKey) as string[]));
     setPresetDraft(item.options.meeting_preset?.id || '');
-  }, [item.options.speaker_hints, item.options.meeting_preset?.id]);
+  }, [savedHintsKey, item.options.meeting_preset?.id]);
 
   const hasSecondaryActions = Boolean(
     ['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'],
@@ -117,7 +121,7 @@ const QueueRow = memo<QueueRowProps>(({
         <span className={`w-20 shrink-0 font-semibold ${item.status === 'error' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{labels[item.status]}</span>
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="truncate font-semibold" title={item.options.input_path}>{item.name}</p>
+            <MediaFileName name={item.name} title={item.options.input_path} truncate className="block min-w-0" />
             {deliverySummary.total > 0 && (
               <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${deliverySummary.failed > 0 ? 'border-lauda-danger/40 bg-lauda-danger/10 text-lauda-danger' : 'border-lauda-line bg-lauda-surface text-lauda-inkSoft'}`}>
                 {deliverySummary.summaryText}
@@ -258,16 +262,8 @@ const QueueRow = memo<QueueRowProps>(({
       {movable && speakersOpen && (
         <div className="ml-7 rounded-lg border border-lauda-line bg-lauda-surface/60 p-3 space-y-2">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Field label={`Falantes esperados (${item.name})`} hint="Separados por vírgula. Usados apenas neste arquivo.">
-              <input
-                aria-label={`Nomes dos falantes de ${item.name}`}
-                className={`${fieldClass} !py-1.5 !text-xs`}
-                placeholder="Ex.: Ana, Bruno, Carla"
-                value={hintsDraft}
-                onChange={event => setHintsDraft(event.target.value)}
-              />
-            </Field>
-            <Field label={`Preset de voz (${item.name})`}>
+            <SpeakerHintsListEditor label={<>Falantes esperados (<MediaFileName name={item.name} />)</>} context={item.name} rows={hintsDraft} onChange={setHintsDraft} disabled={saving} />
+            <Field label={<>Preset de voz (<MediaFileName name={item.name} />)</>}>
               <select
                 aria-label={`Preset de voz de ${item.name}`}
                 className={`${fieldClass} !py-1.5 !text-xs`}
@@ -289,11 +285,14 @@ const QueueRow = memo<QueueRowProps>(({
             <button
               type="button"
               className={primaryClass}
-              disabled={saving}
+              disabled={saving || Boolean(speakerHintsListError(hintsDraft.map(row => row.value)))}
               onClick={() => onAction(async () => {
                 const updater = api().updateJobSpeakers;
                 if (!updater) return;
-                const parsedHints = parseSpeakerHintsInput(hintsDraft);
+                const values = hintsDraft.map(row => row.value);
+                const error = speakerHintsListError(values);
+                if (error) throw new Error(error);
+                const parsedHints = normalizeSpeakerHintsList(values);
                 const latestLib = presetDraft ? await onRefreshVoices() : voiceLibrary;
                 const nextPreset = presetDraft
                   ? (presetDraft === item.options.meeting_preset?.id && !latestLib.presets.some(p => p.id === presetDraft)
@@ -396,7 +395,7 @@ export const QueuePanel: React.FC = () => {
         });
       }
       const movedName = itemNames.get(id) || 'Item';
-      desktop.notify(`Ordem atualizada: ${movedName} agora está na posição ${target + 1} de ${ids.length} aguardando. O arquivo em processamento e seus checkpoints foram preservados.`);
+      desktop.notify(<>Ordem atualizada: <MediaFileName name={movedName} /> agora está na posição {target + 1} de {ids.length} aguardando. O arquivo em processamento e seus checkpoints foram preservados.</>);
     });
   }, [action, desktop.notify, ids, itemNames]);
 

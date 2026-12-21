@@ -1,4 +1,5 @@
 import type { JobOptions, OutputDelivery, QueueControlState, QueueItem, QueueSchedule, QueueState } from '../types';
+import { MAX_SPEAKER_HINTS, MAX_SPEAKER_HINT_LENGTH } from '../../electron/speaker-hints';
 
 export const WEEKDAY_SHORT_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
 export const WEEKDAY_FULL_NAMES = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'] as const;
@@ -336,10 +337,11 @@ export function summarizeDeliveries(deliveries?: OutputDelivery[]): DeliverySumm
   return { total, done, failed, skipped, pending, summaryText: parts.join(' · ') };
 }
 
-export function parseSpeakerHintsInput(raw: string): string[] {
+/** Normaliza uma lista sem interpretar pontuação dentro de um nome. */
+export function normalizeSpeakerHintsList(values: readonly string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of raw.split(/[,;\r\n]+/)) {
+  for (const part of values) {
     const cleaned = part.trim();
     if (!cleaned) continue;
     const key = cleaned.toLowerCase();
@@ -351,6 +353,19 @@ export function parseSpeakerHintsInput(raw: string): string[] {
   return out;
 }
 
+export function speakerHintsListError(values: readonly string[]): string | null {
+  if (values.length > MAX_SPEAKER_HINTS) return `Use no máximo ${MAX_SPEAKER_HINTS} falantes por arquivo.`;
+  if (values.some(value => value.length > MAX_SPEAKER_HINT_LENGTH)) return `Cada nome pode ter até ${MAX_SPEAKER_HINT_LENGTH} caracteres.`;
+  if (values.some(value => /[\0\r\n]/.test(value))) return 'Use uma única linha por nome, sem caracteres nulos.';
+  return null;
+}
+
+/** Parser legado para importações de texto; os editores usam normalizeSpeakerHintsList. */
+export function parseSpeakerHintsInput(raw: string): string[] {
+  return normalizeSpeakerHintsList(raw.split(/[,;\r\n]+/));
+}
+
+/** Formatação legada; não usar para editar arrays, pois nomes podem conter vírgulas. */
 export function formatSpeakerHintsInput(hints?: string[] | null): string {
   return hints?.length ? hints.join(', ') : '';
 }

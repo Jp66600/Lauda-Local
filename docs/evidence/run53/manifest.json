@@ -1,0 +1,52 @@
+{
+  "collected_at": "2026-12-20T22:44:12.618668-03:00",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "hardware": "HardwareInfo(has_cuda=False, cuda_device_count=0, gpu_name=None, gpu_vram_gb=None, cpu_count=16, ram_gb=31.914012908935547, platform='Windows 11 (AMD64)', gpus=(Gpu(vendor='amd', name='Radeon RX 580 Series', vram_gb=8.0, integrated=False),), physical_cores=8)",
+  "whisper_cpp_tag": "v1.9.6",
+  "whisper_cpp_revision": "96ec4d9823e9d0211944172da35f9f29134af990",
+  "vulkan_sdk": "1.4.370.0",
+  "compiler": "MSVC 19.44.35230.0, Visual Studio 2022, Windows SDK 10.0.26100.0",
+  "dataset": "https://huggingface.co/datasets/google/fleurs",
+  "sample": "data/pt_br/audio/dev.tar.gz: dev/10021311324523185658.wav",
+  "reference_tsv": "data/pt_br/dev.tsv",
+  "reference_id": "1565",
+  "reference_sha256": "31ae86930160ca8ebe6098d98c9e4c2c16ae22fa62c8c67cd1aec60e72b0f23e",
+  "reference_word_count": 23,
+  "pcm_sha256": "f881f99917ffac907217c37c557b2cfad90aca0737dc366bf26563ff2b682a03",
+  "binary_sha256": "a2965827b9c56441609956f1e0a16d5427fa9c74dec52d194f31a125bb918580",
+  "repeats": 3,
+  "words_benchmark": false,
+  "vad": true,
+  "beam_size": 1,
+  "cpu_threads": 6,
+  "language": "pt",
+  "word_timestamps_method": "whisper.cpp --max-len 1 --split-on-word (experimental; not DTW)",
+  "runtime_models_provisioned_locally": true,
+  "weights_sha256": {
+    "ggml-large-v3-q5_0.bin": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+    "ggml-large-v3-turbo-q5_0.bin": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    "ggml-medium-q5_0.bin": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
+    "ggml-small-q5_1.bin": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    "ggml-tiny.bin": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
+  },
+  "validation": {
+    "python_full_passed": 1203,
+    "python_full_skipped": 50,
+    "python_targeted_real_passed": 74,
+    "node_passed": 168,
+    "mypy_platforms": [
+      "linux",
+      "win32",
+      "darwin"
+    ],
+    "ruff": "passed",
+    "build": "passed",
+    "desktop_smokes": [
+      "run24",
+      "run35",
+      "run53"
+    ],
+    "catalog_viewport_css_px": 640,
+    "catalog_device_scale_factor": 2
+  }
+}

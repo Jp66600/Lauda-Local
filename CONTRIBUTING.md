@@ -38,7 +38,7 @@ Rodar o aplicativo e a suíte:
 npm ci
 npm run build
 npm start                       # desktop Electron principal
-python -m lauda.desktop          # Tkinter de compatibilidade
+python -m lauda app             # abre o mesmo desktop Electron via CLI
 python -m lauda run entrada.mp4 -o saida
 python -m pytest tests -q
 ```
@@ -146,13 +146,12 @@ regressão, não escolha de estilo. A versão longa está em
 5. **Interface, logs, README e TXT em português do Brasil; código em inglês.**
    Nomes de variável, função e classe em inglês; texto que o usuário lê, em
    português.
-6. **Nenhuma cor fora de `theme.py`.** É o que faz o modo escuro funcionar
-   inteiro.
-7. **Nenhum widget retangular do ttk na tela** — `Checkbutton`, `Scrollbar`,
-   `Notebook`, `Scale` e `Progressbar` não arredondam. Um teste varre a árvore
-   da janela e falha se algum voltar; use os equivalentes de `widgets.py`.
-8. **Só a thread da interface toca em widget.** O que vem do trabalho chega pela
-   fila e é desenhado em `_drain_queue`.
+6. **Tokens semânticos nos dois temas.** Claro e escuro usam tokens CSS/Tailwind
+   em `src/index.css` e `tailwind.config.js`, preservando contraste AA.
+7. **Contratos IPC e preload isolados.** Nenhum acesso direto ao filesystem ou
+   shell a partir do renderer; toda entrada é validada em `electron/validation.ts`.
+8. **Fila e worker em processo separado.** O trabalho roda no `lauda-worker`
+   supervisionado pelo `runner.py` e reporta linhas JSON ao processo principal.
 9. **Um processamento por vez.** A fila é serial de propósito: dois modelos
    carregados disputam a mesma memória e travam a máquina.
 
@@ -175,9 +174,8 @@ regressão, não escolha de estilo. A versão longa está em
 
 - **`ARCHITECTURE.md`** — o mapa: onde fica cada coisa e como um trabalho corre
   do começo ao fim. Leia antes de propor mudança grande.
-- **`docs/Lauda-Local-Front-End.pdf`** — a interface nativa Tkinter por dentro.
-  A alternativa React/Electron deste fork está descrita no README; valide-a
-  também com `npm ci`, `npm run build` e `npm test`.
+- **`docs/Lauda-Local-Front-End.pdf`** — o front-end React/TypeScript/Electron
+  por dentro; valide-o também com `npm ci`, `npm run build` e `npm test`.
 - **`docs/Lauda-Local-Decisoes-Tecnicas.pdf`** — o porquê de cada escolha, incluindo
   as que foram recusadas e por quê.
 

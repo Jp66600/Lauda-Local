@@ -159,9 +159,9 @@ export interface DownloadLimitsConfig {
   min_free_gb: number;
   max_retries: number;
 }
-export type ModelKind = 'asr-ctranslate2' | 'asr-onnx' | 'diarize-ecapa' | 'diarize-pyannote' | 'ollama';
+export type ModelKind = 'asr-ctranslate2' | 'asr-onnx' | 'asr-vulkan' | 'diarize-ecapa' | 'diarize-pyannote' | 'ollama';
 export interface AsrModelVariant {
-  kind: 'asr-ctranslate2' | 'asr-onnx';
+  kind: 'asr-ctranslate2' | 'asr-onnx' | 'asr-vulkan';
   repo: string;
   installed: boolean;
   size_bytes: number;
@@ -173,13 +173,16 @@ export interface AsrCatalogEntry {
   id: string;
   description: string;
   recommended: boolean;
-  expected_device: 'cuda' | 'directml' | 'cpu';
+  expected_device: 'cuda' | 'directml' | 'vulkan' | 'cpu';
   device_badge: string;
   est_ram_gb: number;
   est_vram_gb: number;
   reason: string;
   ctranslate2: AsrModelVariant;
   onnx: AsrModelVariant & { supported: boolean };
+  vulkan?: AsrModelVariant & { supported: boolean };
+  gpu_state?: 'ready' | 'setup_required' | 'cpu_only';
+  gpu_action?: string;
 }
 export interface DiarizationCatalogEntry {
   id: 'ecapa' | 'pyannote';
@@ -202,13 +205,21 @@ export interface OllamaInstalledModel {
   parameter_size: string;
   quantization_level: string;
 }
+export interface OllamaServiceState {
+  status_code?: 'ready' | 'service_stopped' | 'not_installed' | 'unreachable_external' | 'timeout' | 'invalid_endpoint' | 'api_error';
+  binary_found?: boolean;
+  binary_path?: string | null;
+  can_start_local?: boolean;
+  user_message?: string;
+  technical_detail?: string;
+}
 export interface ModelCatalogResponse {
   models_dir: string;
   offline: boolean;
   disk: { free_bytes: number | null; total_bytes: number | null; used_bytes: number };
   asr: AsrCatalogEntry[];
   diarization: DiarizationCatalogEntry[];
-  ollama: {
+  ollama: OllamaServiceState & {
     available: boolean;
     host: string;
     local: boolean;
@@ -239,8 +250,8 @@ export interface EnvironmentReport {
 }
 export interface AsrModelCompatibility {
   model: string;
-  expected_device: 'cuda' | 'directml' | 'cpu';
-  engine: 'ctranslate2' | 'onnx';
+  expected_device: 'cuda' | 'directml' | 'vulkan' | 'cpu';
+  engine: 'ctranslate2' | 'onnx' | 'vulkan';
   device_badge: string;
   gpu_compatible: boolean;
   directml_capable: boolean;
@@ -253,6 +264,11 @@ export interface AsrModelCompatibility {
   local_state: 'instalado' | 'download necessário';
   reason_code: string;
   reason: string;
+  gpu_state?: 'ready' | 'setup_required' | 'cpu_only';
+  gpu_action?: string;
+  vulkan_supported?: boolean;
+  vulkan_installed?: boolean;
+  vulkan_vram_gb?: number | null;
 }
 export interface AsrCompatibilityReport {
   recommended_model: string;
@@ -264,6 +280,7 @@ export interface AsrCompatibilityReport {
   has_cuda: boolean;
   directml_available: boolean;
   directml_reason?: string;
+  vulkan_available?: boolean;
   models: AsrModelCompatibility[];
 }
 export interface OllamaCatalogEntry {
@@ -386,6 +403,10 @@ export interface EditTranscriptPayload {
 }
 export interface LogCursorEntry { offset: number; ino: number; birthtimeMs: number }
 export interface LogCursor { lauda?: LogCursorEntry | null; main?: LogCursorEntry | null; worker?: LogCursorEntry | null }
+export interface LogPosition { firstLine: number; truncated: boolean }
+export type LogExportRequest = { source: 'worker' | 'app'; scope: 'filtered'; text: string }
+  | { source: 'worker' | 'app'; scope: 'complete' };
+export interface LogExportResult { canceled: boolean; filePath?: string }
 export interface LogsResponse {
   appLog: string;
   workerLog: string;
@@ -398,6 +419,7 @@ export interface LogsResponse {
   laudaDelta?: string;
   mainDelta?: string;
   workerDelta?: string;
+  positions?: { lauda: LogPosition; main: LogPosition; worker: LogPosition };
 }
 export interface HistoryItem {
   name: string; path: string; output_dir: string; processed_at: string; duration_seconds?: number;
@@ -613,7 +635,7 @@ export interface VideoClipRequest {
   video_style?: VideoSubtitleStyle;
   density?: JobOptions['subtitle_density'];
 }
-export type TaskAction = 'backfill' | 'benchmark' | 'pull-model' | 'install-model' | 'uninstall-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'projects' | 'rename-job' | 'export-video-clip' | 'map-topics' | 'ask-transcript';
+export type TaskAction = 'start-ollama' | 'backfill' | 'benchmark' | 'pull-model' | 'install-model' | 'uninstall-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'projects' | 'rename-job' | 'export-video-clip' | 'map-topics' | 'ask-transcript';
 
 export interface TranscriptChatMessage { role: 'user' | 'assistant'; content: string }
 export interface TranscriptAnswer extends TaskResult {
@@ -708,6 +730,7 @@ export interface TaskProgress {
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface MediaInputInfo { path: string; kind: 'Áudio' | 'Vídeo'; sizeBytes: number | null }
 export interface LaudaAPI {
+  openOllamaDownload(): Promise<void>;
   getWatchFolders(): Promise<WatchFolderStatus>;
   onWatchFoldersChanged(callback: (status: WatchFolderStatus) => void): () => void;
   addWatchFolder(request: WatchFolderRequest): Promise<WatchFolderStatus>;
@@ -756,6 +779,7 @@ export interface LaudaAPI {
   cancelTask(): Promise<boolean>;
   onTaskProgress(callback: (progress: TaskProgress | null) => void): () => void;
   getLogs(cursor?: LogCursor): Promise<LogsResponse>;
+  exportLog(request: LogExportRequest): Promise<LogExportResult>;
   openLogsFolder(): Promise<boolean>;
   copyText(text: string): Promise<void>;
   listOllamaModels(): Promise<{ models: string[]; available: boolean; reason?: string; diagnosis?: Record<string, any> }>;

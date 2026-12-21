@@ -38,6 +38,7 @@ const api: LaudaAPI = {
   readFile: file => ipcRenderer.invoke('read-file', file), openPath: file => ipcRenderer.invoke('open-path', file),
   revealPath: file => ipcRenderer.invoke('reveal-path', file), getLogs: cursor => ipcRenderer.invoke('get-logs', cursor),
   openLogsFolder: () => ipcRenderer.invoke('open-logs-folder'),
+  exportLog: request => ipcRenderer.invoke('export-log', request),
   copyText: text => ipcRenderer.invoke('copy-text', text),
   listOllamaModels: () => ipcRenderer.invoke('list-ollama-models'),
   listModelCatalog: options => ipcRenderer.invoke('list-model-catalog', options),
@@ -61,6 +62,7 @@ const api: LaudaAPI = {
   onQueueChanged: callback => subscribe('queue-changed', callback),
   onQueueError: callback => subscribe('queue-error', callback),
   runTask: (action, payload) => ipcRenderer.invoke('run-task', action, payload),
+  openOllamaDownload: () => ipcRenderer.invoke('open-ollama-download'),
   cancelTask: () => ipcRenderer.invoke('cancel-task'),
   onTaskProgress: callback => subscribe('task-progress', callback),
 };

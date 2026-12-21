@@ -10,6 +10,7 @@ import type {
 import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } from '../desktop';
 import { handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { useProjectLibrary } from '../projects';
+import { MediaFileName } from './MediaFileName';
 
 export interface GlobalSearchModalProps {
   open: boolean;
@@ -207,7 +208,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           onClick={() => openTarget(hit.data_path, hit.output_dir, hit.start)}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <strong className="font-semibold text-lauda-ink">{hit.work_title}</strong>
+            <strong className="font-semibold"><MediaFileName name={hit.work_title} /></strong>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-lauda-inkSoft">
               {hit.project_name && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-lauda-accent/40 bg-lauda-accent/10 px-2 py-0.5 font-medium text-lauda-accent">
@@ -247,7 +248,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                     <React.Fragment key={pIdx}>{part.text}</React.Fragment>
                   ),
                 )
-              : hit.work_title}
+              : <MediaFileName name={hit.work_title} />}
           </p>
         </button>
       </li>
@@ -293,7 +294,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-lauda-ink">
-                    {mention.work_title}
+                    <MediaFileName name={mention.work_title} />
                     {mention.speaker ? ` · ${mention.speaker}` : ''}
                   </span>
                   <span className="font-mono font-semibold text-lauda-accent">

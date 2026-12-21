@@ -18,6 +18,7 @@
   --lauda-accent-warm: #B26A00;
   --lauda-danger: #B3261E;
   --lauda-success: #1F7A73;
+  --lauda-media-name: #1D4ED8;
   --lauda-primary: #1F7A73;
   --lauda-primary-active: #186963;
   --lauda-primary-text: #FFFFFF;
@@ -41,6 +42,7 @@
   --lauda-accent-warm: #FFB02E;
   --lauda-danger: #FF6B60;
   --lauda-success: #5ECDC3;
+  --lauda-media-name: #82B4FF;
   --lauda-primary: #2A8C84;
   --lauda-primary-active: #34A79D;
   --lauda-primary-text: #FFFFFF;
@@ -114,6 +116,11 @@ dialog::backdrop {
 }
 
 @media (forced-colors: active) {
+  :root,
+  .dark {
+    --lauda-media-name: LinkText;
+  }
+
   :where(
     a[href],
     button,

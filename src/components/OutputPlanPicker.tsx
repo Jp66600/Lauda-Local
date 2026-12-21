@@ -1,7 +1,7 @@
 import React, { useId } from 'react';
 import type { Density, JobOptions, OutputDelivery, OutputPlanEntry, SpeechGrouping, VideoProfileInfo } from '../types';
 import { DENSITIES, entryId, entryLabel, legacyFlags, normalizeOutputPlan, OUTPUT_CATALOG, PLAN_ORDER, planFromLegacy, planWarnings } from '../../electron/output-plan';
-import { fieldClass, Toggle } from '../desktop';
+import { buttonClass, fieldClass, Toggle } from '../desktop';
 
 const DENSITY_LABELS: Record<Density, string> = { curta: 'Dinâmico / Redes (19 CPS)', equilibrada: 'Padrão Vídeo (16 CPS)', longa: 'Leitura Calma (13 CPS)' };
 const ORDER = PLAN_ORDER;
@@ -54,7 +54,10 @@ export const OutputPlanPicker: React.FC<{
   videoProfiles?: VideoProfileInfo[];
   selectedFiles?: string[];
   compact?: boolean;
-}> = ({ form, onChange, onToggleZip, videoProfiles, selectedFiles = [], compact = false }) => {
+  title?: string;
+  onEnableFeature?(feature: 'diarize' | 'summarize'): void;
+  videoSettings?: React.ReactNode;
+}> = ({ form, onChange, onToggleZip, videoProfiles, selectedFiles = [], compact = false, title = 'Saídas esperadas', onEnableFeature, videoSettings }) => {
   const plan = formPlan(form);
   const ids = new Set(plan.map(entryId));
   const summaryId = useId();
@@ -83,8 +86,11 @@ export const OutputPlanPicker: React.FC<{
   const setProfile = (id: string, profile: string) => onChange(plan.map(entry => entryId(entry) === id ? { ...entry, options: { ...entry.options, profile } } : entry));
 
   return <fieldset className="space-y-3" aria-describedby={`${summaryId}${plan.length ? '' : ` ${errorId}`}`}>
-    <legend className="mb-1 text-xs font-semibold">Saídas esperadas</legend>
-    <p className="text-[11px] text-lauda-inkSoft">Escolha os formatos de cada entrega.</p>
+    <legend className="mb-1 text-sm font-bold">{title}</legend>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="text-[11px] text-lauda-inkSoft">Saídas esperadas: marque um ou mais formatos, de forma independente.</p>
+      <button type="button" className={buttonClass} disabled={!plan.length} onClick={() => onChange([])}>Limpar seleção</button>
+    </div>
     <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${compact ? 'xl:grid-cols-3' : ''}`}>
       {OUTPUT_CATALOG.map(item => {
         const descId = `${summaryId}-${item.content}`;
@@ -142,11 +148,21 @@ export const OutputPlanPicker: React.FC<{
               </select>
             </label>
           </div>}
+          {item.content === 'speech' && speechEntry && <div className="mt-2 space-y-2 text-[11px] text-lauda-inkSoft" role="status">
+            {speechEntry.options.speakers !== false && !form.diarize && <p>Identificar quem fala está desligado; os nomes de falantes não serão identificados.
+              {onEnableFeature && <button type="button" className={`${buttonClass} ml-2`} onClick={() => onEnableFeature('diarize')}>Ativar identificação de falantes</button>}
+            </p>}
+            {speechEntry.options.include_summary !== false && !form.summarize && <p>Resumo com Ollama está desligado; não haverá resumo no topo.
+              {onEnableFeature && <button type="button" className={`${buttonClass} ml-2`} onClick={() => onEnableFeature('summarize')}>Ativar resumo com Ollama</button>}
+            </p>}
+          </div>}
+          {item.content === 'video' && plan.some(entry => entry.content === 'video') && videoSettings}
         </fieldset>;
       })}
     </div>
     <div id={summaryId} role="status" className="rounded-lg bg-lauda-surface p-3 text-xs">
       <p className="font-semibold">O que será gerado ({plan.length} {plan.length === 1 ? 'entrega' : 'entregas'})</p>
+      <p>{plan.length} {plan.length === 1 ? 'saída selecionada' : 'saídas selecionadas'}</p>
       {plan.length > 0 ? <ul className="mt-1 list-disc pl-5">{[...plan].sort((a, b) => ORDER.indexOf(entryId(a)) - ORDER.indexOf(entryId(b))).map(entry => <li key={entryId(entry)}>{describeEntry(entry)}</li>)}</ul> : null}
       <details className="mt-1 text-[11px] text-lauda-inkSoft"><summary className="min-h-6 cursor-pointer">Sobre a pasta e o ZIP</summary><p>As entregas escolhidas ficam visíveis diretamente dentro da pasta do trabalho em Lauda-Transcrições. Metadados internos ficam isolados na subpasta .lauda, e o pacote .zip só é criado quando solicitado.</p></details>
     </div>

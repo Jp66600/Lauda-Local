@@ -40,6 +40,29 @@ test('contrato rejeita caminhos, objetivos, booleanos, opções e confirmação 
   }
 });
 
+test('GI-54: regras salvas com objetivos legados mantêm o plano e as opções capturadas ao reabrir', async t => {
+  for (const goal of ['meeting', 'subtitles', 'quick', 'technical', 'custom']) {
+    const f = fixture(t);
+    const options = { ...f.options, model: 'small', summarize: true, word_timestamps: true,
+      output_plan: [{ content: 'speech', format: 'csv', options: { times: false, speakers: false, grouping: 'exact', include_summary: false } }] };
+    await f.watcher.add({ ...f.request, goal }, options);
+    const savedOptions = f.watcher.snapshot().rules[0].options;
+    f.watcher.dispose();
+    const restored = new WatchFolders(f.file, f.deps);
+    t.after(() => restored.dispose());
+    assert.equal(restored.snapshot().error, undefined);
+    assert.equal(restored.snapshot().rules[0].goal, goal);
+    assert.deepEqual(restored.snapshot().rules[0].options, savedOptions);
+    fs.writeFileSync(path.join(f.input, 'chegada.wav'), goal);
+    await restored.scan(); f.advance(); await restored.scan();
+    const captured = f.queue.snapshot().items[0].options;
+    assert.deepEqual(captured.output_plan, options.output_plan);
+    assert.equal(captured.model, 'small');
+    assert.equal(captured.summarize, true);
+    assert.equal(captured.word_timestamps, true);
+  }
+});
+
 test('escrita em chunks reinicia a estabilidade; captura plano/projeto e ignora temporários', async t => {
   const f = fixture(t);
   const project = { id: 'p1', name: 'Equipe', description: '', keywords: ['Orçamento'], replacements: [], meeting_preset_id: null };

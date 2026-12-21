@@ -1,4 +1,4 @@
-"""Inicialização desktop principal: Electron no código-fonte, sem abrir Tkinter."""
+"""Inicialização desktop principal: abre o aplicativo Electron."""
 
 from __future__ import annotations
 

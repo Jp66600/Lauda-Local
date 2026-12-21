@@ -1,4 +1,4 @@
-# Lauda Local - dependencias de desenvolvimento, testes, lint e interface Tkinter
+# Lauda Local - dependencias de desenvolvimento, testes e lint
 # Sempre respeita as travas do nucleo em requirements.txt para nao atualizar nada por acidente:
 #   pip install -r requirements.txt -r requirements-dev.txt
 #   pip install -c requirements.txt -c requirements-dev.txt --no-deps -e .
@@ -15,4 +15,3 @@ pluggy==1.7.0
 psutil==7.2.2
 pytest==9.1.1
 ruff==0.17.7
-tkinterdnd2==0.7.0

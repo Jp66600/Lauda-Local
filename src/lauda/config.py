@@ -27,7 +27,7 @@ MODEL_CHOICES: tuple[str, ...] = (
     "distil-large-v3",
 )
 
-DEVICE_CHOICES: tuple[str, ...] = ("auto", "cpu", "cuda")
+DEVICE_CHOICES: tuple[str, ...] = ("auto", "cpu", "cuda", "vulkan")
 
 DIARIZE_BACKEND_CHOICES: tuple[str, ...] = ("auto", "pyannote", "ecapa")
 

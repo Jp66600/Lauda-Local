@@ -21,7 +21,7 @@ import {
   writeHistoryExportFile,
 } from './history-store.js';
 import { deleteCheckpoints, listCheckpoints, previewDeleteCheckpoints } from './checkpoints.js';
-import { readLogsSnapshotAsync } from './logs.js';
+import { logExportName, readLogsSnapshotAsync, writeLogExportAsync } from './logs.js';
 import { readJson as readStoredJson, writeJson as writeStoredJson, updateJson as updateStoredJson, storageIssues } from './json-store.js';
 import { backendConsumer } from './backend-events.js';
 import { logMainError } from './error-log.js';
@@ -43,6 +43,7 @@ import {
   parseInfoResult,
   parseJobId,
   parseLogCursor,
+  parseLogExportRequest,
   parseMediaPaths,
   parseMediaStreamRequest,
   parseOptions,
@@ -622,6 +623,7 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
         }),
       };
     }
+    if (action === 'start-ollama') payload = { options: prefs().options };
     const worker = startBackend('task', { action, payload }, event => {
       if (event.t === 'task-progress') {
         send('task-progress', {
@@ -1038,6 +1040,7 @@ handle('confirm-close', allowClose => {
   }
 });
 handle('run-task', task);
+handle('open-ollama-download', () => shell.openExternal('https://ollama.com/download'));
 handle('get-voice-profiles', async () => (await info('voices')).library);
 handle('get-projects', async () => (await info('projects')).library);
 handle('global-search', async raw => {
@@ -1058,7 +1061,7 @@ handle('video-action', async raw => {
 });
 handle('cancel-task', () => {
   if (taskWorker?.action === 'export-video-clip') return taskWorker.worker.requestCancel();
-  if (taskWorker && (taskWorker.action === 'install-model' || taskWorker.action === 'pull-model' || taskWorker.action === 'map-topics' || taskWorker.action === 'ask-transcript')) {
+  if (taskWorker && (taskWorker.action === 'start-ollama' || taskWorker.action === 'install-model' || taskWorker.action === 'pull-model' || taskWorker.action === 'map-topics' || taskWorker.action === 'ask-transcript')) {
     const activeWorker = taskWorker;
     activeWorker.cancelled = true;
     activeWorker.worker.requestCancel();
@@ -1076,4 +1079,15 @@ handle('cancel-task', () => {
 handle('copy-text', (text: unknown) => { clipboard.writeText(parseCopyText(text)); });
 handle('open-logs-folder', async () => { const folder = path.join(USER_DIR, 'logs'); fs.mkdirSync(folder, { recursive: true }); return (await shell.openPath(folder)) === ''; });
 handle('get-logs', rawCursor => readLogsSnapshotAsync(path.join(USER_DIR, 'logs'), parseLogCursor(rawCursor)));
+handle('export-log', async rawRequest => {
+  const request = parseLogExportRequest(rawRequest);
+  const result = await dialog.showSaveDialog({
+    title: 'Exportar log para arquivo',
+    defaultPath: logExportName(request.source),
+    filters: [{ name: 'Registro de log', extensions: ['log'] }, { name: 'Arquivo de texto', extensions: ['txt'] }],
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+  await writeLogExportAsync(path.join(USER_DIR, 'logs'), result.filePath, request);
+  return { canceled: false, filePath: result.filePath };
+});
 }

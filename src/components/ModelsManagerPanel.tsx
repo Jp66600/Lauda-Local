@@ -5,12 +5,15 @@ import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } fro
 import { Field } from '../desktop';
 import { syncModalDialog } from '../accessibility';
 import { asrBadgeClass } from '../hardwareCompatibility';
+import { OllamaServiceStatus } from './OllamaServiceStatus';
+import { AsrGpuHelp } from './AsrGpuHelp';
 
 interface ModelsManagerPanelProps {
   downloadLimits: DownloadLimitsConfig;
   onChangeDownloadLimits: (next: DownloadLimitsConfig) => void;
   disabled?: boolean;
   onModelsChanged?: () => void;
+  onEditDestination?: () => void;
 }
 
 interface UninstallTarget {
@@ -52,6 +55,7 @@ export const ModelsManagerPanel: React.FC<ModelsManagerPanelProps> = ({
   onChangeDownloadLimits,
   disabled = false,
   onModelsChanged,
+  onEditDestination,
 }) => {
   const desktop = useDesktop();
   const [catalog, setCatalog] = useState<ModelCatalogResponse | null>(null);
@@ -270,10 +274,11 @@ export const ModelsManagerPanel: React.FC<ModelsManagerPanelProps> = ({
         {catalog && (
           <div className="space-y-5">
             <div className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wide text-lauda-inkSoft">Transcrição (Whisper — CTranslate2 e DirectML/ONNX)</h3>
+              <h3 className="text-xs font-bold uppercase tracking-wide text-lauda-inkSoft">Transcrição (Whisper — CPU, CUDA, Vulkan e DirectML)</h3>
+              <AsrGpuHelp modelsDir={catalog.models_dir} />
               <ul className="divide-y divide-lauda-line rounded-lg border border-lauda-line bg-lauda-surface/40">
                 {catalog.asr.map(entry => (
-                  <li key={entry.id} className="flex flex-col gap-2 p-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+                  <li key={entry.id} className="flex flex-col gap-2 p-3 text-xs lg:flex-row lg:items-center lg:justify-between">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <strong className="text-sm text-lauda-ink">{entry.id}</strong>
@@ -282,7 +287,7 @@ export const ModelsManagerPanel: React.FC<ModelsManagerPanelProps> = ({
                             Recomendado
                           </span>
                         )}
-                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${asrBadgeClass(entry.expected_device)}`}>
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${asrBadgeClass(entry.expected_device, entry.gpu_state)}`}>
                           {entry.device_badge}
                         </span>
                         <span className="text-[11px] text-lauda-inkSoft">
@@ -290,9 +295,11 @@ export const ModelsManagerPanel: React.FC<ModelsManagerPanelProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-lauda-inkSoft">{entry.description}</p>
+                      <p className="text-[11px] text-lauda-inkSoft">{entry.reason}</p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 lg:max-w-[65%]">
+                      {entry.gpu_action === 'select_vulkan' && <button type="button" className={buttonClass} disabled={busy} onClick={() => { void desktop.save({ options: { model: entry.id, device: 'vulkan' } }).then(() => { desktop.notify('GPU Vulkan selecionada para os próximos trabalhos.'); onModelsChanged?.(); return refresh(); }).catch(desktop.error); }}>Usar GPU Vulkan</button>}
                       <div className="flex items-center gap-1.5 rounded-lg border border-lauda-line bg-lauda-paper px-2.5 py-1.5">
                         <span className={`text-[11px] font-semibold ${entry.ctranslate2.installed ? 'text-emerald-700 dark:text-emerald-300' : 'text-lauda-inkSoft'}`}>
                           {entry.ctranslate2.installed
@@ -329,6 +336,12 @@ export const ModelsManagerPanel: React.FC<ModelsManagerPanelProps> = ({
                         )}
                       </div>
 
+                      {entry.vulkan?.supported && <div className="flex items-center gap-1.5 rounded-lg border border-lauda-line bg-lauda-paper px-2.5 py-1.5">
+                        <span className="text-[11px]">GGML Vulkan · {formatGbApprox(entry.vulkan.est_size_gb)}</span>
+                        {entry.vulkan.installed
+                          ? <button type="button" className={buttonClass} disabled={busy} aria-label={`Desinstalar ${entry.id} (GGML Vulkan)`} onClick={() => setConfirmTarget({ kind: 'asr-vulkan', model: entry.id, label: `Whisper ${entry.id} (GGML Vulkan)`, sizeBytes: entry.vulkan?.size_bytes || 0 })}>Desinstalar GGML</button>
+                          : <button type="button" className={buttonClass} disabled={busy || catalog.offline} aria-label={`Baixar ${entry.id} (GGML Vulkan)`} onClick={() => void handleInstall('asr-vulkan', entry.id)}>Baixar GGML</button>}
+                      </div>}
                       {entry.onnx.supported && (
                         <div className="flex items-center gap-1.5 rounded-lg border border-lauda-line bg-lauda-paper px-2.5 py-1.5">
                           <span className={`text-[11px] font-semibold ${entry.onnx.installed ? 'text-emerald-700 dark:text-emerald-300' : 'text-lauda-inkSoft'}`}>
@@ -435,11 +448,7 @@ export const ModelsManagerPanel: React.FC<ModelsManagerPanelProps> = ({
                   Destino: {catalog.ollama.host} · {catalog.ollama.available ? 'Disponível' : 'Indisponível'}
                 </span>
               </div>
-              {!catalog.ollama.available && (
-                <p className="text-xs text-lauda-inkSoft">
-                  {catalog.ollama.reason || 'Ollama indisponível no destino configurado. Inicie o Ollama para gerenciar modelos de resumo.'}
-                </p>
-              )}
+              <OllamaServiceStatus diagnosis={catalog.ollama} checking={loading} disabled={busy} onEditDestination={onEditDestination} onRefresh={async () => { await refresh(); onModelsChanged?.(); }} />
               {(catalog.ollama.recommendations?.catalog || []).length > 0 && (
                 <ul className="divide-y divide-lauda-line rounded-lg border border-lauda-line bg-lauda-surface/40">
                   {(catalog.ollama.recommendations?.catalog ?? []).map(entry => {

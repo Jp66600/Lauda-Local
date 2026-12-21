@@ -3,6 +3,7 @@ import { Eye, EyeOff, Pause, Play, RotateCcw, RotateCw, Volume2, X } from 'lucid
 import type { MediaStreamResult, OutputSpeechSegment } from '../types';
 import { api, buttonClass, primaryClass } from '../desktop';
 import { formatSpokenClockRange, formatSpokenDuration } from '../accessibility';
+import { MediaFileName } from './MediaFileName';
 import {
   clampSeekTime,
   formatMediaClock,
@@ -560,7 +561,7 @@ export const MediaSyncPlayer: React.FC<MediaSyncPlayerProps> = ({
                 : activeSeg
                   ? `Fala ativa #${activeSegmentIndex + 1}${activeSeg.speaker ? ` · ${activeSeg.speaker}` : ''}`
                   : player.streamInfo?.fileName
-                    ? `Pronto: ${player.streamInfo.fileName} (Espaço alterna Play/Pause)`
+                    ? <>Pronto: <MediaFileName name={player.streamInfo.fileName} /> (Espaço alterna Play/Pause)</>
                     : 'Clique em qualquer fala para ouvir a partir daquele instante.'}
         </span>
       </div>

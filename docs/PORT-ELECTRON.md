@@ -12,13 +12,19 @@ com `npm ci`, `npm run build` e `pip install -e .`; depois abra
 O clone usa o Python em `.venv`. `LAUDA_PYTHON` permite indicar outro
 interpretador. Modelos ficam no diretório configurado por `LAUDA_MODELS_DIR`.
 
+Para transcrever na RX 580/AMD/Intel, consulte o [guia ASR Vulkan e DirectML](ASR-AMD-INTEL.md).
+A RUN-53 acrescenta seleção explícita **GPU Vulkan**, download separado de pesos
+GGML, confirmação do backend e da placa na inferência, e estados de preparação
+nas três telas de modelos. O modo Automático conserva CPU/DirectML. O ensaio
+`--run53` exige `LAUDA_VULKAN_MEDIA` e `LAUDA_VULKAN_MODELS` locais, não baixa
+pesos, e cobre inferência, palavras, pausa/retomada/cancelamento e entregas reais.
+
 Esta entrega prepara o aplicativo desktop tanto no clone de desenvolvimento quanto
 no empacotamento Windows separado (`release/`):
 
 - `dist/` permanece exclusivo do compilado React/Vite/Electron (`dist/renderer/` e `dist/electron/`), nunca apagado pelos scripts Python de empacotamento.
 - `python scripts/build_release.py --target backend --skip-installer` (em `.venv-build`) gera `release/backend/lauda-worker/lauda-worker.exe` com despacho `--bridge` e `--worker`.
 - `npm run package:electron` monta `release/electron/Lauda Local/` com destinos internos separados (`resources/app/`, `resources/backend/`, `resources/ffmpeg/`) e gera `release/installers/LaudaLocal-Electron-<versão>-setup.exe` via `packaging/installer-electron.iss` quando o Inno Setup 6 está presente (`--export-dir <pasta> --stack <cpu|amd|gpu>` exporta por stack).
-- `python scripts/build_release.py --target tkinter` gera a edição legada em `release/tkinter/Lauda Local/`.
 - A homologação em Windows limpo (sem Python, Node ou clone: instalação, fila, modelos, agendamento, atualização preservando `~/.lauda` e desinstalação) depende da geração do binário completo em `.venv-build` + Inno Setup 6 + `build-tools` ffmpeg LGPL.
 
 ## Recursos portados
@@ -36,13 +42,55 @@ no empacotamento Windows separado (`release/`):
 | Reorganização | Prévia antes de aplicar, nomes preservados, arquivo alterado invalida prévia, cópias antigas preservadas |
 | Desempenho | Diagnóstico real, quatro presets, CPU/RAM/GPU/VRAM e medição CPU × DirectML |
 | Configurações | Tema do Windows/claro/escuro, modelo Ollama, níveis de raciocínio e download de pesos com progresso |
-| Registro | Aplicativo/worker, atualização ao vivo, busca, níveis, copiar e pasta dos logs |
+| Logs | Aplicativo/worker, números originais por arquivo, atualização ao vivo, busca, níveis, paginação, copiar, exportar `.log`/`.txt` e pasta dos logs |
+
+Em **Logs**, cada número pertence ao arquivo indicado, antes da busca ou dos
+filtros. Aplicativo / supervisor mantém a numeração independente de `lauda.log`
+e `electron-main.log`. A tela mantém uma cauda limitada e até 400 registros no
+DOM; avisa quando há conteúdo anterior. A contagem do prefixo usa leitura
+assíncrona em blocos com cache incremental. O gutter não entra na seleção/cópia,
+e linhas longas quebram mantendo o número no topo.
+
+**Exportar…** oferece **Exportar visão filtrada atual** (todas as correspondências
+carregadas, incluindo as outras páginas, sem números) e **Exportar arquivo completo
+da fonte** (sem filtros nem limite de 512 KiB). O diálogo nativo oferece `.log` e
+`.txt`; cancelar não gera erro. A exportação completa copia os bytes do worker ou
+concatena as duas fontes do aplicativo com cabeçalhos de arquivo. O processo
+principal usa blocos de 64 KiB, temporário no destino e renomeação após sincronizar;
+o IPC valida fonte/escopo e limita a visão filtrada a 4 MiB UTF-8. O destino não
+pode substituir os logs originais. A confirmação mostra o caminho e **Revelar na pasta**.
+
+`node scripts/desktop-smoke.mjs --run52` exercita números, busca, níveis, paginação,
+seleção, cancelamento do diálogo, exportação filtrada entre páginas e completa,
+revelação, polling, rotação, fontes do aplicativo e ambos os temas. O diálogo é
+interceptado no processo principal para manter o teste autônomo; a escrita e o
+IPC são reais. Capturas ficam em `build/run52-claro.png` e `build/run52-escuro.png`.
 
 DirectML, diarização e Ollama continuam dependendo dos componentes opcionais
 do motor. A interface informa indisponibilidade; não inventa aceleração nem
 baixa grandes modelos em segundo plano sem o comando do usuário.
 
 ## Arquitetura e persistência
+
+Em **Novo trabalho → O que você quer fazer?**, selecione de 1 a N saídas
+independentes logo abaixo dos arquivos. Todos os formatos do catálogo estão
+nesse bloco único: texto, laudo, falas em seis formatos, SRT/VTT, MP4/MKV e JSON.
+As opções de fala, densidade, codec e estilo aparecem conforme as entregas
+marcadas. Escolher saídas preserva modelo, resumo, identificação e tempos por
+palavra. Dicas oferecem ativação explícita de falantes/resumo quando útil.
+**Limpar seleção** mostra um alerta e bloqueia o envio até haver alguma saída;
+ZIP é uma opção separada. Pastas monitoradas usam o mesmo seletor e preservam
+as opções das regras antigas com campo `goal`, sem reaplicar seus presets.
+
+Em **Novo trabalho → Falantes deste vídeo**, use **Adicionar falante** para
+informar um nome por linha. Enter avança para a próxima linha ou cria uma nova;
+**Remover** retorna o foco ao campo anterior (ou a **Adicionar falante** ao
+esvaziar a lista). Vírgulas e ponto e vírgula fazem parte do nome. Linhas vazias
+são ignoradas e nomes repetidos, sem distinguir maiúsculas, são enviados uma
+única vez. Cada arquivo aceita até 128 falantes e 128 caracteres por nome.
+Itens aguardando na fila oferecem o mesmo editor; clique em **Salvar falantes
+deste vídeo** para aplicar. A lista pertence ao arquivo e permanece ao reabrir
+o aplicativo. Presets de voz continuam disponíveis no mesmo painel.
 
 `electron/contracts.ts` define o contrato tipado entre renderer e preload.
 O preload CommonJS isolado oferece métodos específicos; IPC é aceito somente
@@ -103,6 +151,27 @@ edições antes de verificar/baixar. Downloads exigem comando explícito e exibe
 progresso enquanto a operação acontece. Espaço do servidor e downloads iniciados
 por outros clientes não são verificáveis por estas consultas. GPU/driver do
 servidor também não são deduzidos do hardware do cliente.
+
+As duas abas de modelos/IA compartilham diagnóstico acionável: **serviço parado**,
+**não instalado**, **servidor externo inacessível**, timeout, endereço inválido ou
+erro da API. Uma falha de socket interrompe as consultas seguintes; o erro técnico
+consolidado fica recolhido em **Ver detalhe técnico**. **Iniciar Ollama agora** é
+uma tarefa explícita e cancelável para o destino loopback salvo, com descoberta
+do executável no PATH e nas pastas padrão. Usa `ollama serve` sem console, respeita
+a porta local configurada, confirma a API e atualiza os botões de download. Um
+serviço já disponível é preservado; o serviço confirmado continua disponível
+após o fechamento do Lauda. Falhas/cancelamento encerram somente o processo criado
+pela tentativa. Para instalação ausente há acesso ao site oficial; para problemas
+de destino/rede há atalho para editar **Destino do Ollama**.
+
+`node scripts/desktop-smoke.mjs --run51` valida as duas abas, instalação ausente,
+serviço parado, start explícito, porta customizada, serviço ativo preservado,
+download com progresso por API simulada e persistência do daemon após o app.
+No Windows, a fixture compila um pequeno lançador com o C# do .NET Framework;
+somente o executável/servidor de teste é iniciado, com perfil e pastas temporárias.
+Não modifica o serviço pessoal nem baixa modelos reais. Os comandos `serve` e
+`OLLAMA_HOST` seguem a [documentação oficial do Ollama para Windows](https://docs.ollama.com/windows)
+e a [FAQ de configuração](https://docs.ollama.com/faq), consultadas em 20/12/2026.
 
 Para repetir as regressões e o fluxo Electron/Python sem modelos:
 
@@ -179,9 +248,7 @@ informam a pasta preservada. `npm test` inclui regressões de sucesso, falha,
 bloqueio síncrono e interrupção com processos descendentes reais. O harness
 mantém a janela oculta, usa outro `appData` e não altera o perfil pessoal.
 
-O Tkinter permanece acessível por `Lauda Local Tkinter.bat`,
-`lauda app --tkinter` e `python -m lauda.desktop`; não é chamado pelo desktop
-Electron. Seus PDFs e scripts de empacotamento são mantidos para compatibilidade.
+O desktop Electron é a única interface desktop do projeto (junto da CLI `lauda`).
 
 ### Segunda passada seletiva (RUN-28)
 

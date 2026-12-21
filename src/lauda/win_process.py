@@ -105,7 +105,7 @@ def resume_tree(process: Any) -> bool:
     return not remaining
 
 
-def create_kill_on_close_job() -> int | None:
+def create_kill_on_close_job(*, allow_breakaway: bool = False) -> int | None:
     """Cria um Job Object do Windows configurado para encerrar filhos ao fechar."""
     if sys.platform != 'win32':
         return None
@@ -155,6 +155,8 @@ def create_kill_on_close_job() -> int | None:
         return None
     info = ExtendedLimit()
     info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if allow_breakaway:
+        info.BasicLimitInformation.LimitFlags |= 0x0800  # JOB_OBJECT_LIMIT_BREAKAWAY_OK
     if not kernel.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
         kernel.CloseHandle(job)
         return None
@@ -174,11 +176,11 @@ def assign_process_to_job(job: int | None, process: Any) -> bool:
     return bool(kernel.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))))
 
 
-def assign_self_to_kill_on_close_job() -> int | None:
+def assign_self_to_kill_on_close_job(*, allow_breakaway: bool = False) -> int | None:
     """Associa o processo atual a um Job Object para encerrar descendentes ao morrer."""
     if sys.platform != 'win32':
         return None
-    job = create_kill_on_close_job()
+    job = create_kill_on_close_job(allow_breakaway=allow_breakaway)
     if not job:
         return None
     kernel = ctypes.windll.kernel32

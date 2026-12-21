@@ -5,31 +5,38 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
 import { readMediaInfo } from '../dist/electron/media-info.js';
-import { normalizeOutputPlan, legacyFlags } from '../dist/electron/output-plan.js';
+import { normalizeOutputPlan, legacyFlags, OUTPUT_CATALOG, captureOutputPlan } from '../dist/electron/output-plan.js';
 
 await fs.mkdir(path.resolve('build'), { recursive: true });
 const folder = await fs.mkdtemp(path.resolve('build', 'job-goals-'));
-await esbuild.build({ entryPoints: ['src/jobGoals.ts'], outfile: path.join(folder, 'goals.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['react', 'react/jsx-runtime', 'lucide-react'], logLevel: 'silent' });
-const { applyJobGoal, formatMediaSize } = await import(pathToFileURL(path.join(folder, 'goals.mjs')).href);
+await esbuild.build({ entryPoints: ['src/jobGoals.ts', 'src/components/OutputPlanPicker.tsx'], outdir: folder, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', external: ['react', 'react/jsx-runtime', 'lucide-react'], logLevel: 'silent' });
+const { LEGACY_JOB_GOALS, formatMediaSize } = await import(pathToFileURL(path.join(folder, 'jobGoals.mjs')).href);
+const { withPlan, formPlan } = await import(pathToFileURL(path.join(folder, 'components/OutputPlanPicker.mjs')).href);
 test.after(() => fs.rm(folder, { recursive: true, force: true }));
 
-test('GI-38: presets produzem planos válidos, isolados e preservam destino/hardware/estilo', () => {
-  const original = { input_path: path.resolve('a.mp4'), output_dir: path.resolve('out'), model: 'small', device: 'cpu', processing_profile: 'cpu_only', subtitle_density: 'curta', summarize: true, auto_title: true, video_style: { font_family: 'Arial' }, output_plan: [{ content: 'data', format: 'json', options: {} }] };
+test('GI-54: todas as combinações do catálogo preservam opções independentes e captura isolada', () => {
+  const original = { input_path: path.resolve('a.mp4'), output_dir: path.resolve('out'), model: 'small', device: 'cpu', processing_profile: 'cpu_only', subtitle_density: 'curta', summarize: true, auto_title: true, ai_file_naming: true, create_zip: true, diarize: false, word_timestamps: true, asr_second_pass: true, summary_style: 'aula', visual: true, video_style: { font_family: 'Arial' }, output_plan: [{ content: 'data', format: 'json', options: {} }] };
   const snapshot = structuredClone(original);
-  for (const goal of ['meeting', 'subtitles', 'quick', 'technical']) {
-    const result = applyJobGoal(original, goal);
-    assert.equal(result.output_dir, original.output_dir);
-    assert.equal(result.processing_profile, 'cpu_only');
-    assert.equal(result.video_style, original.video_style);
-    assert.equal(result.summarize, false); assert.equal(result.auto_title, false);
-    assert.deepEqual(normalizeOutputPlan(result.output_plan, 'curta'), result.output_plan);
-    for (const [key, value] of Object.entries(legacyFlags(result.output_plan))) assert.equal(result[key], value);
-    assert.equal(result.diarize, goal === 'meeting');
+  const catalog = OUTPUT_CATALOG.flatMap(item => item.formats.map(format => ({ content: item.content, format, options: {} })));
+  for (let mask = 1; mask < 2 ** catalog.length; mask++) {
+    const selection = catalog.filter((_, i) => mask & (1 << i));
+    const plan = normalizeOutputPlan(selection, 'curta');
+    const result = withPlan(original, plan);
+    assert.deepEqual(formPlan(result), plan);
+    for (const [key, value] of Object.entries(original)) {
+      if (!['output_plan', 'subtitle_density'].includes(key)) assert.deepEqual(result[key], value, key);
+    }
+    for (const [key, value] of Object.entries(legacyFlags(plan))) assert.equal(result[key], value);
+    const captured = captureOutputPlan(result);
+    assert.deepEqual(captured.output_plan, plan);
+    captured.output_plan[0].options.test_mutation = true;
+    assert.equal(result.output_plan[0].options.test_mutation, undefined);
   }
   assert.deepEqual(original, snapshot);
-  assert.equal(applyJobGoal(original, 'custom'), original);
-  const quick = applyJobGoal({ ...original, asr_second_pass: true, word_timestamps: true }, 'quick');
-  assert.equal(quick.model, 'tiny'); assert.equal(quick.asr_second_pass, false); assert.equal(quick.word_timestamps, false);
+  const empty = withPlan(original, []);
+  assert.deepEqual(formPlan(empty), []);
+  assert.throws(() => captureOutputPlan(empty), /Escolha ao menos uma saída/);
+  assert.deepEqual(LEGACY_JOB_GOALS.map(g => g.id), ['meeting', 'subtitles', 'quick', 'technical', 'custom']);
 });
 
 test('GI-38: metadados assíncronos validam caminhos, aceitam Unicode e toleram arquivo removido', async () => {

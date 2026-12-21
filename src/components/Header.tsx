@@ -5,6 +5,7 @@ import { STAGE_LABELS } from './ProgressBar';
 import { formatElapsedClock } from './queueState';
 import { buttonClass } from '../desktop';
 import { WatchFolderIndicator } from './WatchFoldersPanel';
+import { MediaFileName } from './MediaFileName';
 
 interface HeaderProps {
   darkMode: boolean;
@@ -83,9 +84,13 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <Loader2 aria-hidden="true" className="w-3.5 h-3.5 shrink-0 animate-spin text-lauda-accent" />
             )}
-            <span className="truncate font-semibold max-w-[140px]">
-              {active ? active.name : `${pendingCount} na fila`}
-            </span>
+            {active ? (
+              <MediaFileName name={active.name} truncate className="max-w-[140px]" />
+            ) : (
+              <span className="truncate font-semibold max-w-[140px]">
+                {pendingCount} na fila
+              </span>
+            )}
             <span className="text-lauda-inkSoft truncate">
               {isPaused ? 'Pausado' : stageText}
             </span>
@@ -117,7 +122,7 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5 text-lauda-accent shrink-0" />
             <span className="max-w-[160px] truncate font-medium text-lauda-ink" title={lastFinishedItem.name}>
-              Concluído: {lastFinishedItem.name}
+              Concluído: <MediaFileName name={lastFinishedItem.name} />
             </span>
             <button
               type="button"

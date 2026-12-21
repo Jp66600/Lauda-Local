@@ -251,7 +251,15 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         from .win_process import assign_self_to_kill_on_close_job
 
-        bridge_job = assign_self_to_kill_on_close_job()
+        # Only the explicit startup action may create a persistent local service.
+        allow_breakaway = False
+        if len(args) == 2 and args[0] == "task":
+            try:
+                startup_task = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+                allow_breakaway = isinstance(startup_task, dict) and startup_task.get("action") == "start-ollama"
+            except (ValueError, OSError):
+                pass
+        bridge_job = assign_self_to_kill_on_close_job(allow_breakaway=allow_breakaway)
     if not (len(args) == 2 and args[0] == "task"):
         _start_parent_watchdog(cancel if args and args[0] == "run" else None)
     try:
@@ -320,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Payload inválido para models: esperado objeto.")
             options = JobOptions.from_dict({"input_path": ".", "output_dir": ".", **saved})
             diagnosis = diagnose(options)
-            reason = "; ".join(f"{route}: {error}" for route, error in diagnosis["errors"].items())
+            reason = diagnosis["user_message"]
             emit({"models": diagnosis["models"], "available": diagnosis["available"], "reason": reason, "diagnosis": diagnosis})
             return 0
         if args and args[0] == "model-catalog":
@@ -343,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
                 _start_parent_watchdog(cancel)
                 threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
                 result = _export_clip(task_payload, cancel)
-            elif task["action"] in ("install-model", "pull-model", "map-topics", "ask-transcript"):
+            elif task["action"] in ("start-ollama", "install-model", "pull-model", "map-topics", "ask-transcript"):
                 from .desktop_services import run_task
 
                 _start_parent_watchdog(cancel)
@@ -374,8 +382,8 @@ def main(argv: list[str] | None = None) -> int:
             close_job(bridge_job)
 
 
-def dispatch_frozen(argv: list[str] | None = None, *, allow_desktop: bool = False) -> int:
-    """Despacha o executável empacotado entre --bridge (Electron), --worker e desktop."""
+def dispatch_frozen(argv: list[str] | None = None) -> int:
+    """Despacha o executável empacotado entre --bridge (Electron) e --worker."""
     args = list(sys.argv[1:] if argv is None else argv)
     if "--bridge" in args:
         idx = args.index("--bridge")
@@ -385,10 +393,6 @@ def dispatch_frozen(argv: list[str] | None = None, *, allow_desktop: bool = Fals
         from .worker import main as worker_main
 
         return int(worker_main(args[:idx] + args[idx + 1 :]) or 0)
-    if allow_desktop:
-        from .desktop import main as app_main
-
-        return int(app_main() or 0)
     emit({"t": "error", "message": "Uso: lauda-worker --bridge <acao> [arquivo] | --worker <job.json>"})
     return 2
 

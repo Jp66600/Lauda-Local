@@ -127,7 +127,7 @@ def check_environment(options: JobOptions, *, hardware: HardwareInfo | None = No
 
     try:
         hw = hardware or detect_hardware()
-        selected = select_runtime(requested_device=options.effective_device, requested_compute_type=options.compute_type, requested_model=options.model, hardware=hw, limits=options.limits)
+        selected = select_runtime(requested_device=options.effective_device, requested_compute_type=options.compute_type, requested_model=options.model, hardware=hw, limits=options.limits, models_dir=options.models_dir)
         checks.append({"item": "Aceleração ASR", "required": selected.device == "cuda", "ok": selected.on_gpu and (selected.device != "cuda" or hw.has_cuda), "path": selected.device, "reason": f"Motor {selected.engine}; dispositivo {selected.device}; modelo {selected.model}. " + " ".join(selected.notes), "fix": "CPU está disponível sem GPU. Use device=cpu ou instale o motor/driver compatível e faça a medição em Desempenho."})
         if selected.device == "cpu":
             checks[-1]["reason"] += " Transcrição na CPU; GPU é opcional."

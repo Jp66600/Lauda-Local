@@ -1,8 +1,7 @@
 """Ponto de entrada do motor Python empacotado para o desktop Electron (`lauda-worker.exe`).
 
 Aceita apenas `--bridge <acao> [arquivo]` (ponte JSON do Electron) ou
-`--worker <job.json>` (subprocesso supervisionado pelo `runner.py`). Nunca abre
-a janela Tkinter de compatibilidade.
+`--worker <job.json>` (subprocesso supervisionado pelo `runner.py`).
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ def main() -> int:
     os.environ.setdefault("TORCH_CPP_LOG_LEVEL", "ERROR")
     from lauda.electron_bridge import dispatch_frozen
 
-    return dispatch_frozen(sys.argv[1:], allow_desktop=False)
+    return dispatch_frozen(sys.argv[1:])
 
 
 if __name__ == "__main__":
