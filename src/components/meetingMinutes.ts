@@ -71,6 +71,11 @@ export const SUMMARY_STYLE_LABELS: Record<string, string> = {
   aula: 'Aula / Estudo',
 };
 
+/** Nome do template do usuário ou do estilo embutido que gerou o resumo. */
+export function summaryStyleLabel(summary?: OutputDataSummary['summary'] | null): string {
+  return summary?.template_name || (summary?.style ? SUMMARY_STYLE_LABELS[summary.style] ?? '' : '');
+}
+
 export function buildMeetingMinutesMarkdown(params: {
   title: string;
   date?: string;
@@ -112,7 +117,7 @@ export function buildMeetingMinutesMarkdown(params: {
 
   const summary = params.summary;
   if (summary?.available) {
-    const styleLabel = summary.style ? SUMMARY_STYLE_LABELS[summary.style] : '';
+    const styleLabel = summaryStyleLabel(summary);
     lines.push(`## ${styleLabel || 'Resumo'}`, '');
     if (summary.summary.trim()) {
       lines.push(summary.summary.trim(), '');

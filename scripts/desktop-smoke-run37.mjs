@@ -38,7 +38,7 @@ export async function checkRun37({ temporary, media, launch, connect, terminateT
   await until(()=>ui(`!document.querySelector('[role="tabpanel"]:not([hidden]) ol')?.textContent.includes('Decisão aprovada')`),'filtro por falante');
   await click('Arquivos e Vídeo');
   assert.equal(await ui(`document.querySelectorAll('video').length`),2);
-  await until(()=>ui(`document.querySelector('video[src$=".mp4"]')?.readyState > 0`),'vídeo local reproduzível');
+  await until(()=>ui(`(() => { const v = document.querySelector('video[aria-label*="legendado.mp4"]'); return Boolean(v && v.src.startsWith('http://127.0.0.1:') && !v.src.startsWith('file://') && v.readyState > 0); })()`),'vídeo local reproduzível via MediaStreamServer');
   assert.equal(await ui(`document.querySelectorAll('[role="tabpanel"]:not([hidden]) li').length`),14);
   console.error('[run37] maintenance');
   await click('Configurações'); await click('Manutenção e Dados');

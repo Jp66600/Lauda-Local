@@ -157,7 +157,16 @@ def test_http_chat_contexto_falantes_citacoes_sem_alterar_trabalho(work, ollama)
     assert body["think"] is False
     assert not result["partial_context"]
     assert work.read_bytes() == before
-    assert list(work.parent.iterdir()) == [work]
+    history_file = ask_transcript.history_path_for(work)
+    assert history_file == work.parent / ".lauda" / "reuniao.ask.json"
+    assert set(work.parent.iterdir()) == {work, work.parent / ".lauda"}
+    assert list((work.parent / ".lauda").iterdir()) == [history_file]
+    assert result.get("history_saved") is True
+    loaded = ask_transcript.load_history(work)
+    assert len(loaded) == 1
+    assert loaded[0]["question"] == "Quais tarefas e decisões?"
+    assert loaded[0]["result"]["answer"] == result["answer"]
+    assert loaded[0]["result"]["citations"] == result["citations"]
     assert all(call in ("/api/tags",) or isinstance(call, dict) for call in ollama["calls"])
 
 
@@ -305,3 +314,92 @@ def test_pergunta_nao_cabe_no_contexto_diagnostica_antes_de_http(work, ollama):
     result = ask_transcript.ask_transcript(request)
     assert not result["ok"] and "contexto" in result["error"]
     assert not ollama["calls"]
+
+
+def test_persistencia_carregamento_e_limpeza_em_lauda(tmp_path: Path, ollama):
+    job_lauda = tmp_path / "Reunião_21-12-2026" / ".lauda"
+    job_lauda.mkdir(parents=True)
+    data_path = job_lauda / "Reunião.data.json"
+    data_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "subject": "Reunião",
+                "segments": [{"start": 5, "end": 10, "speaker": "Ana", "text": "Entrega na sexta."}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert ask_transcript.history_path_for(data_path) == job_lauda / "Reunião.ask.json"
+    assert ask_transcript.load_history(data_path) == []
+    assert not (job_lauda / "Reunião.ask.json").exists()
+
+    req1 = {
+        "data_path": str(data_path),
+        "question": "Primeira pergunta?",
+        "model": "qwen3:0.6b",
+        "options": {"ollama_host": ollama["host"], "ollama_device": "cpu", "ollama_timeout": 2},
+    }
+    res1 = ask_transcript.ask_transcript(req1)
+    res2 = ask_transcript.ask_transcript({**req1, "question": "Segunda pergunta?"})
+    assert res1["ok"] and res2["ok"]
+
+    # Falhas não gravam turnos espúrios no histórico.
+    ollama["mode"] = "empty"
+    res_fail = ask_transcript.ask_transcript({**req1, "question": "Pergunta com falha?"})
+    assert not res_fail["ok"]
+
+    loaded = ask_transcript.load_history(data_path)
+    assert [turn["question"] for turn in loaded] == ["Primeira pergunta?", "Segunda pergunta?"]
+    assert all(turn["created_at"] and turn["result"]["model"] == "qwen3:0.6b" for turn in loaded)
+
+    assert ask_transcript.clear_history(data_path) is True
+    assert ask_transcript.load_history(data_path) == []
+    assert not (job_lauda / "Reunião.ask.json").exists()
+    assert not (job_lauda / "Reunião.ask.json.bak").exists()
+    assert ask_transcript.clear_history(data_path) is False
+
+
+def test_limite_de_turnos_bytes_e_recuperacao_corrupcao(tmp_path: Path):
+    lauda_dir = tmp_path / "Trabalho" / ".lauda"
+    lauda_dir.mkdir(parents=True)
+    data_path = lauda_dir / "aula.data.json"
+    data_path.write_text("{}", encoding="utf-8")
+
+    for idx in range(ask_transcript.MAX_HISTORY_TURNS + 5):
+        ask_transcript.append_history_turn(
+            data_path,
+            question=f"Pergunta {idx}?",
+            result={"ok": True, "answer": f"Resposta {idx}.", "model": "qwen3:0.6b", "citations": []},
+        )
+    loaded = ask_transcript.load_history(data_path)
+    assert len(loaded) == ask_transcript.MAX_HISTORY_TURNS
+    assert loaded[0]["question"] == "Pergunta 5?"
+    assert loaded[-1]["question"] == f"Pergunta {ask_transcript.MAX_HISTORY_TURNS + 4}?"
+
+    # Limite de bytes remove turnos mais antigos preservando os recentes.
+    ask_transcript.clear_history(data_path)
+    big_answer = "A" * 28000
+    for idx in range(12):
+        ask_transcript.append_history_turn(
+            data_path,
+            question=f"Grande {idx}?",
+            result={"ok": True, "answer": f"{idx}:{big_answer}", "model": "qwen3:0.6b", "citations": []},
+        )
+    hist_file = ask_transcript.history_path_for(data_path)
+    assert hist_file.stat().st_size <= ask_transcript.MAX_HISTORY_BYTES + 4096
+    trimmed = ask_transcript.load_history(data_path)
+    assert 1 <= len(trimmed) < 12
+    assert trimmed[-1]["question"] == "Grande 11?"
+
+    # Corrupção com backup válido recupera; corrupção dupla preserva cópia e não trava.
+    bak_file = Path(str(hist_file) + ".bak")
+    assert bak_file.exists()
+    hist_file.write_text("{corrupt", encoding="utf-8")
+    recovered = ask_transcript.load_history(data_path)
+    assert len(recovered) >= 1
+    assert list(lauda_dir.glob("aula.ask.json.corrupt-*"))
+
+    hist_file.write_text("{corrupt", encoding="utf-8")
+    bak_file.write_text("{corrupt-bak", encoding="utf-8")
+    assert ask_transcript.load_history(data_path) == []

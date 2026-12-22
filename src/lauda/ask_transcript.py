@@ -10,11 +10,14 @@ import threading
 import time
 import unicodedata
 import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from . import inference, ollama_runtime, search_index, summarize, topic_mapper
-from .config import JobOptions
+from . import inference, json_store, ollama_runtime, search_index, summarize, topic_mapper
+from .config import LAUDA_META_DIRNAME, JobOptions
 
 _SYSTEM = (
     "Responda em português, somente com base nos trechos fornecidos. "
@@ -54,6 +57,153 @@ _STOP = {
     "pessoas",
 }
 _MAX_DATA_BYTES = 64 * 1024 * 1024
+MAX_HISTORY_TURNS = 20
+MAX_HISTORY_BYTES = 256 * 1024
+
+
+def history_path_for(data_path: Path) -> Path:
+    """Arquivo dedicado da conversa na subpasta `.lauda/` do trabalho."""
+    name = data_path.name
+    stem = (
+        name[: -len(".data.json")] if name.lower().endswith(".data.json") else data_path.stem
+    ) or "trabalho"
+    lauda_dir = (
+        data_path.parent
+        if data_path.parent.name == LAUDA_META_DIRNAME
+        else data_path.parent / LAUDA_META_DIRNAME
+    )
+    return lauda_dir / f"{stem}.ask.json"
+
+
+def _sanitize_citations(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[:200]:
+        if not isinstance(item, dict):
+            continue
+        ts = item.get("timestamp")
+        secs = item.get("seconds")
+        if (
+            type(ts) is str
+            and ts.strip()
+            and isinstance(secs, int | float)
+            and type(secs) is not bool
+            and math.isfinite(float(secs))
+            and float(secs) >= 0
+        ):
+            out.append({"timestamp": ts.strip(), "seconds": float(secs)})
+    return out
+
+
+def _sanitize_turn(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    question = raw.get("question")
+    res = raw.get("result")
+    if type(question) is not str or not question.strip() or not isinstance(res, dict):
+        return None
+    answer = res.get("answer")
+    if type(answer) is not str or not answer.strip():
+        return None
+    turn_id = raw.get("id")
+    created_at = raw.get("created_at")
+    clean_result: dict[str, Any] = {
+        "ok": True,
+        "answer": answer.strip()[:32000],
+        "citations": _sanitize_citations(res.get("citations")),
+    }
+    for str_key in ("model", "endpoint"):
+        val = res.get(str_key)
+        if type(val) is str and val.strip():
+            clean_result[str_key] = val.strip()[:256]
+    for int_key in ("selected_segments", "total_segments", "context_tokens"):
+        val = res.get(int_key)
+        if type(val) is int and val >= 0:
+            clean_result[int_key] = val
+    if type(res.get("partial_context")) is bool:
+        clean_result["partial_context"] = res["partial_context"]
+    elapsed = res.get("elapsed_seconds")
+    if isinstance(elapsed, int | float) and type(elapsed) is not bool and math.isfinite(float(elapsed)):
+        clean_result["elapsed_seconds"] = float(elapsed)
+    return {
+        "id": turn_id.strip()[:128] if type(turn_id) is str and turn_id.strip() else uuid4().hex,
+        "question": question.strip()[:2000],
+        "created_at": created_at.strip()[:64] if type(created_at) is str and created_at.strip() else "",
+        "result": clean_result,
+    }
+
+
+def _read_history_unlocked(path: Path) -> dict[str, Any]:
+    try:
+        raw = json_store._read(path, {"version": 1, "turns": []})
+    except OSError:
+        return {"version": 1, "turns": []}
+    if not isinstance(raw, dict):
+        return {"version": 1, "turns": []}
+    raw_turns = raw.get("turns")
+    if not isinstance(raw_turns, list):
+        return {"version": 1, "turns": []}
+    turns = [t for item in raw_turns if (t := _sanitize_turn(item)) is not None]
+    return {"version": 1, "turns": turns[-MAX_HISTORY_TURNS:]}
+
+
+def load_history(data_path: Path) -> list[dict[str, Any]]:
+    """Carrega o histórico persistido de perguntas/respostas de um trabalho."""
+    path = history_path_for(data_path)
+    bak = Path(str(path) + ".bak")
+    if not path.exists() and not bak.exists():
+        return []
+    with json_store.locked(path):
+        return list(_read_history_unlocked(path)["turns"])
+
+
+def append_history_turn(
+    data_path: Path,
+    *,
+    question: str,
+    result: dict[str, Any],
+    created_at: str | None = None,
+    turn_id: str | None = None,
+) -> dict[str, Any]:
+    """Salva uma nova troca no histórico em `.lauda/` com escrita atômica sob lock."""
+    path = history_path_for(data_path)
+    stamp = created_at or datetime.now(UTC).isoformat(timespec="seconds")
+    clean = _sanitize_turn(
+        {
+            "id": turn_id or uuid4().hex,
+            "question": question,
+            "created_at": stamp,
+            "result": result,
+        }
+    )
+    if clean is None:
+        raise ValueError("Troca inválida para persistência de histórico.")
+    with json_store.locked(path):
+        current = _read_history_unlocked(path)
+        turns = [*current["turns"], clean][-MAX_HISTORY_TURNS:]
+        payload: dict[str, Any] = {"version": 1, "updated_at": stamp, "turns": turns}
+        while (
+            len(turns) > 1
+            and len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > MAX_HISTORY_BYTES
+        ):
+            turns.pop(0)
+        if path.exists():
+            json_store._atomic(Path(str(path) + ".bak"), current)
+        json_store._atomic(path, payload)
+    return clean
+
+
+def clear_history(data_path: Path) -> bool:
+    """Remove o histórico persistido de perguntas/respostas do trabalho."""
+    path = history_path_for(data_path)
+    bak = Path(str(path) + ".bak")
+    if not path.exists() and not bak.exists():
+        return False
+    with json_store.locked(path):
+        path.unlink(missing_ok=True)
+        bak.unlink(missing_ok=True)
+    return True
 
 
 def _tokens(text: str) -> set[str]:
@@ -135,7 +285,12 @@ def select_context(
     return "".join(s["line"] for s in chosen), chosen, truncated or len(chosen) < count
 
 
-def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> dict:
+def ask_transcript(
+    payload: dict,
+    *,
+    cancel: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> dict:
     """Uma consulta cancelável com prazo total compartilhado entre tags e chat."""
     model = ""
     host = ""
@@ -227,6 +382,8 @@ def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> d
             if isinstance(exc, TimeoutError) or (cancel is not None and cancel.is_set()):
                 raise
             wait_budget = max(1.0, min(30.0, deadline - time.monotonic()))
+            if progress:
+                progress("Abrindo Ollama local...")
             ok, proc = (
                 summarize.ensure_ollama(options, wait=wait_budget, cancel=cancel)
                 if cancel is not None
@@ -236,6 +393,8 @@ def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> d
                 raise InterruptedError("Consulta cancelada; parada no servidor não confirmada.") from exc
             if not ok:
                 raise OSError(ollama_runtime.human_unavailable_reason(options)) from exc
+            if progress:
+                progress("Consultando trechos da transcrição...")
             tags = request("/api/tags")
         names = [
             m["name"]
@@ -286,8 +445,12 @@ def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> d
             for s in selected
             if s["timestamp"] in stamps
         ]
-        return {
+        created_at = datetime.now(UTC).isoformat(timespec="seconds")
+        turn_id = uuid4().hex
+        response_payload: dict[str, Any] = {
             "ok": True,
+            "turn_id": turn_id,
+            "created_at": created_at,
             "answer": answer.strip(),
             "model": model,
             "endpoint": host,
@@ -298,6 +461,18 @@ def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> d
             "context_tokens": num_ctx,
             "elapsed_seconds": round(time.monotonic() - started, 3),
         }
+        try:
+            append_history_turn(
+                path,
+                question=question,
+                result=response_payload,
+                created_at=created_at,
+                turn_id=turn_id,
+            )
+            response_payload["history_saved"] = True
+        except OSError:
+            response_payload["history_saved"] = False
+        return response_payload
     except InterruptedError:
         return {
             "ok": False,

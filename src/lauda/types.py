@@ -222,6 +222,8 @@ class SummaryInfo:
     quotes: list[str] = field(default_factory=list)
     reason: str | None = None
     style: str | None = None
+    #: Nome do template do usuário que orientou o resumo (style="personalizado").
+    template_name: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -324,6 +326,8 @@ class JobResult:
     #: Snapshot do projeto associado e menções detectadas das keywords (GI-47).
     project: dict[str, Any] | None = None
     project_mentions: list[dict[str, Any]] = field(default_factory=list)
+    #: Traduções das legendas por idioma (ver translate.py).
+    translations: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

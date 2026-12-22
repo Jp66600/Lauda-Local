@@ -487,6 +487,47 @@ def _load_topics_by_work() -> dict[str, str]:
     return out
 
 
+def _loose_norm_key(raw: str) -> str:
+    try:
+        return os.path.normcase(str(Path(raw).resolve()))
+    except OSError:
+        return os.path.normcase(os.path.abspath(raw))
+
+
+def remove_works_from_index(
+    data_paths: list[str] | None = None,
+    output_dirs: list[str] | None = None,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Remove trabalhos excluídos do índice SQLite FTS5 imediatamente."""
+    dp_keys = {_loose_norm_key(p) for p in (data_paths or []) if type(p) is str and p.strip()}
+    dp_keys.update(os.path.normcase(os.path.abspath(p)) for p in (data_paths or []) if type(p) is str and p.strip())
+    dir_keys = {_loose_norm_key(d) for d in (output_dirs or []) if type(d) is str and d.strip()}
+    dir_keys.update(os.path.normcase(os.path.abspath(d)) for d in (output_dirs or []) if type(d) is str and d.strip())
+    if not dp_keys and not dir_keys:
+        return {"ok": True, "removed": 0}
+
+    resolved_db = db_path or index_path()
+    if not resolved_db.is_file():
+        return {"ok": True, "removed": 0}
+
+    removed = 0
+    with json_store.locked(resolved_db), closing(_connect(resolved_db)) as conn:
+        _ensure_schema(conn)
+        rows = conn.execute("SELECT data_path, output_dir FROM works").fetchall()
+        with conn:
+            for row in rows:
+                row_dp = row["data_path"]
+                row_dir = row["output_dir"]
+                dp_norm = _loose_norm_key(row_dp)
+                dir_norm = _loose_norm_key(row_dir)
+                if dp_norm in dp_keys or dir_norm in dir_keys:
+                    _delete_work(conn, row_dp)
+                    removed += 1
+    return {"ok": True, "removed": removed}
+
+
 def sync_index(
     roots: list[Path] | None = None,
     *,

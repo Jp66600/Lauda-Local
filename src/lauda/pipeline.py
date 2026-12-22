@@ -22,7 +22,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import APP_NAME, APP_VERSION, inference, summarize
+from . import APP_NAME, APP_VERSION, inference, summarize, translate
 from . import outputs as output_plan
 from .align import refine_segment_boundaries
 from .archive import locate_job, write_archive
@@ -62,7 +62,7 @@ from .summarize import (
     title_source,
 )
 from .textstats import compute_stats
-from .transcribe import transcribe_audio
+from .transcribe import TRANSLATE_MODEL_HINT, can_translate_audio, transcribe_audio
 from .types import (
     AudioDiagnostics,
     DiarizationInfo,
@@ -603,6 +603,19 @@ def process_media(
                     partial_failures.append(f"Nome da pasta: nome provisório ({motivo})")
                 elif options.ai_file_naming:
                     partial_failures.append(f"Nome dos arquivos: nome provisório ({motivo})")
+
+        # ------------------------------------------------------- tradução --
+        # Dentro da mesma sessão do Ollama; os arquivos saem depois, com o nome final.
+        if options.subtitle_translation is not None and result.segments:
+            def translation_progress(message: str, fraction: float) -> None:
+                emit_scaled("translation", fraction, message, substage="translation", indeterminate=False, engine_label=ollama_label)
+
+            with clock.measure("translation"):
+                translation_reason = translate.translate_after_transcription(
+                    result, options, cancel=cancel, progress=translation_progress
+                )
+            if translation_reason:
+                partial_failures.append(f"Tradução das legendas: {translation_reason}")
     if titulo:
         result.subject = titulo
     if titulo and options.auto_title:
@@ -679,6 +692,13 @@ def process_media(
             cancel=cancel,
         )
     outputs = result.outputs
+    if options.subtitle_translation is not None:
+        try:
+            if translate.write_after_transcription(paths, result, options):
+                write_json(paths.data_json, result)
+        except (OSError, ValueError) as exc:
+            result.partial_failures.append(f"Tradução das legendas: arquivos não gravados ({exc}).")
+            write_json(paths.data_json, result)
 
     # Regrava o TXT fora do cronômetro para que o rodapé traga a lista final de
     # arquivos E a seção 3 traga o tempo da própria etapa de render.
@@ -691,7 +711,7 @@ def process_media(
     # Por último, para levar a versão final do laudo. Sem o zip o trabalho não se
     # perde: os arquivos continuam na pasta de trabalho.
     if "zip" in outputs:
-        members = output_plan.archive_members(paths, plan, result.deliveries)
+        members = output_plan.archive_members(paths, plan, result.deliveries, outputs)
         try:
             write_archive(paths, members)
         except OSError as exc:
@@ -734,6 +754,8 @@ def ensure_processable(options: JobOptions) -> None:
         raise ValueError("Escolha ao menos uma saída para o processamento.")
     if not options.input_path.exists():
         raise UnsupportedMediaError(f"Arquivo não encontrado: {options.input_path}")
+    if options.asr_translate and not can_translate_audio(options.model):
+        raise ValueError(TRANSLATE_MODEL_HINT)
     resolve_tools()
 
 
@@ -811,7 +833,7 @@ def retry_postprocess(
         output_plan.notify(on_outputs, result.outputs, result.deliveries)
         if wants_zip_retry:
             try:
-                write_archive(paths, output_plan.archive_members(paths, plan, result.deliveries))
+                write_archive(paths, output_plan.archive_members(paths, plan, result.deliveries, result.outputs))
             except OSError as exc:
                 result.partial_failures.append(f"Zip: não foi atualizado ({exc}).")
                 write_json(saved, result)
@@ -847,7 +869,7 @@ def retry_postprocess(
         stem = saved.name.removesuffix(".data.json")
         job_paths = locate_job(saved.parent, stem)
         members = (
-            output_plan.archive_members(job_paths, output_plan.plan_of_effective_options(saved_options), result.deliveries)
+            output_plan.archive_members(job_paths, output_plan.plan_of_effective_options(saved_options), result.deliveries, result.outputs)
             if result.deliveries else None
         )
         write_archive(job_paths, members)

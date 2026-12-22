@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Socket } from 'node:net';
+import { withoutLanguageSuffix } from './subtitle-translation.js';
 import type { MediaStreamResult } from './contracts.js';
 
 export const MEDIA_MIME_TYPES: Record<string, string> = {
@@ -67,6 +68,16 @@ export function isPathInsideDir(targetPath: string, rootDir: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function outputWorkKeyNormalized(filePath: string): string {
+  const dir = path.dirname(filePath);
+  const baseDirName = path.basename(dir);
+  const parent = baseDirName === '.arquivos' || baseDirName === '.lauda' ? path.dirname(dir) : dir;
+  const stem = path
+    .basename(filePath)
+    .replace(/(?:\.(?:report|transcript|falas|dados|data|legendado))?\.(?:txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i, '');
+  return normalizeForComparison(path.join(parent, stem));
+}
+
 export function isKnownWorkDataPath(dataPath: string, knownRoots: Iterable<string>): boolean {
   if (!dataPath || !path.isAbsolute(dataPath) || !dataPath.toLowerCase().endsWith('.data.json')) {
     return false;
@@ -79,6 +90,39 @@ export function isKnownWorkDataPath(dataPath: string, knownRoots: Iterable<strin
   }
   for (const root of knownRoots) {
     if (isPathInsideDir(dataPath, root)) return true;
+  }
+  return false;
+}
+
+export function isKnownWorkArtifactPath(
+  artifactPath: string,
+  knownRoots: Iterable<string>,
+  dataPath?: string,
+): boolean {
+  if (!artifactPath || !path.isAbsolute(artifactPath) || !/\.legendado\.(mp4|mkv)$/i.test(artifactPath)) {
+    return false;
+  }
+  try {
+    const stat = fs.lstatSync(artifactPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return false;
+  } catch {
+    return false;
+  }
+  if (dataPath) {
+    if (!isKnownWorkDataPath(dataPath, knownRoots)) return false;
+    const dataDir = path.dirname(dataPath);
+    const metaName = path.basename(dataDir).toLowerCase();
+    const workDir = metaName === '.lauda' || metaName === '.arquivos' ? path.dirname(dataDir) : dataDir;
+    if (!isPathInsideDir(artifactPath, workDir)) return false;
+    if (metaName !== '.lauda') {
+      const artifactKey = outputWorkKeyNormalized(artifactPath);
+      const workKey = outputWorkKeyNormalized(dataPath);
+      return artifactKey === workKey || withoutLanguageSuffix(artifactKey) === workKey;
+    }
+    return true;
+  }
+  for (const root of knownRoots) {
+    if (isPathInsideDir(artifactPath, root)) return true;
   }
   return false;
 }
@@ -327,6 +371,19 @@ export class MediaStreamServer {
       cleanup();
     });
     stream.pipe(res);
+  }
+
+  unregisterPath(targetPath: string): void {
+    const resolved = safeRealpath(targetPath) ?? path.resolve(targetPath);
+    const normTarget = normalizeForComparison(resolved);
+    for (const [id, entry] of this.mediaById.entries()) {
+      const normEntry = normalizeForComparison(entry.filePath);
+      const rel = path.relative(normTarget, normEntry);
+      if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+        this.mediaById.delete(id);
+        this.idByPath.delete(normEntry);
+      }
+    }
   }
 
   async close(): Promise<void> {

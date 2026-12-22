@@ -25,6 +25,7 @@ export const fieldClass = 'w-full rounded-lg border border-lauda-line bg-lauda-f
 export const buttonClass = 'inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-lauda-line bg-lauda-button px-3 py-1.5 text-xs font-semibold text-lauda-ink hover:bg-lauda-buttonActive disabled:opacity-40 disabled:cursor-not-allowed';
 export const iconButtonClass = 'inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded-lg border border-transparent p-1.5 text-lauda-inkSoft hover:border-lauda-line hover:bg-lauda-button hover:text-lauda-ink disabled:opacity-40 disabled:cursor-not-allowed';
 export const primaryClass = `${buttonClass} !bg-lauda-primary !text-lauda-primaryText hover:!bg-lauda-primaryActive`;
+export const dangerClass = `${buttonClass} !border-lauda-dangerSolid !bg-lauda-dangerSolid !text-white hover:!opacity-90`;
 export const cardClass = 'rounded-xl border border-lauda-line bg-lauda-paper p-5 space-y-4';
 
 function isNativeControl(node: React.ReactNode): node is React.ReactElement<Record<string, unknown>, 'input' | 'select' | 'textarea'> {

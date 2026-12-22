@@ -27,7 +27,10 @@ export async function checkRun53({ temporary, launch, connect, terminateTree, un
     const ui = await connect(profile, child);
     trace('conectado');
     const wait = (expr, label) => until(() => ui(expr), `RUN-53 ${label}`);
-    const nav = label => ui(`[...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label)}).click()`);
+    const nav = async label => {
+      await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label)}).click()`);
+      await wait(`document.querySelector('header h2')?.textContent === ${JSON.stringify(label)} && !document.querySelector('[data-testid="page-loading-fallback"]')`, `página ${label}`);
+    };
     await nav('Novo trabalho');
     trace('novo trabalho');
     await wait(`document.querySelector('[data-testid="asr-device-badge"]')?.textContent.endsWith('· Vulkan')`, 'Automático ativa Vulkan quando motor e pesos estão prontos');

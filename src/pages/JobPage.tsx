@@ -3,7 +3,7 @@ import { OpenFolderButton } from '../components/ActionButtons';
 import { Play, Plus, FolderOpen, FileAudio, X, Users, Download } from 'lucide-react';
 import type { MediaInputInfo } from '../../electron/contracts';
 import { MODEL_LABELS, formatMediaSize } from '../jobGoals';
-import type { HardwareInfo, JobOptions, SummaryStyle, VideoCapabilities, VideoPreset } from '../types';
+import type { HardwareInfo, JobOptions, VideoCapabilities, VideoPreset } from '../types';
 import { asrBadgeClass, describeAsrBanner, evaluateOllamaModelFit, ollamaFitBadgeClass } from '../hardwareCompatibility';
 import { AsrGpuHelp } from '../components/AsrGpuHelp';
 import { api, useDesktop, defaults, Field, Toggle, fieldClass, cardClass, buttonClass, iconButtonClass, primaryClass } from '../desktop';
@@ -14,6 +14,9 @@ import { MediaFileName } from '../components/MediaFileName';
 import { EnvironmentPanel } from '../components/EnvironmentPanel';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 import { captureProject, useProjectLibrary } from '../projects';
+import { TRANSLATION_LANGUAGES, type TranslationLanguage, type TranslationMode } from '../../electron/subtitle-translation';
+import { SummaryStyleSelect } from '../components/SummaryStyleSelect';
+import { resolveStyleChoice, styleChoice, useSummaryTemplates } from '../summaryTemplates';
 import { formPlan, OutputPlanPicker, withPlan } from '../components/OutputPlanPicker';
 import { VideoSubtitleStylePanel } from '../components/VideoSubtitleStylePanel';
 import { normalizeSpeakerHintsList, speakerHintsListError } from '../components/queueState';
@@ -33,6 +36,7 @@ export const JobPage: React.FC = () => {
   const advanced = desktop.prefs.ui_mode === 'advanced';
   const voices = useVoiceLibrary();
   const projects = useProjectLibrary();
+  const summaryTemplates = useSummaryTemplates();
   const [presetId, setPresetId] = useState('');
   const [projectId, setProjectId] = useState('');
   const [files, setFiles] = useState<string[]>([]);
@@ -126,7 +130,9 @@ export const JobPage: React.FC = () => {
   const asrStatus = describeTranscriptionReadiness(selectedAsr, hwInfo?.environment, form);
   const ollamaDiagnosis = hwInfo?.environment?.ollama;
   const ollamaStatus = describeTextModelReadiness(activeOllamaModel, ollamaDiagnosis, form);
-  const wantsTextModel = Boolean(form.summarize || form.auto_title || form.ai_file_naming);
+  const wantsTextModel = Boolean(form.summarize || form.auto_title || form.ai_file_naming || form.subtitle_translation);
+  // Turbo e distil só transcrevem: com translate devolveriam o idioma original.
+  const audioTranslationBlocked = Boolean(form.asr_translate && /turbo|distil/i.test(form.model));
   const ollamaFit = evaluateOllamaModelFit(activeOllamaModel, ollamaRecs, {
     cpuOnly: form.processing_profile === 'cpu_only' || form.ollama_device === 'cpu',
   });
@@ -195,6 +201,12 @@ export const JobPage: React.FC = () => {
       );
       const voiceLib = needsVoiceLib ? await voices.refresh() : null;
       const projectLib = needsProjectLib ? await projects.refresh() : null;
+      // O template pode ter sido editado ou excluído em Configurações: cada item leva a cópia de agora.
+      const summaryStyle = form.summary_template
+        ? form.summarize
+          ? resolveStyleChoice(styleChoice(form.summary_style, form.summary_template), await summaryTemplates.refresh())
+          : { summary_template: null }
+        : {};
       const payloads = files.map(input_path => {
         const override = fileSpeakers[input_path];
         const hints = normalizeSpeakerHintsList((override?.hints ?? []).map(row => row.value));
@@ -211,6 +223,7 @@ export const JobPage: React.FC = () => {
           speaker_hints: hints.length ? hints : null,
           meeting_preset: itemPreset,
           project_snapshot: itemProject,
+          ...summaryStyle,
           input_path,
           limits: desktop.prefs.limits,
         };
@@ -237,8 +250,9 @@ export const JobPage: React.FC = () => {
   const actionHint = !files.length ? 'Selecione arquivos para começar.'
     : !plan.length ? 'Escolha ao menos uma saída.'
       : wantsVideo && !videoLayoutValid ? 'Ajuste o estilo do vídeo legendado.'
+        : audioTranslationBlocked ? 'Escolha outro modelo para transcrever direto em inglês.'
         : `${files.length} ${files.length === 1 ? 'arquivo' : 'arquivos'} · ${plan.length} ${plan.length === 1 ? 'saída' : 'saídas'}`;
-  const disabled = Boolean(desktop.task) || adding || (wantsVideo && !videoLayoutValid);
+  const disabled = Boolean(desktop.task) || adding || audioTranslationBlocked || (wantsVideo && !videoLayoutValid);
   return <div className="mx-auto max-w-6xl space-y-3">
     <AdvancedOptionsNotice options={form} />
     <section aria-label="Selecionar arquivos para a fila" onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={event => { event.preventDefault(); setDrag(false); const paths = [...event.dataTransfer.files].map(file => api().getPathForFile(file)).filter(Boolean); void addPaths(paths); }} className={`rounded-xl border-2 border-dashed p-4 text-center ${drag ? 'border-lauda-accent bg-lauda-accent/10' : 'border-lauda-line bg-lauda-surface'}`}>
@@ -482,7 +496,7 @@ export const JobPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
           {ollamaStatus.state === 'download' && <button type="button" className={buttonClass} disabled={!!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void installSelectedTextModel()}><Download aria-hidden="true" size={13} />Baixar modelo de texto {activeOllamaModel}</button>}
           {ollamaStatus.state === 'download' && textModelSizeGb != null && <span className="text-xs text-lauda-inkSoft">~{formatGb(textModelSizeGb)} de download</span>}
-          {ollamaStatus.state !== 'ready' && <button type="button" className={buttonClass} onClick={() => setForm(old => ({ ...old, summarize: false, auto_title: false, ai_file_naming: false }))}>Continuar apenas com transcrição</button>}
+          {ollamaStatus.state !== 'ready' && <button type="button" className={buttonClass} onClick={() => setForm(old => ({ ...old, summarize: false, auto_title: false, ai_file_naming: false, subtitle_translation: null }))}>Continuar apenas com transcrição</button>}
           </div>
         </> : <p className="text-xs text-lauda-inkSoft">IA de texto desativada para este trabalho. A transcrição usa apenas o modelo Whisper.</p>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -490,14 +504,28 @@ export const JobPage: React.FC = () => {
           <Toggle label="Nome da pasta pelo assunto" checked={!!form.auto_title} onChange={value => update('auto_title', value)} hint="Ollama; usa o nome do arquivo se indisponível." />
           <Toggle label="Nomear arquivos com título gerado por IA (< 15 palavras)" checked={!!form.ai_file_naming} onChange={value => update('ai_file_naming', value)} hint="Gera nomes legíveis nos arquivos visíveis mantendo o original intacto." />
         </div>
-        <Field label="Estilo do resumo" hint="Orienta foco e estrutura de resumo, tópicos e itens de ação (ciente de falantes quando diarizado).">
-          <select aria-label="Estilo do resumo" className={`${fieldClass} sm:max-w-xs`} value={form.summary_style || 'executivo'} onChange={event => update('summary_style', event.target.value as SummaryStyle)}>
-            <option value="executivo">Resumo executivo</option>
-            <option value="ata">Ata de reunião</option>
-            <option value="aula">Aula / Estudo</option>
-          </select>
+        <Field label="Estilo do resumo" hint="Orienta foco e estrutura do resumo, dos tópicos e dos itens de ação. Crie os seus em Configurações > Resumo e IA.">
+          <SummaryStyleSelect label="Estilo do resumo" className="sm:max-w-xs" library={summaryTemplates.library} missing={form.summary_template}
+            value={styleChoice(form.summary_style, form.summary_template)}
+            onChange={value => { try { const next = resolveStyleChoice(value, summaryTemplates.library); setForm(old => ({ ...old, ...next })); } catch (error) { desktop.error(error); } }} />
         </Field>
-        {advanced && (form.summarize || form.auto_title || form.ai_file_naming) && ollamaFit?.warning && (
+        <Field label="Traduzir legendas depois de transcrever" hint="Usa a IA de texto e grava arquivos à parte, como nome.en.srt. As legendas originais não mudam.">
+          <div className="flex flex-wrap gap-2">
+            <select aria-label="Traduzir legendas depois de transcrever" className={`${fieldClass} sm:max-w-xs`} value={form.subtitle_translation?.language || ''}
+              onChange={event => update('subtitle_translation', event.target.value ? { language: event.target.value as TranslationLanguage, mode: form.subtitle_translation?.mode || 'translated' } : null)}>
+              <option value="">Não traduzir</option>
+              {Object.entries(TRANSLATION_LANGUAGES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+            </select>
+            {form.subtitle_translation && (
+              <select aria-label="Modo das legendas traduzidas" className={`${fieldClass} sm:max-w-xs`} value={form.subtitle_translation.mode}
+                onChange={event => update('subtitle_translation', { ...form.subtitle_translation!, mode: event.target.value as TranslationMode })}>
+                <option value="translated">Somente traduzido</option>
+                <option value="bilingual">Bilíngue (original + tradução)</option>
+              </select>
+            )}
+          </div>
+        </Field>
+        {advanced && wantsTextModel && ollamaFit?.warning && (
           <div role="status" data-testid="ollama-vram-warning" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-xs">
             <p className="min-w-0 flex-1 text-lauda-ink">Estimativa de memória (não confirma aceleração): {ollamaFit.warning}{ollamaRecs?.recommended_model ? ` Recomendado: ${ollamaRecs.recommended_model}.` : ''}</p>
             {desktop.navigate && <button type="button" className={buttonClass} onClick={() => desktop.openSettings ? desktop.openSettings('ollama') : desktop.navigate?.('settings')}>Escolher modelo compatível</button>}
@@ -512,6 +540,7 @@ export const JobPage: React.FC = () => {
         <Field label="Precisão numérica"><select className={fieldClass} value={form.compute_type} onChange={event => update('compute_type', event.target.value)}>{['auto','int8','int8_float16','int8_float32','float16','float32'].map(value => <option key={value}>{value}</option>)}</select></Field>
         <Field label="Inferência em lote" hint="0 usa o modo sequencial, com menor uso de memória."><input className={fieldClass} type="number" min={0} max={32} value={form.batch_size || 0} onChange={event => update('batch_size', Number(event.target.value))} /></Field>
         <Field label="Beam size"><input className={fieldClass} type="number" min={1} max={20} value={form.beam_size} onChange={event => update('beam_size', Number(event.target.value))} /></Field>
+        <Toggle label="Transcrever direto em inglês (Whisper)" checked={!!form.asr_translate} onChange={value => update('asr_translate', value)} hint={audioTranslationBlocked ? 'O modelo escolhido não traduz. Use tiny, base, small, medium ou large-v3.' : 'O texto no idioma falado não é gerado. Para ter os dois, use Traduzir legendas depois de transcrever.'} />
         <Toggle label="Segunda passada seletiva" checked={!!form.asr_second_pass} onChange={value => update('asr_second_pass', value)} hint="Revisa somente trechos suspeitos; compare as hipóteses na Transcrição. O texto original é preservado." />
         {form.asr_second_pass && <>
           <Field label="Modelo da segunda passada" hint="Precisa estar instalado; a revisão não baixa modelos."><select className={fieldClass} value={form.asr_review_model || ''} onChange={event => update('asr_review_model', event.target.value)}><option value="">Mesmo modelo, estratégia distinta</option>{models.map(model => <option key={model}>{model}</option>)}</select></Field>

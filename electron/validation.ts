@@ -3,10 +3,12 @@ import path from 'node:path';
 import { MAX_SPEAKER_HINTS, MAX_SPEAKER_HINT_LENGTH } from './speaker-hints.js';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
 import { parseProjectLibrary, parseProjectSnapshot, parseProjectTask } from './projects.js';
+import { parseSummaryTemplate, parseSummaryTemplateLibrary, parseSummaryTemplateTask } from './summary-templates.js';
+import { parseSubtitleTranslation, parseTranslationTask } from './subtitle-translation.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
 import { JOB_OUTCOMES } from './job-outcome.js';
 import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
-import type { DownloadLimitsConfig, HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, ModelKind, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
+import type { DownloadLimitsConfig, HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, ModelKind, OpenMediaStreamRequest, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkDeleteRequest, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
 import { formatLocalTimeOfDay, MAX_IDLE_MINUTES, normalizeDaysOfWeek, parseTimeOfDay } from './schedule-rules.js';
@@ -56,6 +58,10 @@ ALLOWED_OPTION_KEYS.add('asr_review_model');
 ALLOWED_OPTION_KEYS.add('asr_second_pass');
 ALLOWED_OPTION_KEYS.add('meeting_preset');
 ALLOWED_OPTION_KEYS.add('project_snapshot');
+ALLOWED_OPTION_KEYS.add('summary_template');
+ALLOWED_OPTION_KEYS.add('subtitle_translation');
+ALLOWED_OPTION_KEYS.add('asr_translate');
+OPTION_BOOLEANS.add('asr_translate');
 ALLOWED_OPTION_KEYS.add('speaker_hints');
 ALLOWED_OPTION_KEYS.add('output_plan');
 ALLOWED_OPTION_KEYS.add('video_style');
@@ -79,7 +85,7 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
 const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'outcome', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
-const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['start-ollama', 'backfill', 'benchmark', 'pull-model', 'install-model', 'uninstall-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'projects', 'rename-job', 'export-video-clip', 'map-topics', 'ask-transcript']);
+const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['start-ollama', 'backfill', 'benchmark', 'pull-model', 'install-model', 'uninstall-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'projects', 'rename-job', 'export-video-clip', 'map-topics', 'ask-transcript', 'summary-templates', 'regenerate-summary', 'translate-subtitles']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'start-ollama': new Set(),
   'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed', 'subtitle_preferences']),
@@ -95,6 +101,9 @@ const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'rename-job': new Set(['data_path', 'title', 'use_ai', 'options']),
   'export-video-clip': new Set(['data_path', 'subtitle_cues', 'name', 'output_dir', 'margin', 'burn_subtitles', 'video_style', 'density']),
   'map-topics': new Set(['topic_model', 'force', 'options', 'output_dir']),
+  'summary-templates': new Set(['operation', 'id', 'name', 'description', 'instructions']),
+  'regenerate-summary': new Set(['data_path', 'summary_style', 'summary_template']),
+  'translate-subtitles': new Set(['data_path', 'language', 'mode', 'formats']),
   'ask-transcript': new Set(['data_path', 'question', 'model', 'history']),
 };
 
@@ -243,6 +252,8 @@ export function parseOptions(value: unknown, partial = false, { allowOllamaHostR
   assertKnownKeys(data, ALLOWED_OPTION_KEYS, 'opções');
   if (data.meeting_preset != null) parseMeetingPreset(data.meeting_preset);
   if (data.project_snapshot != null) parseProjectSnapshot(data.project_snapshot);
+  if (data.summary_template != null) parseSummaryTemplate(data.summary_template);
+  if (data.subtitle_translation != null) parseSubtitleTranslation(data.subtitle_translation);
   if (data.speaker_hints !== undefined) parseSpeakerHints(data.speaker_hints);
   if (data.video_style != null) normalizeVideoStyle(data.video_style);
   if (data.output_plan != null) normalizeOutputPlan(data.output_plan, OPTION_ENUMS.subtitle_density.includes(data.subtitle_density) ? data.subtitle_density : 'equilibrada');
@@ -524,6 +535,7 @@ export function parseTaskEvent(value: unknown): Record<string, any> {
     parseBoolean(result.ok, 'result.ok');
     if (result.library !== undefined) parseVoiceLibrary(result.library);
     if (result.project_library !== undefined) parseProjectLibrary(result.project_library);
+    if (result.summary_template_library !== undefined) parseSummaryTemplateLibrary(result.summary_template_library);
   } else {
     assertKnownKeys(data, new Set(['t', 'message', 'kind']), 'erro de manutenção');
     if (data.message !== undefined) string(data.message, 'message', 100_000);
@@ -564,6 +576,13 @@ export function parseInfoResult(action: string, value: unknown): Record<string, 
   if (data.t === 'error') return data;
   if (action === 'voices') parseVoiceLibrary(data.library);
   if (action === 'projects') parseProjectLibrary(data.library);
+  if (action === 'summary-templates') parseSummaryTemplateLibrary(data.library);
+  if (action === 'search-remove') {
+    parseBoolean(data.ok, 'ok');
+    if (typeof data.removed !== 'number' || !Number.isInteger(data.removed) || data.removed < 0) {
+      throw new Error('Contagem inválida em search-remove.');
+    }
+  }
   if (action === 'video') return data;
   if (action === 'models') {
     if (!Array.isArray(data.models) || typeof data.available !== 'boolean') {
@@ -678,6 +697,19 @@ export function parseTaskPayload(action: unknown, rawPayload: unknown): { action
   if (typedAction === 'start-ollama') return { action: typedAction, payload: {} };
   if (typedAction === 'voice-profiles') return { action: typedAction, payload: parseVoiceTask(payload) };
   if (typedAction === 'projects') return { action: typedAction, payload: parseProjectTask(payload) };
+  if (typedAction === 'summary-templates') return { action: typedAction, payload: parseSummaryTemplateTask(payload) };
+  if (typedAction === 'translate-subtitles') {
+    return { action: typedAction, payload: { data_path: parseMediaStreamRequest(payload.data_path), ...parseTranslationTask(payload) } };
+  }
+  if (typedAction === 'regenerate-summary') {
+    const style = payload.summary_style ?? 'executivo';
+    if (!OPTION_ENUMS.summary_style.includes(style)) throw new Error('Estilo de resumo inválido.');
+    return { action: typedAction, payload: {
+      data_path: parseMediaStreamRequest(payload.data_path),
+      summary_style: style,
+      summary_template: payload.summary_template == null ? null : parseSummaryTemplate(payload.summary_template),
+    } };
+  }
 
   if (typedAction === 'ask-transcript') {
     const out: Record<string, unknown> = {
@@ -925,6 +957,71 @@ export function parseMediaStreamRequest(rawValue: unknown): string {
     throw new Error('Caminho inválido: esperado arquivo .data.json.');
   }
   return dataPath;
+}
+
+export function parseOpenMediaStreamRequest(rawValue: unknown): OpenMediaStreamRequest {
+  if (rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue) && 'artifactPath' in rawValue) {
+    const data = rawValue as Record<string, unknown>;
+    assertKnownKeys(data, new Set(['dataPath', 'artifactPath']), 'open-media-stream');
+    if (data.artifactPath !== undefined) {
+      const artifactPath = parseAbsolutePath(data.artifactPath, 'artifactPath');
+      if (!/\.legendado\.(mp4|mkv)$/i.test(artifactPath)) {
+        throw new Error('Caminho inválido: esperado vídeo legendado (.legendado.mp4 ou .legendado.mkv).');
+      }
+      const out: OpenMediaStreamRequest = { artifactPath };
+      if (data.dataPath !== undefined && data.dataPath !== '') {
+        out.dataPath = parseMediaStreamRequest(data.dataPath);
+      }
+      return out;
+    }
+  }
+  return { dataPath: parseMediaStreamRequest(rawValue) };
+}
+
+export function parseWorkDeleteRequest(rawValue: unknown): WorkDeleteRequest {
+  const data = object(rawValue, 'Pedido de exclusão de trabalho inválido.');
+  assertKnownKeys(
+    data,
+    new Set([
+      'workId',
+      'dataPath',
+      'artifactPaths',
+      'historyFinishedAt',
+      'historyInputPath',
+      'historyDataPath',
+      'historyReportPath',
+      'preserveOriginal',
+    ]),
+    'exclusão de trabalho',
+  );
+  const out: WorkDeleteRequest = {
+    workId: string(data.workId, 'workId', 4096, { nonEmpty: true, singleLine: true }),
+  };
+  if (data.dataPath !== undefined && data.dataPath !== '') {
+    out.dataPath = parseMediaStreamRequest(data.dataPath);
+  }
+  if (data.artifactPaths !== undefined) {
+    if (!Array.isArray(data.artifactPaths) || data.artifactPaths.length > 256) {
+      throw new Error('Lista de arquivos do trabalho inválida.');
+    }
+    out.artifactPaths = data.artifactPaths.map((entry, idx) => parseAbsolutePath(entry, `artifactPaths[${idx}]`));
+  }
+  if (data.historyFinishedAt !== undefined) {
+    out.historyFinishedAt = string(data.historyFinishedAt, 'historyFinishedAt', 128, { singleLine: true });
+  }
+  if (data.historyInputPath !== undefined) {
+    out.historyInputPath = string(data.historyInputPath, 'historyInputPath', 4096, { singleLine: true });
+  }
+  if (data.historyDataPath !== undefined) {
+    out.historyDataPath = string(data.historyDataPath, 'historyDataPath', 4096, { singleLine: true });
+  }
+  if (data.historyReportPath !== undefined) {
+    out.historyReportPath = string(data.historyReportPath, 'historyReportPath', 4096, { singleLine: true });
+  }
+  if (data.preserveOriginal !== undefined) {
+    out.preserveOriginal = parseBoolean(data.preserveOriginal, 'preserveOriginal');
+  }
+  return out;
 }
 
 export function parseOutputSummaryOptions(rawValue: unknown): { includeWords?: boolean; editor?: boolean } | undefined {

@@ -173,6 +173,7 @@ def build_turns(result: JobResult) -> dict[str, Any]:
         summary_payload = {
             "available": True,
             "style": result.summary.style or "executivo",
+            **({"template_name": result.summary.template_name} if result.summary.template_name else {}),
             "summary": (result.summary.summary or "").strip(),
             "topics": list(result.summary.topics),
             "action_items": list(result.summary.action_items),
@@ -258,6 +259,11 @@ def _doc_title(data: dict[str, Any]) -> str:
     return stem or raw_name
 
 
+def summary_heading(summary: dict[str, Any]) -> str:
+    """Título da seção: o nome do template do usuário ou o título de sempre."""
+    return str(summary.get("template_name") or "Resumo executivo")
+
+
 def _summary_block(data: dict[str, Any], include_summary: bool) -> dict[str, Any] | None:
     if not include_summary:
         return None
@@ -322,7 +328,7 @@ def render_txt(
             lines.append("Participantes: " + ", ".join(_speaker_label_with_stats(s) for s in data["speakers"]))
         lines.append("")
         if summary.get("summary"):
-            lines += ["RESUMO EXECUTIVO", str(summary["summary"]), ""]
+            lines += [summary_heading(summary).upper(), str(summary["summary"]), ""]
         if summary.get("topics"):
             lines += ["TÓPICOS PRINCIPAIS"] + [f"- {t}" for t in summary["topics"]] + [""]
         if summary.get("action_items"):
@@ -360,7 +366,7 @@ def render_md(
             f"- {_md_escape(_speaker_label_with_stats(s))}" for s in data["speakers"]
         ] + [""]
     if summary is not None:
-        out += ["## Resumo executivo", ""]
+        out += [f"## {_md_escape(summary_heading(summary))}", ""]
         if summary.get("summary"):
             out += [_md_escape(str(summary["summary"])), ""]
         if summary.get("topics"):
@@ -503,7 +509,7 @@ def render_docx(
         blocks.append('<w:p><w:pPr><w:spacing w:after="80"/></w:pPr></w:p>')
 
     if summary is not None:
-        blocks.append(_docx_heading("Resumo executivo", "Heading1"))
+        blocks.append(_docx_heading(summary_heading(summary), "Heading1"))
         if summary.get("summary"):
             for para in str(summary["summary"]).split("\n"):
                 if para.strip():

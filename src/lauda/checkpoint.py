@@ -91,6 +91,8 @@ def options_fingerprint(options: JobOptions) -> str:
         relevant["meeting_preset"] = options.meeting_preset
     if options.project_snapshot is not None:
         relevant["project_snapshot"] = options.project_snapshot
+    if options.asr_translate:
+        relevant["asr_translate"] = True
     if options.asr_second_pass:
         relevant.update(
             asr_second_pass=True, asr_review_model=options.asr_review_model,

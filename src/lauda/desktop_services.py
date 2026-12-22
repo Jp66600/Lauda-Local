@@ -296,6 +296,18 @@ def rename_job(payload: dict, *, cancel: threading.Event | None = None) -> dict:
                 seen_sources.add(old_file.resolve())
                 renames.append((old_file, new_file, key, out_key))
 
+            for out_key, raw_file in result.outputs.items():
+                old_file = Path(raw_file)
+                # `<nome>.en.srt` acompanha o novo nome do trabalho.
+                if not out_key.startswith("translation.") or not old_file.is_file() or not old_file.name.startswith(f"{paths.effective_file_stem}."):
+                    continue
+                new_file = old_file.with_name(new_file_stem + old_file.name[len(paths.effective_file_stem):])
+                if old_file == new_file:
+                    continue
+                if new_file.exists():
+                    raise ValueError(f"Já existe um arquivo com o nome {new_file.name}.")
+                renames.append((old_file, new_file, out_key, out_key))
+
             for old_file, new_file, key, out_key in renames:
                 old_file.replace(new_file)
                 if key != "data.json":
@@ -324,7 +336,7 @@ def rename_job(payload: dict, *, cancel: threading.Event | None = None) -> dict:
 
         if "zip" in result.outputs or new_paths.archive.is_file():
             plan = output_plan.plan_of_effective_options(result.processing.effective_options)
-            members = output_plan.archive_members(new_paths, plan, result.deliveries) if result.deliveries else None
+            members = output_plan.archive_members(new_paths, plan, result.deliveries, result.outputs) if result.deliveries else None
             archive.write_archive(new_paths, members)
 
         archive._ZIPS.pop(str(data_path), None)
@@ -353,7 +365,24 @@ def run_task(action: str, payload: dict, *, cancel: threading.Event | None = Non
         from .ask_transcript import ask_transcript
 
         _progress("Consultando trechos da transcrição...", None)
-        return ask_transcript(payload, cancel=cancel)
+        return ask_transcript(
+            payload,
+            cancel=cancel,
+            progress=lambda message: _progress(message, None),
+        )
+    if action == "regenerate-summary":
+        from .summary_regen import regenerate_summary
+
+        return regenerate_summary(payload, cancel=cancel, progress=lambda message: _progress(message, None))
+    if action == "translate-subtitles":
+        from .translate import translate_work
+
+        return translate_work(payload, cancel=cancel, progress=_progress)
+    if action == "summary-templates":
+        from .summary_templates import run_template_task
+
+        _progress("Atualizando templates de resumo...")
+        return run_template_task(payload)
     if action == "rename-job":
         return rename_job(payload, cancel=cancel)
     if action == "voice-profiles":

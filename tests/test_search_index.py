@@ -217,3 +217,62 @@ def test_busca_fts5_abaixo_de_200ms_entre_multiplos_trabalhos(tmp_path: Path):
     assert res["hits"][0]["start"] == 60.0
     assert res["elapsed_ms"] < 200.0
     assert wall_ms < 200.0
+
+
+def test_remove_works_from_index_e_topic_map_imediatamente(tmp_path: Path):
+    from lauda import topic_mapper
+
+    out = tmp_path / "saida"
+    db = tmp_path / "profile" / "search_index.sqlite3"
+    tmap = tmp_path / "profile" / "topic_map.json"
+    dp1 = _write_work(
+        out / "Trabalho_A",
+        "a",
+        title="Reunião Alfa",
+        date_iso="2026-12-10T10:00:00-03:00",
+        segments=[{"id": 0, "start": 1.0, "end": 3.0, "speaker": "Ana", "text": "Assunto exclusivo Alfa."}],
+    )
+    dp2 = _write_work(
+        out / "Trabalho_B",
+        "b",
+        title="Reunião Beta",
+        date_iso="2026-12-11T10:00:00-03:00",
+        segments=[{"id": 0, "start": 1.0, "end": 3.0, "speaker": "Bia", "text": "Assunto exclusivo Beta."}],
+    )
+    tmap.parent.mkdir(parents=True, exist_ok=True)
+    tmap.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "model": "qwen3:8b",
+                "updated_at": "2026-12-12T00:00:00Z",
+                "works": {
+                    str(dp1): {"topics": [{"topic": "Alfa", "anchor_keyword": None, "summary": "Resumo Alfa"}]},
+                    str(dp2): {"topics": [{"topic": "Beta", "anchor_keyword": None, "summary": "Resumo Beta"}]},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    search_index.sync_index([out], db_path=db, include_history=False)
+    rem = search_index.remove_works_from_index(
+        data_paths=[str(dp1)],
+        output_dirs=[str(out / "Trabalho_A")],
+        db_path=db,
+    )
+    assert rem == {"ok": True, "removed": 1}
+    removed_topics = topic_mapper.remove_works_from_topic_map(
+        data_paths=[str(dp1)],
+        output_dirs=[str(out / "Trabalho_A")],
+        map_path=tmap,
+    )
+    assert removed_topics == 1
+
+    # Mesmo com refresh=False, o trabalho removido não aparece mais na busca.
+    res_a = search_index.search_works("Alfa", roots=[out], refresh=False, db_path=db, include_history=False)
+    res_b = search_index.search_works("Beta", roots=[out], refresh=False, db_path=db, include_history=False)
+    assert res_a["hits"] == []
+    assert [h["data_path"] for h in res_b["hits"]] == [str(dp2)]
+    saved_map = json.loads(tmap.read_text(encoding="utf-8"))
+    assert list(saved_map["works"].keys()) == [str(dp2)]

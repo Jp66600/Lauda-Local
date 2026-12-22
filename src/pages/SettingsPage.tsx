@@ -3,6 +3,7 @@ import { WatchFoldersPanel } from '../components/WatchFoldersPanel';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { VoiceProfilesPanel } from '../components/VoiceProfilesPanel';
 import { ProjectsPanel } from '../components/ProjectsPanel';
+import { SummaryTemplatesPanel } from '../components/SummaryTemplatesPanel';
 import { ModelsManagerPanel } from '../components/ModelsManagerPanel';
 import { RefreshCw, Download, Save, Trash2 } from 'lucide-react';
 import type { ThinkLevel, Preferences, JobOptions, DownloadLimitsConfig } from '../types';
@@ -321,6 +322,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void; initi
         <div className="border-t border-lauda-line pt-4"><Field label="Baixar outro modelo para resumos e IA" inputId={downloadId} hintId={downloadHintId} hint="Baixa o modelo informado para uso nos resumos, títulos e perguntas. Nenhum arquivo de áudio ou vídeo é enviado."><div className="flex gap-2"><input id={downloadId} aria-label="Modelo para baixar" aria-describedby={downloadHintId} className={fieldClass} value={download} onChange={event => setDownload(event.target.value)} /><button type="button" className={buttonClass} disabled={!canOperateOllama || checking || !download.trim() || !!desktop.task || !!desktop.queue.activeId || desktop.queue.running} onClick={() => void pullModel(download)}><Download aria-hidden="true" size={14} />Baixar modelo</button></div></Field></div>
         </>}
       </fieldset>
+      {activeTab === 1 && <div className="mt-4"><SummaryTemplatesPanel /></div>}
     </div>
     <div {...panelProps(2)}>
       {activeTab === 2 && (

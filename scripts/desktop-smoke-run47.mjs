@@ -30,6 +30,7 @@ export async function checkRun47({ temporary, media, launch, connect, terminateT
   }
   try {
     await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Configurações').click()`);
+    await wait(() => ui(`Boolean([...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === 'Pastas monitoradas'))`), 'aba Pastas monitoradas');
     await ui(`[...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === 'Pastas monitoradas').click()`);
     await wait(() => ui(`Boolean(${panel}) && [...${panel}.querySelectorAll('option')].some(o => o.value === ${JSON.stringify(project.id)})`), 'painel e projeto');
     await field('Pasta de entrada', input);

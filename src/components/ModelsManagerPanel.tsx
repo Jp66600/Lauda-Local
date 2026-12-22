@@ -883,7 +883,7 @@ export const ModelsManagerPanel: React.FC<ModelsManagerPanelProps> = ({
       <section className={cardClass} aria-label="Limitação e tratamento de downloads">
         <details className="group">
           <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 rounded-lg focus-visible:outline-none">
-            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <div className="flex min-w-0 flex-1 basis-60 items-start gap-2.5">
               <SlidersHorizontal aria-hidden="true" size={16} className="mt-0.5 shrink-0 text-lauda-inkSoft" />
               <div className="min-w-0 space-y-0.5">
                 <span className="block text-sm font-bold text-lauda-ink">

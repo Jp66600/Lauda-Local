@@ -20,8 +20,18 @@ import { checkRun64 } from './desktop-smoke-run64.mjs';
 import { checkRun65 } from './desktop-smoke-run65.mjs';
 import { checkRun67 } from './desktop-smoke-run67.mjs';
 import { checkRun69 } from './desktop-smoke-run69.mjs';
+import { checkRun70 } from './desktop-smoke-run70.mjs';
+import { checkRun71 } from './desktop-smoke-run71.mjs';
+import { checkRun73 } from './desktop-smoke-run73.mjs';
+import { checkRun74 } from './desktop-smoke-run74.mjs';
 import { checkRun59 } from './desktop-smoke-run59.mjs';
 
+async function waitLazyPageReady(ui) {
+  for (let i = 0; i < 100; i++) {
+    if (await ui(`!document.querySelector('[data-testid="page-loading-fallback"]')`)) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
 async function openSection(ui, label) {
   const section = { 'Relatório': 'Visão geral e Resumo', 'Transcrição': 'Transcrição', 'Legendas': 'Legendas' }[label];
   if (section) {
@@ -34,9 +44,16 @@ async function openSection(ui, label) {
   } else if (label === 'Arquivos') {
     await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.textContent.trim() === 'Configurações').click()`);
     await openSettingsTab(ui, 'Manutenção e Dados');
-  } else await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label === 'Log' ? 'Logs' : label)}).click()`);
+  } else {
+    await ui(`[...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label === 'Log' ? 'Logs' : label)}).click()`);
+    await waitLazyPageReady(ui);
+  }
 }
 async function openSettingsTab(ui, label) {
+  for (let i = 0; i < 100; i++) {
+    if (await ui(`Boolean([...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === ${JSON.stringify(label)}))`)) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
   await ui(`[...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
 }
 // Real renderer -> preload -> IPC -> supervisor -> Python pipeline, no models.
@@ -104,7 +121,7 @@ const run41 = process.argv.includes('--run41');
 const run42 = process.argv.includes('--run42');
 const run52 = process.argv.includes('--run52');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52 || process.argv.includes('--run59') || process.argv.includes('--run60') || process.argv.includes('--run61') || process.argv.includes('--run62') || process.argv.includes('--run63') || process.argv.includes('--run64') || process.argv.includes('--run65') || process.argv.includes('--run67') || process.argv.includes('--run69');
+const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52 || process.argv.includes('--run59') || process.argv.includes('--run60') || process.argv.includes('--run61') || process.argv.includes('--run62') || process.argv.includes('--run63') || process.argv.includes('--run64') || process.argv.includes('--run65') || process.argv.includes('--run67') || process.argv.includes('--run69') || process.argv.includes('--run70') || process.argv.includes('--run71') || process.argv.includes('--run73') || process.argv.includes('--run74');
 const deadline = Date.now() + (process.argv.includes('--run53') ? 360000 : run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -257,6 +274,10 @@ if (process.argv.includes('--run64')) report.run64 = await checkRun64({ temporar
 if (process.argv.includes('--run65')) report.run65 = await checkRun65({ temporary, launch, connect, connectSocket, terminateTree, until });
 if (process.argv.includes('--run67')) report.run67 = await checkRun67({ temporary, media, ffmpeg, launch, connect, connectSocket, terminateTree, until });
 if (process.argv.includes('--run69')) report.run69 = await checkRun69({ temporary, media, launch, connect, connectSocket, terminateTree, until, userData });
+if (process.argv.includes('--run70')) report.run70 = await checkRun70({ temporary, launch, connect, terminateTree, until, python, userData });
+if (process.argv.includes('--run71')) report.run71 = await checkRun71({ temporary, launch, connect, terminateTree, until, python });
+if (process.argv.includes('--run73')) report.run73 = await checkRun73({ temporary, media, launch, connect, terminateTree, until, userData });
+if (process.argv.includes('--run74')) report.run74 = await checkRun74({ temporary, ffmpeg, launch, connect, terminateTree, python });
 if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
@@ -1752,7 +1773,7 @@ if ctrl and any(a.endswith('request.json') for a in sys.argv) and 'run' in sys.a
     await ui19(`[...document.querySelectorAll('li[data-queue-id] details summary')].find(s => s.textContent.includes('Detalhes')).click()`);
     await wait19(() => ui19(`document.body.innerText.includes('Opções capturadas:') && document.body.innerText.includes('modelo tiny')`), 'captured options');
     await ui19(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Configurações').click()`);
-    await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Configurações'`), 'open settings');
+    await wait19(() => ui19(`document.querySelector('header h2')?.textContent === 'Configurações' && !document.querySelector('[data-testid="page-loading-fallback"]')`), 'open settings');
     await ui19(`[...document.querySelectorAll('label')].find(b => b.textContent === 'Criar ZIP das entregas por padrão').control.click()`);
     await ui19(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Salvar configurações').click()`);
     await wait19(() => ui19(`document.body.innerText.includes('Configurações salvas.') && document.body.innerText.includes('novos arquivos adicionados') && document.body.innerText.includes('mantêm as opções capturadas ao entrar')`), 'settings message');
@@ -2840,7 +2861,7 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
     const nav30 = async (label, title) => {
       await openSection(ui30, label);
       title = ['Relatório', 'Transcrição', 'Legendas'].includes(label) ? 'Resultados' : label === 'Novo trabalho' ? 'Novo trabalho' : title;
-      await wait30(() => ui30(`document.querySelector('header h2')?.textContent === ${JSON.stringify(title)}`), `página ${title}`);
+      await wait30(() => ui30(`document.querySelector('header h2')?.textContent === ${JSON.stringify(title)} && !document.querySelector('[data-testid="page-loading-fallback"]')`), `página ${title}`);
     };
 
     console.error('[run30] step 1: pessoas por teclado e exclusão com <dialog>');

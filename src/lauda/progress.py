@@ -25,6 +25,7 @@ _BASE_WEIGHTS: dict[str, float] = {
     "visual": 0.04,
     "summarize": 0.10,
     "title": 0.03,
+    "translation": 0.12,
     "render": 0.03,
     "video": 0.22,
 }
@@ -172,6 +173,8 @@ class StageScale:
             weights["summarize"] = _BASE_WEIGHTS["summarize"]
         if options.auto_title or options.ai_file_naming:
             weights["title"] = _BASE_WEIGHTS["title"]
+        if options.subtitle_translation is not None:
+            weights["translation"] = _BASE_WEIGHTS["translation"]
         weights["render"] = _BASE_WEIGHTS["render"]
         if wants_video:
             weights["video"] = _BASE_WEIGHTS["video"]

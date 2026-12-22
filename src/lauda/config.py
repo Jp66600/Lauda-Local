@@ -95,6 +95,12 @@ class JobOptions:
     visual: bool = False
     summarize: bool = False
     summary_style: str = "executivo"
+    #: Cópia do template do usuário; quando presente, substitui o estilo embutido.
+    summary_template: dict | None = None
+    #: Traduz as legendas depois da transcrição: {"language", "mode"}.
+    subtitle_translation: dict | None = None
+    #: Tarefa `translate` do Whisper: a transcrição já sai em inglês.
+    asr_translate: bool = False
     #: Nome da pasta do trabalho pelo assunto (Ollama). Desligado na biblioteca
     #: e nos testes; o app e a CLI ligam.
     auto_title: bool = False
@@ -216,6 +222,14 @@ class JobOptions:
             from .projects import validate_snapshot as validate_project_snapshot
 
             self.project_snapshot = validate_project_snapshot(self.project_snapshot)
+        if self.summary_template is not None:
+            from .summary_templates import validate_template
+
+            self.summary_template = validate_template(self.summary_template)
+        if self.subtitle_translation is not None:
+            from .translate import validate_request
+
+            self.subtitle_translation = validate_request(self.subtitle_translation)
         if self.video_style is not None:
             from .video_subtitle import normalize_video_style
 
@@ -299,7 +313,7 @@ class JobOptions:
             "vad", "word_timestamps", "write_txt", "write_transcript",
             "write_json", "write_srt", "write_vtt", "condition_on_previous_text",
             "ollama_allow_fallback", "ollama_unload", "ollama_autostart",
-            "asr_second_pass", "retry_outputs", "retry_video",
+            "asr_second_pass", "retry_outputs", "retry_video", "asr_translate",
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Booleano inválido: {name}")

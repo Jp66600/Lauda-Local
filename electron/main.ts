@@ -10,7 +10,9 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { groupOutputWorks, historyItems, hydrateWorkProjectsAsync, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
 import { extractAudioClip, resolveMediaSourceForData } from './audio-clip.js';
-import { isKnownWorkDataPath, MediaStreamServer } from './media-stream.js';
+import { isKnownWorkArtifactPath, isKnownWorkDataPath, MediaStreamServer } from './media-stream.js';
+import { buildWorkDeletePlan, executeWorkDelete } from './work-delete.js';
+import { clearAskHistory, readAskHistory } from './ask-history.js';
 import {
   applyHistoryRetention,
   buildHistoryImportPreview,
@@ -48,6 +50,7 @@ import {
   parseLogExportRequest,
   parseMediaPaths,
   parseMediaStreamRequest,
+  parseOpenMediaStreamRequest,
   parseOptions,
   parseOutputFilesOptions,
   parseOutputSummaryOptions,
@@ -62,6 +65,7 @@ import {
   parseGlobalSearchRequest,
   parseUpdateSpeakersPayload,
   parseVideoActionPayload,
+  parseWorkDeleteRequest,
 } from './validation.js';
 import { buildCompletionNotificationPayload, pickResultTarget, resolveTaskbarProgress } from './taskbar-progress.js';
 import { JobQueue } from './jobs.js';
@@ -591,7 +595,7 @@ async function handleLaunchMedia(argv: readonly string[], workingDirectory?: str
 async function info(action: string, overrides: Record<string, any> = {}) {
   let value: any = null;
   const saved = prefs();
-  const payload = action === 'video' || action === 'search' || action === 'topic-map'
+  const payload = action === 'video' || action === 'search' || action === 'topic-map' || action === 'search-remove'
     ? overrides
     : { ...saved.options, limits: saved.limits, ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}), ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}), ...overrides };
   const worker = startBackend(action, payload, event => { value = event; });
@@ -602,7 +606,7 @@ async function info(action: string, overrides: Record<string, any> = {}) {
 async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>): Promise<TaskResult> {
   const { action, payload: validatedPayload } = parseTaskPayload(rawAction, rawPayload);
   idle();
-  const usesWorkSubtitles = action === 'ask-transcript' || action === 'export-video-clip' || (action === 'edit-transcript' && validatedPayload.subtitle_cues);
+  const usesWorkSubtitles = action === 'ask-transcript' || action === 'regenerate-summary' || action === 'translate-subtitles' || action === 'export-video-clip' || (action === 'edit-transcript' && validatedPayload.subtitle_cues);
   if (usesWorkSubtitles && !isKnownWorkDataPath(String(validatedPayload.data_path), collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
   let payload = validatedPayload;
   maintenance = true;
@@ -629,7 +633,7 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
       if (!plan) throw new Error('Gere uma prévia nesta sessão antes de aplicar.');
       payload = { plan };
     }
-    if (action === 'ask-transcript' || (action === 'rename-job' && payload.use_ai)) {
+    if (action === 'ask-transcript' || action === 'regenerate-summary' || action === 'translate-subtitles' || (action === 'rename-job' && payload.use_ai)) {
       const saved = prefs();
       payload = {
         ...payload,
@@ -1179,8 +1183,16 @@ handle('read-audio-clip', raw => {
   return extractAudioClip(req.dataPath, req.start, req.end, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
 });
 handle('open-media-stream', async raw => {
-  const dataPath = parseMediaStreamRequest(raw);
-  if (!isKnownWorkDataPath(dataPath, collectKnownWorkRoots())) {
+  const req = parseOpenMediaStreamRequest(raw);
+  const knownRoots = collectKnownWorkRoots();
+  if (req.artifactPath) {
+    if (!isKnownWorkArtifactPath(req.artifactPath, knownRoots, req.dataPath)) {
+      throw new Error('Acesso negado: o vídeo legendado não pertence a um trabalho conhecido.');
+    }
+    return mediaStreamServer.registerMedia(req.artifactPath);
+  }
+  const dataPath = req.dataPath!;
+  if (!isKnownWorkDataPath(dataPath, knownRoots)) {
     throw new Error('Acesso negado: o arquivo não pertence a um trabalho conhecido.');
   }
   const mediaPath = await resolveMediaSourceForData(dataPath);
@@ -1188,6 +1200,47 @@ handle('open-media-stream', async raw => {
     return { ok: false, error: 'Arquivo de mídia original não encontrado no disco.' };
   }
   return mediaStreamServer.registerMedia(mediaPath);
+});
+handle('preview-delete-work', raw => {
+  const req = parseWorkDeleteRequest(raw);
+  const plan = buildWorkDeletePlan(req, collectKnownWorkRoots(), historyItems(readJson(HISTORY_PATH, [])));
+  return {
+    workId: plan.workId,
+    title: plan.title,
+    targetKind: plan.targetKind,
+    trashPaths: plan.trashPaths,
+    embeddedOriginal: plan.embeddedOriginal,
+    externalOriginalPath: plan.externalOriginalPath,
+  };
+});
+handle('delete-work', async raw => {
+  const req = parseWorkDeleteRequest(raw);
+  return executeWorkDelete(req, {
+    knownRoots: collectKnownWorkRoots(),
+    historyEntries: historyItems(readJson(HISTORY_PATH, [])),
+    activeQueueItems: queue.snapshot().items,
+    trashItem: targetPath => shell.trashItem(targetPath),
+    unregisterMediaPath: targetPath => mediaStreamServer.unregisterPath(targetPath),
+    updateHistory: updater => updateJson(HISTORY_PATH, [], updater),
+    removeFromSearchIndex: async (dataPaths, outputDirs) => {
+      const res = await info('search-remove', { data_paths: dataPaths, output_dirs: outputDirs });
+      return typeof res?.removed === 'number' ? res.removed : 0;
+    },
+  });
+});
+handle('get-ask-history', raw => {
+  const dataPath = parseMediaStreamRequest(raw);
+  if (!isKnownWorkDataPath(dataPath, collectKnownWorkRoots())) {
+    throw new Error('Selecione um trabalho conhecido.');
+  }
+  return readAskHistory(dataPath);
+});
+handle('clear-ask-history', raw => {
+  const dataPath = parseMediaStreamRequest(raw);
+  if (!isKnownWorkDataPath(dataPath, collectKnownWorkRoots())) {
+    throw new Error('Selecione um trabalho conhecido.');
+  }
+  return clearAskHistory(dataPath);
 });
 handle('read-file', file => fs.promises.readFile(absolute(file), 'utf8'));
 handle('open-path', async file => (await shell.openPath(absolute(file))) === '');
@@ -1261,6 +1314,7 @@ handle('run-task', task);
 handle('open-ollama-download', () => shell.openExternal('https://ollama.com/download'));
 handle('get-voice-profiles', async () => (await info('voices')).library);
 handle('get-projects', async () => (await info('projects')).library);
+handle('get-summary-templates', async () => (await info('summary-templates')).library);
 handle('global-search', async raw => {
   const req = parseGlobalSearchRequest(raw);
   const extraRoot = typeof req.output_dir === 'string' && req.output_dir ? [req.output_dir] : [];
@@ -1316,7 +1370,7 @@ handle('video-action', async raw => {
 });
 handle('cancel-task', () => {
   if (taskWorker?.action === 'export-video-clip') return taskWorker.worker.requestCancel();
-  if (taskWorker && (taskWorker.action === 'start-ollama' || taskWorker.action === 'install-model' || taskWorker.action === 'pull-model' || taskWorker.action === 'uninstall-model' || taskWorker.action === 'rename-job' || taskWorker.action === 'plan-migration' || taskWorker.action === 'map-topics' || taskWorker.action === 'ask-transcript')) {
+  if (taskWorker && (taskWorker.action === 'start-ollama' || taskWorker.action === 'install-model' || taskWorker.action === 'pull-model' || taskWorker.action === 'uninstall-model' || taskWorker.action === 'rename-job' || taskWorker.action === 'plan-migration' || taskWorker.action === 'map-topics' || taskWorker.action === 'ask-transcript' || taskWorker.action === 'regenerate-summary' || taskWorker.action === 'translate-subtitles')) {
     const activeWorker = taskWorker;
     activeWorker.cancelled = true;
     activeWorker.worker.requestCancel();

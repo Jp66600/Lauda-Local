@@ -50,7 +50,7 @@ export function describeQueueState(queue: QueueState): QueueStateDescription {
   const controlState = resolveControlState(queue, active?.status);
 
   const activeHint = active
-    ? ['summarize', 'title'].includes(active.stage)
+    ? ['summarize', 'title', 'translation'].includes(active.stage)
       ? 'Ollama executa no servidor: pausar bloqueia os próximos arquivos, enquanto esta etapa continua até o prazo. Cancelar encerra o worker local; a parada no servidor não é confirmada.'
       : active.status === 'paused'
         ? 'Worker congelado em memória (o modelo continua carregado). Fechar o aplicativo cancela este processo e recorre aos checkpoints salvos em disco.'
@@ -240,6 +240,8 @@ export function formatCapturedOptions(options: JobOptions): string {
   if (options.language && options.language !== 'auto') parts.push(`idioma ${options.language}`);
   if (options.diarize) parts.push('diarização');
   if (options.summarize) parts.push(options.ollama_model ? `resumo (${options.ollama_model})` : 'resumo');
+  if (options.asr_translate) parts.push('áudio direto para inglês');
+  if (options.subtitle_translation) parts.push(`legendas em ${options.subtitle_translation.language}${options.subtitle_translation.mode === 'bilingual' ? ' (bilíngue)' : ''}`);
   if (options.auto_title || options.ai_file_naming) parts.push(!options.summarize && options.ollama_model ? `título (${options.ollama_model})` : 'título');
   if (options.limits) parts.push(`CPU ${options.limits.cpu_percent}% / GPU ${options.limits.gpu_percent}%`);
   if (options.speaker_hints?.length) parts.push(`${options.speaker_hints.length} falante(s) esperados`);
@@ -277,6 +279,7 @@ export function buildStageSteps(options: JobOptions | undefined, activeStage: st
     steps.push({ key: 'asr', label: 'Transcrição' });
     if (options?.diarize) steps.push({ key: 'diarize', label: 'Falantes' });
     if (options?.summarize || options?.auto_title || options?.ai_file_naming) steps.push({ key: 'summarize', label: 'Resumo' });
+    else if (options?.subtitle_translation) steps.push({ key: 'summarize', label: 'Tradução' });
     steps.push({ key: 'outputs', label: 'Saídas' });
   }
 
@@ -284,7 +287,7 @@ export function buildStageSteps(options: JobOptions | undefined, activeStage: st
   if (['probe', 'extract', 'vad'].includes(activeStage)) activeKey = 'audio';
   else if (['asr', 'asr_review', 'align'].includes(activeStage)) activeKey = 'asr';
   else if (activeStage === 'diarize') activeKey = 'diarize';
-  else if (['summarize', 'title'].includes(activeStage)) activeKey = 'summarize';
+  else if (['summarize', 'title', 'translation'].includes(activeStage)) activeKey = 'summarize';
   else if (['visual', 'render', 'video'].includes(activeStage)) activeKey = 'outputs';
 
   const activeIdx = Math.max(0, steps.findIndex(step => step.key === activeKey));
@@ -299,7 +302,7 @@ export function deriveEngineLabel(item?: QueueItem): string {
   if (item.progressMeta?.engine_label) return item.progressMeta.engine_label;
   const opts = item.options;
   if (!opts) return '';
-  if (['summarize', 'title'].includes(item.stage) && opts.ollama_model) return `Ollama · ${opts.ollama_model}`;
+  if (['summarize', 'title', 'translation'].includes(item.stage) && opts.ollama_model) return `Ollama · ${opts.ollama_model}`;
   if (opts.processing_profile === 'cpu_only' || opts.device === 'cpu') {
     return opts.cpu_threads ? `CPU · ${opts.cpu_threads} threads` : 'CPU';
   }

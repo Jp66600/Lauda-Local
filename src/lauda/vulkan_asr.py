@@ -191,6 +191,8 @@ def transcribe(wav_path: Path, options: JobOptions, choice: RuntimeChoice, *, pr
                     "-bs", str(options.beam_size), "-tp", str(options.temperature), "-nfa"]
             if not options.condition_on_previous_text:
                 args.extend(["-mc", "0"])
+            if options.asr_translate:
+                args.append("-tr")
             if options.effective_initial_prompt:
                 args.extend(["--prompt", options.effective_initial_prompt])
             # Sem `-ml 1 -sow`: isso faria de cada palavra um segmento e a

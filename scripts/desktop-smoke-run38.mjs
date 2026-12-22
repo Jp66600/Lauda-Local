@@ -206,7 +206,7 @@ export async function checkRun38({ temporary, launch, connect, connectSocket, te
     await wait(() => main(`globalThis.run38Opened === ${JSON.stringify(jobDir)}`), 'Abrir pasta do trabalho abre a pasta direta');
     await main(`(() => { const shell = process.getBuiltinModule('module').createRequire(process.cwd() + '/package.json')('electron').shell; shell.openPath = globalThis.run38OrigOpen; })()`);
 
-    await ui(`[...document.querySelectorAll('summary')].find(s => s.textContent.includes('Renomear arquivos')).click()`);
+    await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Renomear').click()`);
     await ui(`(() => { const el = document.querySelector('input[aria-label="Novo título do trabalho"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'Planejamento Q1 Dashfull'); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Aplicar título').click()`);
     await wait(() => ui(`document.body.innerText.includes('Título atualizado: Planejamento Q1 Dashfull')`), 'título aplicado no Hub');

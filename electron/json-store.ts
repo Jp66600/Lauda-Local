@@ -30,7 +30,7 @@ function atomic(file: string, value: unknown) {
     fs.renameSync(temporary, file);
   } finally { fs.rmSync(temporary, { force: true }); }
 }
-function locked<T>(file: string, action: () => T): T {
+export function locked<T>(file: string, action: () => T): T {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`, deadline = Date.now() + 5000;
   let epermRetries = 0;

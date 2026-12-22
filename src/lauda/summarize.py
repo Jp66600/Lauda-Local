@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 from . import inference, ollama_runtime
 from .config import JobOptions
+from .summary_templates import CUSTOM_STYLE
 from .types import JobResult, SummaryInfo
 
 log = logging.getLogger("lauda.summarize")
@@ -328,6 +329,7 @@ def _chat(
     *,
     think: bool | None = None,
     timeout: float | None = None,
+    system: str | None = None,
 ) -> str:
     """Uma rodada de chat com o modelo local. Devolve o conteúdo bruto.
 
@@ -360,7 +362,7 @@ def _chat(
         "format": "json",
         "options": {"temperature": 0.2},
         "messages": [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": system or _SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ],
     }
@@ -391,7 +393,9 @@ def _chat(
                 corpo["think"] = _think_value(options.ollama_think if think is None else "off", candidate) if think is not True else True
                 request = urllib.request.Request(url, data=json.dumps(corpo).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
                 budget = inference.remaining(timeout or options.ollama_timeout or (_THINK_TIMEOUT if reasoning else _GENERATE_TIMEOUT))
-                payload = inference.bounded_json(request, budget)
+                cancel = (current or {}).get("cancel")
+                # Sem cancelamento, a chamada fica igual à de sempre.
+                payload = inference.bounded_json(request, budget, cancel=cancel) if cancel is not None else inference.bounded_json(request, budget)
                 content = (payload.get("message") or {}).get("content", "")
                 if not isinstance(content, str) or not content.strip():
                     raise ValueError("Resposta de inferência vazia")
@@ -545,6 +549,13 @@ def summarize_transcript(
 
         style = getattr(options, "summary_style", "executivo") or "executivo"
         style_hint = _STYLE_INSTRUCTIONS.get(style, _STYLE_INSTRUCTIONS["executivo"])
+        template = options.summary_template
+        if template is not None:
+            style = CUSTOM_STYLE
+            style_hint = (
+                f"Siga as instruções do template de resumo '{template['name']}', escritas pelo usuário, "
+                f"no conteúdo dos campos e sem mudar o formato JSON:\n{template['instructions']}\n"
+            )
         has_speaker_tags = bool(options.diarize or _SPEAKER_LINE_RE.search(text))
         speaker_hint = (
             " A transcrição inclui horários e falantes: identifique quem disse, decidiu ou assumiu cada ponto."
@@ -653,6 +664,7 @@ def summarize_transcript(
             action_items=_as_list(data.get("acoes")),
             quotes=_as_list(data.get("citacoes")),
             style=style,
+            template_name=template["name"] if template is not None else None,
         )
     finally:
         stop_ollama(proc)

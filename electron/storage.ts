@@ -6,6 +6,7 @@ import path from 'node:path';
 import { dataTranscriptionFailure } from './job-outcome.js';
 import { parseVoiceMatches } from './voices.js';
 import { parseProjectMentions, parseProjectSnapshot } from './projects.js';
+import { readTranslationStatus, withoutLanguageSuffix } from './subtitle-translation.js';
 import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment, OutputSpeechWord, OutputWork, HistoryItem } from './contracts.js';
 
 const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i;
@@ -17,6 +18,11 @@ function isOutputFile(name: string): boolean {
 /** Cache do Editor de vídeo (forma de onda e miniaturas) é interno, não um resultado. */
 function isInternalCacheDir(parent: string, name: string): boolean {
   return name.toLowerCase() === 'timeline' && path.basename(parent).toLowerCase() === '.lauda';
+}
+
+/** Histórico do "Pergunte à Transcrição" em `.lauda/` é estado interno da conversa. */
+function isInternalLaudaMetaFile(dir: string, name: string): boolean {
+  return path.basename(dir).toLowerCase() === '.lauda' && /\.ask\.json$/i.test(name);
 }
 
 function createAbortError(): Error {
@@ -47,7 +53,7 @@ export function outputFiles(root: string): OutputFileEntry[] {
       const filePath = path.join(dir, entry.name);
       // Não segue links para fora da pasta de resultados.
       if (entry.isDirectory()) { if (!isInternalCacheDir(dir, entry.name)) visit(filePath); }
-      else if (entry.isFile() && isOutputFile(entry.name)) {
+      else if (entry.isFile() && isOutputFile(entry.name) && !isInternalLaudaMetaFile(dir, entry.name)) {
         files.push({ path: filePath, name: entry.name, type: path.extname(entry.name).slice(1), relativePath: path.relative(root, filePath) });
       }
     }
@@ -92,7 +98,7 @@ export async function outputFilesAsync(
         if (!isInternalCacheDir(dir, entry.name)) stack.push(filePath);
         continue;
       }
-      if (!entry.isFile() || !isOutputFile(entry.name)) continue;
+      if (!entry.isFile() || !isOutputFile(entry.name) || isInternalLaudaMetaFile(dir, entry.name)) continue;
       if (normalizedExts) {
         const lowerName = entry.name.toLowerCase();
         if (!normalizedExts.some(ext => lowerName.endsWith(ext))) continue;
@@ -200,11 +206,12 @@ export async function readOutputSummaryAsync(
       (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
     );
     const summary: OutputDataSummary = diarization ? { segments, zip, diarization } : { segments, zip };
+    const isVideo = Boolean(data.probe?.has_video || (Array.isArray(data.probe?.video) && data.probe.video.some((stream: { nb_frames?: number }) => stream?.nb_frames !== 1)));
+    if (isVideo || options.editor) summary.isVideo = isVideo;
     if (options.editor) {
       const effective = data.processing?.effective_options;
       summary.revision = createHash('sha256').update(raw).digest('hex');
       summary.videoStyle = normalizeVideoStyle(effective?.video_style);
-      summary.isVideo = Boolean(data.probe?.has_video || (Array.isArray(data.probe?.video) && data.probe.video.some((stream: { nb_frames?: number }) => stream?.nb_frames !== 1)));
       const density = effective?.subtitle_density;
       if (density === 'curta' || density === 'equilibrada' || density === 'longa') summary.subtitleDensity = density;
     }
@@ -261,7 +268,13 @@ export async function readOutputSummaryAsync(
     if (data.summary && typeof data.summary === 'object') {
       const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
       const style = typeof data.summary.style === 'string' && data.summary.style ? data.summary.style : undefined;
-      summary.summary = { available: Boolean(data.summary.available), summary: typeof data.summary.summary === 'string' ? data.summary.summary : '', topics: strings(data.summary.topics), action_items: strings(data.summary.action_items), quotes: strings(data.summary.quotes), ...(style ? { style } : {}) };
+      summary.summary = { available: Boolean(data.summary.available), summary: typeof data.summary.summary === 'string' ? data.summary.summary : '', topics: strings(data.summary.topics), action_items: strings(data.summary.action_items), quotes: strings(data.summary.quotes), ...(style ? { style } : {}), ...(typeof data.summary.template_name === 'string' && data.summary.template_name ? { template_name: data.summary.template_name } : {}) };
+    }
+    if (data.processing?.effective_options?.asr_translate === true) summary.textLanguage = 'en';
+    if (Array.isArray(data.translations) && data.translations.length) summary.translations = readTranslationStatus(data.translations);
+    if (data.outputs && typeof data.outputs === 'object') {
+      const translated = Object.entries(data.outputs).flatMap(([key, file]) => key.startsWith('translation.') && typeof file === 'string' ? [file] : []);
+      if (translated.length) summary.translatedFiles = translated;
     }
     if (Array.isArray(data.partial_failures) && data.partial_failures.length) summary.warnings = data.partial_failures.filter((x: unknown): x is string => typeof x === 'string');
     return summary;
@@ -318,6 +331,14 @@ export function groupOutputWorks(files: OutputFileEntry[], history: HistoryItem[
     }
     work.artifacts.push(file);
     if (/\.data\.json$/i.test(file.name)) { work.dataPath = file.path; work.date = file.modifiedAt; }
+  }
+  // No layout antigo, `aula.en.srt` pertence a `aula` quando `aula.en` não é um trabalho próprio.
+  for (const [id, work] of [...works]) {
+    const stem = work.dataPath ? null : withoutLanguageSuffix(path.basename(id));
+    const owner = stem ? works.get(path.join(path.dirname(id), stem)) : undefined;
+    if (!owner?.dataPath) continue;
+    owner.artifacts.push(...work.artifacts);
+    works.delete(id);
   }
   for (const item of history) {
     const anchor = item.report_path || item.transcript_path;

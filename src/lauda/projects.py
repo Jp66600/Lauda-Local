@@ -415,7 +415,7 @@ def assign_job_project(payload: dict[str, Any], *, projects_file: Path | None = 
             from . import outputs as output_plan
 
             plan = output_plan.plan_of_effective_options(result.processing.effective_options)
-            members = output_plan.archive_members(paths, plan, result.deliveries) if result.deliveries else None
+            members = output_plan.archive_members(paths, plan, result.deliveries, result.outputs) if result.deliveries else None
             archive.write_archive(paths, members)
 
     label = chosen_project["name"] if chosen_project else "Sem projeto"

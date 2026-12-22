@@ -1,13 +1,16 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Copy, Check, FileText, Search, Sparkles } from 'lucide-react';
-import type { JobOptions, OutputDataSummary, OutputWork } from '../types';
-import { api, useDesktop, defaults, buttonClass, primaryClass, fieldClass, cardClass } from '../desktop';
+import { AlertTriangle, Check, Copy, FileText, Languages, Pencil, Search, Sparkles, Trash2 } from 'lucide-react';
+import type { JobOptions, OutputDataSummary, OutputFileEntry, OutputWork, WorkDeletePreview, WorkDeleteRequest } from '../types';
+import { api, useDesktop, defaults, buttonClass, primaryClass, dangerClass, fieldClass, cardClass } from '../desktop';
 import { FileTabsViewer } from '../components/FileTabsViewer';
 import { OpenFolderButton } from '../components/ActionButtons';
-import { buildMeetingMinutesMarkdown, resolveSpeakerDisplay, SUMMARY_STYLE_LABELS } from '../components/meetingMinutes';
+import { buildMeetingMinutesMarkdown, resolveSpeakerDisplay, summaryStyleLabel } from '../components/meetingMinutes';
 import { formatSpokenDuration, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { useProjectLibrary } from '../projects';
+import { SummaryStyleSelect } from '../components/SummaryStyleSelect';
+import { CUSTOM_STYLE_PREFIX, resolveStyleChoice, useSummaryTemplates } from '../summaryTemplates';
 import { countLabel } from '../format';
+import { TranslateSubtitlesPanel } from '../components/TranslateSubtitlesPanel';
 import { AskTranscriptPanel } from '../components/AskTranscriptPanel';
 import { describeWorkStatus, toneText } from '../jobOutcome';
 import { MediaFileName } from '../components/MediaFileName';
@@ -17,13 +20,99 @@ const TRANSCRIPT = ['.transcript.txt', '.falas.txt'];
 const SUBTITLES = ['.srt', '.vtt'];
 const REPORT = ['.report.txt'];
 const PAGE_SIZE = 60;
-const fileUrl = (file: string) => `file:///${file.replace(/\\/g, '/').split('/').map((part, index) => index === 0 && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)).join('/').replace(/^\//, '')}`;
+
+function SubtitledVideoPreview({
+  file,
+  dataPath,
+  onOpenExternal,
+}: {
+  file: OutputFileEntry;
+  dataPath?: string;
+  onOpenExternal: (filePath: string) => void;
+}) {
+  const [streamUrl, setStreamUrl] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setStreamUrl('');
+    setError('');
+    const opener = api().openMediaStream;
+    if (!opener) {
+      setLoading(false);
+      setError('Streaming local indisponível nesta sessão.');
+      return;
+    }
+    setLoading(true);
+    void opener(dataPath ? { dataPath, artifactPath: file.path } : { artifactPath: file.path })
+      .then(result => {
+        if (cancelled) return;
+        if (result?.ok && result.url) {
+          setStreamUrl(result.url);
+          setError('');
+        } else {
+          setError(result?.error || 'Não foi possível preparar a prévia do vídeo.');
+        }
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [file.path, dataPath]);
+
+  return (
+    <div className="space-y-1.5">
+      <p className="text-xs"><MediaFileName name={file.name} breakAll /></p>
+      {loading && <p role="status" className="text-xs text-lauda-inkSoft">Carregando prévia do vídeo…</p>}
+      <video
+        controls
+        preload="metadata"
+        hidden={Boolean(error)}
+        className="max-h-96 w-full rounded-lg bg-black/85"
+        src={streamUrl || undefined}
+        aria-label={`Vídeo ${file.name}`}
+        onError={() => {
+          if (streamUrl) setError('Este formato não reproduziu diretamente na prévia.');
+        }}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-lauda-inkSoft">
+        <span role={error ? 'status' : undefined}>
+          {error || 'Se o formato não reproduzir aqui, abra no player externo.'}
+        </span>
+        <button type="button" className={buttonClass} onClick={() => onOpenExternal(file.path)}>
+          Abrir no player externo
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function buildWorkDeleteRequest(work: OutputWork, preserveOriginal?: boolean): WorkDeleteRequest {
+  return {
+    workId: work.id,
+    ...(work.dataPath ? { dataPath: work.dataPath } : {}),
+    ...(work.artifacts.length > 0 ? { artifactPaths: work.artifacts.map(a => a.path) } : {}),
+    ...(work.history?.processed_at ? { historyFinishedAt: work.history.processed_at } : {}),
+    ...(work.history?.path ? { historyInputPath: work.history.path } : {}),
+    ...(work.history?.data_path ? { historyDataPath: work.history.data_path } : {}),
+    ...(work.history?.report_path ? { historyReportPath: work.history.report_path } : {}),
+    ...(preserveOriginal !== undefined ? { preserveOriginal } : {}),
+  };
+}
 
 export const ResultsPage: React.FC = () => {
   const desktop = useDesktop();
   const projects = useProjectLibrary();
+  const summaryTemplates = useSummaryTemplates();
   const scanKey = useId();
   const workProjectSelectId = useId();
+  const deleteDialogTitleId = useId();
+  const preserveOriginalId = useId();
   const [works, setWorks] = useState<OutputWork[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [tab, setTab] = useState(0);
@@ -40,17 +129,29 @@ export const ResultsPage: React.FC = () => {
   const [dirty, setDirty] = useState(false);
   const [pendingWork, setPendingWork] = useState<string | null>(null);
   const [seekRequest, setSeekRequest] = useState<{ seconds: number; token: number } | null>(null);
+  const [editingTitle, setEditingTitle] = useState(false);
   const [renameTitle, setRenameTitle] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [projectChoice, setProjectChoice] = useState('');
   const [assigningProject, setAssigningProject] = useState(false);
+  /** Vazio: acompanha o estilo do resumo aberto. */
+  const [pickedStyle, setPickedStyle] = useState('');
+  const summaryStyleSelectId = useId();
+  const [deletePreview, setDeletePreview] = useState<WorkDeletePreview | null>(null);
+  const [preserveOriginal, setPreserveOriginal] = useState(true);
+  const [deletingWork, setDeletingWork] = useState(false);
+  /** Fica no diálogo: o aviso geral do app aparece atrás dele. */
+  const [deleteError, setDeleteError] = useState('');
   const [viewerRefreshToken, setViewerRefreshToken] = useState(0);
   const [copiedMinutes, setCopiedMinutes] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
   const tabs = useRef<HTMLElement>(null);
   const generation = useRef(0);
   const handledRequest = useRef<number | undefined>();
+  const summaryWork = useRef<string | undefined>();
   const request = desktop.requestedResult;
   const root = request?.outputDir || desktop.outputDir;
   const selected = works.find(w => w.id === selectedId);
@@ -99,8 +200,15 @@ export const ResultsPage: React.FC = () => {
   useEffect(() => { void refresh(); return () => { generation.current++; void api().cancelOutputFiles?.(scanKey).catch(() => {}); }; }, [root, request?.token]);
   useEffect(() => { setPage(0); }, [term, status, projectFilter]);
   useEffect(() => { syncModalDialog(dialog.current, pendingWork !== null); }, [pendingWork]);
+  useEffect(() => { syncModalDialog(deleteDialog.current, deletePreview !== null); }, [deletePreview]);
   useEffect(() => {
-    let cancelled = false; setSummary(null); setSpeaker(''); setTranscriptQuery(''); setSubtitleQuery('');
+    if (editingTitle) renameInputRef.current?.focus();
+  }, [editingTitle]);
+  useEffect(() => {
+    let cancelled = false;
+    // Reler o mesmo trabalho não pisca a tela nem desmonta painéis com aviso ou escolha em aberto.
+    if (summaryWork.current !== selected?.id) { summaryWork.current = selected?.id; setSummary(null); }
+    setSpeaker(''); setTranscriptQuery(''); setSubtitleQuery(''); setEditingTitle(false); setPickedStyle('');
     if (selected?.dataPath) void api().readOutputSummary?.(selected.dataPath).then(value => { if (!cancelled) setSummary(value); }).catch(desktop.error);
     return () => { cancelled = true; };
   }, [selected?.id, selected?.dataPath, selected?.artifacts]);
@@ -161,6 +269,28 @@ export const ResultsPage: React.FC = () => {
       setViewerRefreshToken(t => t + 1);
     }
   }
+  const currentTemplate = summaryTemplates.library.templates.find(item => item.name === summary?.summary?.template_name);
+  const currentStyle = currentTemplate ? `${CUSTOM_STYLE_PREFIX}${currentTemplate.id}` : ['executivo', 'ata', 'aula'].includes(summary?.summary?.style || '') ? summary!.summary!.style! : 'executivo';
+  const styleValue = pickedStyle || currentStyle;
+  const hasSummary = Boolean(summary?.summary?.available);
+  const canTranslate = Boolean(selected?.dataPath && summary?.segments?.length);
+  const spokenLanguage = summary?.textLanguage || summary?.language;
+  async function regenerateSummary() {
+    if (!selected?.dataPath) return;
+    const target = selected;
+    try {
+      const style = resolveStyleChoice(styleValue, await summaryTemplates.refresh());
+      const result = await desktop.runTask('regenerate-summary', { data_path: target.dataPath, ...style });
+      if (!result.ok) {
+        if (result.cancelled) desktop.notify('Geração do resumo cancelada. O resumo anterior foi mantido.');
+        return;
+      }
+      desktop.notify(String(result.message || 'Resumo atualizado.'));
+      await refresh();
+      await reloadSummary();
+      setPickedStyle('');
+    } catch (error) { desktop.error(error); }
+  }
   const act = (fn: () => Promise<unknown>) => { void fn().catch(desktop.error); };
   const selectedWorkFolder = useMemo(() => {
     if (!selected) return '';
@@ -179,6 +309,7 @@ export const ResultsPage: React.FC = () => {
         ...(useAi ? {} : { title: renameTitle.trim() }),
       });
       if (!result.ok) return;
+      if (!useAi) setEditingTitle(false);
       desktop.notify(String(result.message || 'Título aplicado.'));
       await refresh();
       await reloadSummary();
@@ -207,6 +338,46 @@ export const ResultsPage: React.FC = () => {
       setAssigningProject(false);
     }
   }
+  async function requestDeleteWork() {
+    if (!selected || !api().previewDeleteWork) return;
+    try {
+      const preview = await api().previewDeleteWork!(buildWorkDeleteRequest(selected));
+      setPreserveOriginal(true);
+      setDeleteError('');
+      setDeletePreview(preview);
+    } catch (error) {
+      desktop.error(error);
+    }
+  }
+  async function confirmDeleteWork() {
+    if (!selected || !deletePreview || !api().deleteWork) return;
+    const targetWork = selected;
+    const shouldPreserve = deletePreview.embeddedOriginal ? preserveOriginal : undefined;
+    setDeletingWork(true);
+    setDeleteError('');
+    try {
+      const result = await api().deleteWork!(buildWorkDeleteRequest(targetWork, shouldPreserve));
+      if (!result.ok) {
+        throw new Error(result.error || 'Não foi possível excluir o trabalho.');
+      }
+      setDeletePreview(null);
+      setEditingTitle(false);
+      setDirty(false);
+      setSummary(null);
+      const nextWorks = works.filter(w => w.id !== targetWork.id);
+      setWorks(nextWorks);
+      setSelectedId(current => (current === targetWork.id ? (nextWorks[0]?.id || '') : current));
+      const preservedMsg = result.preservedOriginalPath
+        ? ` Mídia original preservada em ${result.preservedOriginalPath}.`
+        : '';
+      desktop.notify(`Trabalho "${deletePreview.title}" excluído.${preservedMsg}`);
+      await refresh();
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeletingWork(false);
+    }
+  }
   async function retry(video = false) {
     if (!selected?.dataPath) return;
     await api().enqueueJobs([{ ...defaults.options, ...desktop.prefs.options, input_path: selected.dataPath, output_dir: selectedRoot, postprocess_from: selected.dataPath, retry_outputs: !video, retry_video: video, auto_title: false, move_original: false, ...(video && summary?.videoPlanEntries?.length ? { output_plan: summary.videoPlanEntries } : {}) } as JobOptions]);
@@ -230,64 +401,119 @@ export const ResultsPage: React.FC = () => {
         </div>}
       </section>
       {selected && <article aria-label={`Trabalho ${selected.title}`} className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="text-lg font-bold"><MediaFileName name={summary?.title || selected.title} className="font-bold" /></h2>
-            <p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · <span className={`font-semibold ${toneText[describeWorkStatus(selected).tone]}`}>{describeWorkStatus(selected).label}</span>{(summary?.project?.name || selected.projectName) ? ` · Projeto: ${summary?.project?.name || selected.projectName}` : ''}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={buttonClass}
-              disabled={!minutesMarkdown || (!summary?.summary?.available && !(summary?.segments?.length))}
-              onClick={() => void copyMinutes()}
-            >
-              {copiedMinutes ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
-              {copiedMinutes ? '✓ Ata copiada' : 'Copiar Ata'}
-            </button>
-            {selectedWorkFolder && <OpenFolderButton path={selectedWorkFolder} label="Abrir pasta do trabalho" />}
-          </div>
-        </div>
-        {selected.dataPath && (
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-lauda-line bg-lauda-surface/50 px-3 py-2 text-xs">
-            <label htmlFor={workProjectSelectId} className="font-semibold text-lauda-inkSoft">Projeto do trabalho:</label>
-            <select
-              id={workProjectSelectId}
-              aria-label="Projeto do trabalho"
-              className={`${fieldClass} !w-auto min-w-44 !py-1 !text-xs`}
-              value={projectChoice}
-              onChange={e => setProjectChoice(e.target.value)}
-            >
-              <option value="">Sem projeto</option>
-              {projectChoice && !projects.library.projects.some(p => p.id === projectChoice) && (
-                <option value={projectChoice}>{summary?.project?.name || selected.projectName || projectChoice} (snapshot)</option>
+        <header className="rounded-xl border border-lauda-line bg-lauda-paper p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-96 space-y-1">
+              {!editingTitle ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-bold"><MediaFileName name={summary?.title || selected.title} className="font-bold" /></h2>
+                  {selected.dataPath && (
+                    <button
+                      type="button"
+                      className={buttonClass}
+                      disabled={busy || renaming || deletingWork}
+                      aria-label="Renomear título do trabalho"
+                      onClick={() => {
+                        setRenameTitle(summary?.title || selected.title);
+                        setEditingTitle(true);
+                      }}
+                    >
+                      <Pencil aria-hidden="true" size={13} />
+                      Renomear
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={renameInputRef}
+                      aria-label="Novo título do trabalho"
+                      className={`${fieldClass} min-w-48 flex-1 !py-1.5 !text-xs`}
+                      placeholder="Ex.: Alinhamento de entregas Dashfull e Lybber"
+                      value={renameTitle}
+                      onChange={e => setRenameTitle(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Escape') {
+                          setEditingTitle(false);
+                          setRenameTitle(summary?.title || selected.title);
+                        } else if (e.key === 'Enter' && renameTitle.trim() && !busy && !renaming) {
+                          void applyJobRename(false);
+                        }
+                      }}
+                    />
+                    <button type="button" className={primaryClass} disabled={busy || renaming || !renameTitle.trim()} onClick={() => void applyJobRename(false)}>Aplicar título</button>
+                    <button type="button" className={buttonClass} disabled={renaming} onClick={() => { setEditingTitle(false); setRenameTitle(summary?.title || selected.title); }}>Cancelar</button>
+                  </div>
+                  <p className="text-[11px] text-lauda-inkSoft">Atualiza os arquivos gerados e o registro no Hub, mantendo o arquivo de mídia original intacto.</p>
+                </div>
               )}
-              {projects.library.projects.map(p => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-            <button type="button" className={buttonClass} disabled={busy || assigningProject} onClick={() => void applyJobProject()}>
-              {assigningProject ? 'Aplicando...' : 'Aplicar projeto'}
-            </button>
-          </div>
-        )}
-        {selected.dataPath && (
-          <details className="rounded-lg border border-lauda-line bg-lauda-surface/50 p-3 text-xs">
-            <summary className="cursor-pointer font-semibold">Renomear arquivos / título por IA (&lt; 15 palavras)</summary>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <input
-                aria-label="Novo título do trabalho"
-                className={`${fieldClass} min-w-48 flex-1 !py-1.5 !text-xs`}
-                placeholder="Ex.: Alinhamento de entregas Dashfull e Lybber"
-                value={renameTitle}
-                onChange={e => setRenameTitle(e.target.value)}
-              />
-              <button type="button" className={buttonClass} disabled={busy || renaming || !renameTitle.trim()} onClick={() => void applyJobRename(false)}>Aplicar título</button>
-              <button type="button" className={primaryClass} disabled={busy || renaming} onClick={() => void applyJobRename(true)}>Gerar título por IA (&lt; 15 palavras)</button>
+              <p className="text-xs text-lauda-inkSoft">
+                {summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'}
+                {' · '}
+                <span className={`font-semibold ${toneText[describeWorkStatus(selected).tone]}`}>{describeWorkStatus(selected).label}</span>
+                {selected.date ? ` · ${new Date(selected.date).toLocaleString('pt-BR')}` : ''}
+                {(summary?.project?.name || selected.projectName) ? ` · Projeto: ${summary?.project?.name || selected.projectName}` : ''}
+              </p>
             </div>
-            <p className="mt-1 text-[11px] text-lauda-inkSoft">Atualiza os arquivos gerados e o registro no Hub, mantendo o arquivo de mídia original intacto.</p>
-          </details>
-        )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selected.dataPath && (
+                <button
+                  type="button"
+                  className={buttonClass}
+                  disabled={busy || renaming || deletingWork}
+                  title="Gerar título curto (< 15 palavras) com IA"
+                  onClick={() => void applyJobRename(true)}
+                >
+                  <Sparkles aria-hidden="true" size={14} />
+                  {renaming ? 'Gerando título…' : 'Título por IA'}
+                </button>
+              )}
+              <button
+                type="button"
+                className={buttonClass}
+                disabled={!minutesMarkdown || (!summary?.summary?.available && !(summary?.segments?.length))}
+                onClick={() => void copyMinutes()}
+              >
+                {copiedMinutes ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
+                {copiedMinutes ? '✓ Ata copiada' : 'Copiar Ata'}
+              </button>
+              {selectedWorkFolder && <OpenFolderButton path={selectedWorkFolder} label="Abrir pasta do trabalho" />}
+              <button
+                type="button"
+                className={`${buttonClass} !border-lauda-danger/40 !text-lauda-danger hover:!bg-lauda-danger/10`}
+                disabled={busy || deletingWork}
+                onClick={() => void requestDeleteWork()}
+              >
+                <Trash2 aria-hidden="true" size={14} />
+                Excluir trabalho
+              </button>
+            </div>
+          </div>
+          {selected.dataPath && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-lauda-line/70 pt-2.5 text-xs">
+              <label htmlFor={workProjectSelectId} className="font-semibold text-lauda-inkSoft">Projeto:</label>
+              <select
+                id={workProjectSelectId}
+                aria-label="Projeto do trabalho"
+                className={`${fieldClass} !w-auto min-w-44 !py-1 !text-xs`}
+                value={projectChoice}
+                onChange={e => setProjectChoice(e.target.value)}
+              >
+                <option value="">Sem projeto</option>
+                {projectChoice && !projects.library.projects.some(p => p.id === projectChoice) && (
+                  <option value={projectChoice}>{summary?.project?.name || selected.projectName || projectChoice} (snapshot)</option>
+                )}
+                {projects.library.projects.map(p => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+              <button type="button" className={buttonClass} disabled={busy || assigningProject || deletingWork} onClick={() => void applyJobProject()}>
+                {assigningProject ? 'Aplicando...' : 'Aplicar projeto'}
+              </button>
+            </div>
+          )}
+        </header>
         <nav ref={tabs} aria-label="Seções do trabalho" role="tablist" className="flex flex-wrap gap-2">{TABS.map((label, index) => <button key={label} id={`${scanKey}-tab-${index}`} aria-controls={`${scanKey}-panel-${index}`} role="tab" aria-selected={tab === index} tabIndex={tab === index ? 0 : -1} className={`${buttonClass} ${tab === index ? '!border-lauda-accent' : ''}`} onClick={() => setTab(index)} onKeyDown={event => { handleLinearKeyNavigation(event, tabs.current, 'button', 'horizontal'); const all = [...tabs.current!.querySelectorAll('button')]; const focused = all.indexOf(document.activeElement as HTMLButtonElement); if (focused >= 0) setTab(focused); }}>{label}</button>)}</nav>
         {selected.dataPath && <AskTranscriptPanel dataPath={selected.dataPath} onSeek={seconds => { setTab(1); setSeekRequest({ seconds, token: performance.now() }); }} />}
         {[0,1,2,3].map(index => <section key={`${selected.id}-${index}`} id={`${scanKey}-panel-${index}`} role="tabpanel" aria-labelledby={`${scanKey}-tab-${index}`} hidden={tab !== index}>
@@ -298,8 +524,8 @@ export const ResultsPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-bold">Resumo</h3>
-                  {summary?.summary?.style && SUMMARY_STYLE_LABELS[summary.summary.style] && (
-                    <span className="rounded-full border border-lauda-line bg-lauda-surface px-2 py-0.5 text-[11px] text-lauda-inkSoft">{SUMMARY_STYLE_LABELS[summary.summary.style]}</span>
+                  {summaryStyleLabel(summary?.summary) && (
+                    <span data-testid="summary-style-badge" className="rounded-full border border-lauda-line bg-lauda-surface px-2 py-0.5 text-[11px] text-lauda-inkSoft">{summaryStyleLabel(summary?.summary)}</span>
                   )}
                 </div>
                 <button
@@ -312,6 +538,17 @@ export const ResultsPage: React.FC = () => {
                   {copiedMinutes ? '✓ Copiado' : 'Copiar Ata (Markdown)'}
                 </button>
               </div>
+              {selected.dataPath && Boolean(summary?.segments?.length) && (
+                <div className="flex flex-wrap items-center gap-2 border-b border-lauda-line/70 pb-3 text-xs">
+                  <label htmlFor={summaryStyleSelectId} className="font-semibold text-lauda-inkSoft">Estilo:</label>
+                  <SummaryStyleSelect id={summaryStyleSelectId} label="Estilo do resumo deste trabalho" className="!w-auto min-w-44 !py-1 !text-xs" library={summaryTemplates.library} value={styleValue} disabled={busy} onChange={setPickedStyle} />
+                  <button type="button" className={buttonClass} disabled={busy || dirty} onClick={() => void regenerateSummary()}>
+                    <Sparkles aria-hidden="true" size={13} />
+                    {desktop.task?.action === 'regenerate-summary' ? 'Gerando resumo…' : !hasSummary ? 'Gerar resumo' : styleValue !== currentStyle ? 'Regerar com outro estilo' : 'Regerar resumo'}
+                  </button>
+                  <span className="text-lauda-inkSoft">{dirty ? 'Salve ou descarte as alterações da transcrição antes de gerar.' : 'Usa a transcrição salva; a mídia não é processada de novo.'}</span>
+                </div>
+              )}
               <p className="whitespace-pre-wrap text-sm select-text">{summary?.summary?.summary || 'Este trabalho não possui resumo disponível.'}</p>{(['topics','action_items','quotes'] as const).map((key,i) => <div key={key}><h4 className="font-semibold text-sm">{['Tópicos','Itens de ação','Citações'][i]}</h4><ul className="list-disc pl-5 text-sm">{summary?.summary?.[key]?.map((text,j) => <li key={j}>{text}</li>)}</ul></div>)}</section>
             <section className={cardClass}><h3 className="font-bold">Falantes</h3>{speakerStats.map(([name,seconds]) => <p key={name} className="text-sm">{name}: {formatSpokenDuration(seconds)}</p>)}<button className={buttonClass} onClick={() => setTab(1)}>Nomear falantes deste vídeo</button></section>
             {summary?.project && (
@@ -362,20 +599,126 @@ export const ResultsPage: React.FC = () => {
             )}
             <details className={cardClass}><summary className="cursor-pointer text-sm font-bold">Laudo técnico</summary><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={REPORT} emptyMessage="Laudo técnico não disponível." /></details>
           </div>}
-          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select></div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} refreshToken={viewerRefreshToken} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
-          {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} /><details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); if (result.ok) desktop.notify(String(result.message || 'Legendas geradas.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
+          {index === 1 && <div className="space-y-3"><div className="flex flex-wrap gap-2"><input aria-label="Buscar na transcrição" className={`${fieldClass} flex-1`} value={transcriptQuery} onChange={e => setTranscriptQuery(e.target.value)} /><select aria-label="Filtrar por falante" className={`${fieldClass} !w-auto`} value={speaker} onChange={e => setSpeaker(e.target.value)}><option value="">Todos os falantes</option>{speakerStats.map(([name]) => <option key={name}>{name}</option>)}</select>{canTranslate && <button type="button" className={buttonClass} onClick={() => setTab(2)}><Languages aria-hidden="true" size={13} />Traduzir</button>}</div><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} translatedFiles={summary?.translatedFiles} refreshToken={viewerRefreshToken} fileExtensions={TRANSCRIPT} suppliedPath={request?.filePath} seekRequest={seekRequest} allowEdit onContentUpdated={() => { void reloadSummary().catch(desktop.error); }} contentQuery={transcriptQuery} speakerFilter={speaker} onDirtyChange={setDirty} emptyMessage="Transcrição de texto não disponível neste trabalho." /></div>}
+          {index === 2 && <div className="space-y-3"><input aria-label="Buscar nas legendas" className={fieldClass} value={subtitleQuery} onChange={e => setSubtitleQuery(e.target.value)} />{canTranslate && <TranslateSubtitlesPanel key={selected.dataPath} dataPath={selected.dataPath!} sourceLanguage={spokenLanguage} translations={summary?.translations} hasVideo={Boolean(summary?.isVideo)} dirty={dirty} onDone={async () => { await refresh(); await reloadSummary(); }} />}<details className={cardClass}><summary className="cursor-pointer text-sm">Gerar legendas que faltam</summary><p className="text-xs">Usa os trechos deste trabalho, preservando as legendas existentes.</p><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(async () => { const result = await desktop.runTask('backfill', { output_dir: selectedRoot, data_path: selected.dataPath, density: desktop.prefs.options.subtitle_density || 'equilibrada', formats: ['srt','vtt'] }); if (result.ok) desktop.notify(String(result.message || 'Legendas geradas.')); await refresh(); })}>Gerar as que faltam</button></details><FileTabsViewer outputDir={root} suppliedFiles={selected.artifacts} suppliedDataPath={selected.dataPath} translatedFiles={summary?.translatedFiles} refreshToken={viewerRefreshToken} fileExtensions={SUBTITLES} contentQuery={subtitleQuery} emptyMessage="Este trabalho não possui legendas." /></div>}
           {index === 3 && <section className={cardClass}>
             <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={busy || !selected.dataPath} onClick={() => act(() => retry())}>Repetir saídas que faltaram</button><button className={buttonClass} disabled={busy || !selected.dataPath || !summary?.mediaAvailable} onClick={() => act(() => retry(true))}>Regerar vídeo</button><button className={buttonClass} disabled={!selected.dataPath || !summary?.mediaAvailable} onClick={() => desktop.openResult?.({ page: 'video', dataPath: selected.dataPath, outputDir: selectedRoot })}>Abrir no editor de vídeo</button></div>
             <ul className="divide-y divide-lauda-line">{selected.artifacts.map(file => {
               const isMediaArtifact = /\.(wav|mp3|m4a|aac|flac|ogg|opus|wma|aiff|aif|mp4|mkv|webm|mov|avi|m4v|mpg|mpeg|wmv|ts|mts|3gp|flv)$/i.test(file.name);
               return <li key={file.path} className="flex flex-wrap items-center gap-2 py-2 text-xs">{isMediaArtifact ? <MediaFileName name={file.name} breakAll className="min-w-0 flex-1" /> : <span className="min-w-0 flex-1 break-all">{file.name}</span>}<button className={buttonClass} aria-label={`Abrir ${file.name}`} onClick={() => act(() => api().openPath(file.path))}>Abrir</button><button className={buttonClass} aria-label={`Mostrar ${file.name} na pasta`} onClick={() => act(() => api().revealPath(file.path))}>Mostrar na pasta</button></li>;
             })}</ul>
-            {selected.artifacts.filter(f => /\.legendado\.(mp4|mkv)$/i.test(f.name)).map(file => <div key={file.path}><p className="text-xs"><MediaFileName name={file.name} breakAll /></p><video controls preload="metadata" className="max-h-96 w-full" src={fileUrl(file.path)} aria-label={`Vídeo ${file.name}`} /><p className="text-xs text-lauda-inkSoft">Se o formato não reproduzir aqui, use Abrir para assistir no aplicativo externo.</p></div>)}
+            {selected.artifacts.filter(f => /\.legendado\.(mp4|mkv)$/i.test(f.name)).map(file => (
+              <SubtitledVideoPreview
+                key={file.path}
+                file={file}
+                dataPath={selected.dataPath}
+                onOpenExternal={filePath => act(() => api().openPath(filePath))}
+              />
+            ))}
             {!selected.artifacts.length && <p className="text-xs">Os arquivos deste registro não estão na pasta consultada. O histórico foi preservado.</p>}
           </section>}
         </section>)}
       </article>}
     </div>
     <dialog ref={dialog} aria-label="Alterações não salvas" onCancel={() => setPendingWork(null)} className={cardClass}><p>Há alterações não salvas. Descartar e abrir outro trabalho?</p><button data-dialog-initial-focus className={buttonClass} onClick={() => setPendingWork(null)}>Continuar editando</button><button className={primaryClass} onClick={() => { void chooseWork(pendingWork!); setPendingWork(null); setDirty(false); }}>Descartar e continuar</button></dialog>
+    <dialog
+      ref={deleteDialog}
+      aria-labelledby={deleteDialogTitleId}
+      onCancel={event => {
+        event.preventDefault();
+        if (!deletingWork) setDeletePreview(null);
+      }}
+      className="max-w-lg rounded-xl border border-lauda-line bg-lauda-paper p-5 text-sm text-lauda-ink backdrop:bg-black/50"
+    >
+      {deletePreview && (
+        <div className="space-y-4">
+          <h3 id={deleteDialogTitleId} className="text-base font-bold text-lauda-ink">
+            Excluir trabalho &ldquo;<MediaFileName name={deletePreview.title} className="font-bold" />&rdquo;?
+          </h3>
+          {deletePreview.targetKind === 'folder' && deletePreview.trashPaths.length > 0 && (
+            <div className="space-y-1.5 text-xs">
+              <p className="text-lauda-inkSoft">A pasta abaixo será movida para a Lixeira do sistema:</p>
+              <p className="break-all rounded-lg border border-lauda-line bg-lauda-surface px-3 py-2 font-mono text-[11px]">
+                {deletePreview.trashPaths[0]}
+              </p>
+            </div>
+          )}
+          {deletePreview.targetKind === 'files' && deletePreview.trashPaths.length > 0 && (
+            <div className="space-y-1.5 text-xs">
+              <p className="text-lauda-inkSoft">
+                {countLabel(deletePreview.trashPaths.length, 'arquivo deste trabalho', 'arquivos deste trabalho')} serão movidos para a Lixeira do sistema:
+              </p>
+              <ul className="max-h-32 space-y-1 overflow-auto rounded-lg border border-lauda-line bg-lauda-surface px-3 py-2 font-mono text-[11px]">
+                {deletePreview.trashPaths.slice(0, 12).map(p => (
+                  <li key={p} className="break-all">{p}</li>
+                ))}
+                {deletePreview.trashPaths.length > 12 && (
+                  <li className="text-lauda-inkSoft">+ {deletePreview.trashPaths.length - 12} arquivo(s)</li>
+                )}
+              </ul>
+            </div>
+          )}
+          {deletePreview.targetKind === 'history-only' && (
+            <p className="text-xs text-lauda-inkSoft">
+              Não há arquivos na pasta consultada. Apenas o registro no histórico será removido.
+            </p>
+          )}
+          {deletePreview.embeddedOriginal && (
+            <div className="space-y-2 rounded-lg border border-lauda-accentWarm/50 bg-lauda-accentWarm/10 p-3 text-xs">
+              <p className="flex items-start gap-2 font-semibold text-lauda-accentWarm">
+                <AlertTriangle aria-hidden="true" size={16} className="mt-0.5 shrink-0" />
+                <span>
+                  {deletePreview.embeddedOriginal.movedIntoWork
+                    ? 'A mídia original foi movida para dentro desta pasta do trabalho.'
+                    : 'A mídia original está dentro desta pasta do trabalho.'}
+                </span>
+              </p>
+              <p className="break-all font-mono text-[11px] text-lauda-ink">{deletePreview.embeddedOriginal.path}</p>
+              <label htmlFor={preserveOriginalId} className="flex items-start gap-2 cursor-pointer">
+                <input
+                  id={preserveOriginalId}
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-teal-600"
+                  checked={preserveOriginal}
+                  disabled={deletingWork}
+                  onChange={e => setPreserveOriginal(e.target.checked)}
+                />
+                <span>
+                  Preservar mídia original (mover para <span className="font-mono break-all">{deletePreview.embeddedOriginal.preserveDestinationDir}</span> antes de enviar o trabalho para a Lixeira)
+                </span>
+              </label>
+            </div>
+          )}
+          {!deletePreview.embeddedOriginal && deletePreview.externalOriginalPath && (
+            <p className="rounded-lg border border-lauda-line bg-lauda-surface px-3 py-2 text-xs text-lauda-inkSoft">
+              O arquivo de mídia original externo (<span className="break-all font-mono text-[11px]">{deletePreview.externalOriginalPath}</span>) não será alterado.
+            </p>
+          )}
+          <p className="text-xs text-lauda-inkSoft">
+            A entrada também será removida do Histórico e da Busca global.
+          </p>
+          {deleteError && <p role="alert" className="break-words rounded-lg border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-xs text-lauda-danger">{deleteError}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              data-dialog-initial-focus
+              className={buttonClass}
+              disabled={deletingWork}
+              onClick={() => setDeletePreview(null)}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className={dangerClass}
+              disabled={deletingWork}
+              onClick={() => void confirmDeleteWork()}
+            >
+              {deletingWork ? 'Excluindo…' : 'Confirmar exclusão'}
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
   </div>;
 };

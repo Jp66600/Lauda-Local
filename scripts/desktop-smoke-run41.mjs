@@ -56,6 +56,7 @@ export async function checkRun41({ temporary, launch, connect, connectSocket, te
     await click('Abrir pasta');
     await folderOpened(output);
     await click('Configurações');
+    await wait(`Boolean(document.querySelector('[role="tab"][aria-selected="true"]'))`, 'abas de Configurações carregadas');
     await ui(`document.querySelector('[role="tab"][aria-selected="true"]').focus()`);
     await ui.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
     await wait(`document.activeElement.textContent === 'Resumo e IA (Ollama)' && document.activeElement.getAttribute('aria-selected') === 'true'`, 'abas por teclado');

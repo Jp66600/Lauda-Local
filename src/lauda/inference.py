@@ -42,7 +42,9 @@ def stage(kind: str) -> Callable:
                 "calls": [],
                 "budget_seconds": budget,
             }
-            token = state.set({"deadline": time.monotonic() + budget, "evidence": evidence})
+            token = state.set(
+                {"deadline": time.monotonic() + budget, "evidence": evidence, "cancel": kwargs.get("cancel")}
+            )
             started = time.monotonic()
             try:
                 result = fn(text, options)

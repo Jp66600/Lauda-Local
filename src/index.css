@@ -111,6 +111,8 @@ html, body, #root {
   --lauda-accent: #1F7A73;
   --lauda-accent-warm: #B26A00;
   --lauda-danger: #B3261E;
+  /* Fundo de botão destrutivo: mesmo tom nos dois temas, para o texto branco ficar legível. */
+  --lauda-danger-solid: #B3261E;
   --lauda-success: #1F7A73;
   --lauda-media-name: #1D4ED8;
   --lauda-primary: #1F7A73;

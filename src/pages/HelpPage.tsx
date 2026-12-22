@@ -27,6 +27,8 @@ export interface HelpTopic {
 
 export interface ShortcutEntry {
   keys: string[];
+  /** As últimas N teclas são alternativas entre si, e não uma combinação. */
+  anyOf?: number;
   action: string;
   note?: string;
 }
@@ -48,7 +50,7 @@ export const HELP_TOPICS: HelpTopic[] = [
     steps: [
       'Em Novo trabalho, adicione a gravação e marque os formatos desejados em O que você quer fazer? (por exemplo, Texto corrido simples, Falas em DOCX ou Falas em PDF). Cada formato é escolhido de forma independente.',
       'Escolha a qualidade e o idioma em 1. Modelo de Transcrição (Whisper). Para separar quem fala, ative Identificar quem fala e escolha opcionalmente um Preset de reunião ou Projeto.',
-      'Se quiser síntese automática, ative Resumo com Ollama, selecione o Estilo do resumo (Resumo executivo, Ata de reunião ou Aula / Estudo) e confira 2. Modelo de Resumo, Títulos e Busca Inteligente (Ollama).',
+      'Se quiser síntese automática, ative Resumo com Ollama, selecione o Estilo do resumo (Resumo executivo, Ata de reunião, Aula / Estudo ou um template seu, criado em Configurações → Resumo e IA) e confira 2. Modelo de Resumo, Títulos e Busca Inteligente (Ollama).',
       'Clique em Processar seleção. Quando terminar, abra Resultados para revisar as falas ou usar Copiar Ata.',
     ],
   },
@@ -87,6 +89,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       'Em Novo trabalho, adicione o vídeo e marque em O que você quer fazer? os formatos desejados: Legendas universais (SRT), Legendas para web e HTML5 (VTT), Vídeo legendado (MP4) ou Vídeo legendado (MKV).',
       'Ao marcar vídeo legendado, expanda Personalizar estilo e prévia para ajustar fonte, cores, posição, densidade de leitura e presets antes do processamento.',
       'Abra o trabalho no Editor de vídeo para editar textos, ajustar tempos na timeline, usar a prévia exata do quadro, definir tamanho de legenda por pessoa ou selecionar legendas consecutivas para Exportar clipe.',
+      'Para outro idioma, abra o trabalho em Resultados → Legendas e use Traduzir legendas, somente traduzido ou bilíngue. As legendas originais não mudam; confira nomes, datas e números da tradução.',
     ],
   },
   {
@@ -146,7 +149,7 @@ export const HELP_TOPICS: HelpTopic[] = [
     keywords: ['perguntar', 'busca global', 'mapa de assuntos', 'ctrl+k', 'timestamps'],
     steps: [
       'Selecione um trabalho em Resultados e abra Perguntar sobre este trabalho. Use as perguntas rápidas (Tarefas por pessoa, Decisões tomadas, Rascunho de e-mail de follow-up, Riscos e pendências) ou digite sua pergunta.',
-      'Clique nos timestamps citados na resposta para ouvir a evidência no player e use Copiar resposta para aproveitá-la. Você pode cancelar a consulta a qualquer momento; o histórico fica em memória durante a sessão em Resultados e pode ser apagado em Limpar conversa.',
+      'Clique nos timestamps citados na resposta para ouvir a evidência no player e use Copiar resposta para aproveitá-la. Você pode cancelar a consulta a qualquer momento; as 20 perguntas mais recentes ficam salvas no trabalho e podem ser apagadas em Limpar conversa.',
       'Pressione Ctrl+K (ou clique em Busca global no cabeçalho) para pesquisar falas entre todos os trabalhos na Busca instantânea ou explorar o Mapa de assuntos (Onde foi falado de quê).',
     ],
   },
@@ -173,9 +176,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['Ctrl', 'K'], action: 'Abrir ou fechar a Busca global e o Mapa de assuntos', note: 'Use Cmd+K no macOS.' },
       { keys: ['Tab'], action: 'Avançar entre controles; Shift+Tab volta. No início da página, exibe o link Pular para o conteúdo principal.' },
-      { keys: ['↑', '↓'], action: 'Navegar entre itens do menu lateral, lista da fila, lista de arquivos selecionados e histórico.' },
-      { keys: ['←', '→'], action: 'Alternar entre abas em Configurações, Resultados e Explorador do editor, além de arquivos de resultado.' },
-      { keys: ['Home', 'End'], action: 'Ir para o primeiro ou último item em abas, listas lineares e divisores em foco.' },
+      { keys: ['↑', '↓'], anyOf: 2, action: 'Navegar entre itens do menu lateral, lista da fila, lista de arquivos selecionados e histórico.' },
+      { keys: ['←', '→'], anyOf: 2, action: 'Alternar entre abas em Configurações, Resultados e Explorador do editor, além de arquivos de resultado.' },
+      { keys: ['Home', 'End'], anyOf: 2, action: 'Ir para o primeiro ou último item em abas, listas lineares e divisores em foco.' },
       { keys: ['Esc'], action: 'Fechar diálogos abertos ou recolher o painel Localizar e substituir na transcrição.' },
     ],
   },
@@ -206,16 +209,16 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     context: 'Tela Editor de vídeo',
     items: [
       { keys: ['Espaço'], action: 'Reproduzir ou pausar a prévia do vídeo (também aceita a tecla K).' },
-      { keys: ['J', '←'], action: 'Recuar 1 segundo na reprodução.' },
-      { keys: ['L', '→'], action: 'Avançar 1 segundo na reprodução.' },
-      { keys: ['↑', '↓'], action: 'Saltar para a legenda anterior ou para a próxima legenda.' },
+      { keys: ['J', '←'], anyOf: 2, action: 'Recuar 1 segundo na reprodução.' },
+      { keys: ['L', '→'], anyOf: 2, action: 'Avançar 1 segundo na reprodução.' },
+      { keys: ['↑', '↓'], anyOf: 2, action: 'Saltar para a legenda anterior ou para a próxima legenda.' },
       { keys: ['S'], action: 'Dividir a legenda selecionada na posição da agulha (quando 1 legenda está selecionada).' },
       { keys: ['Delete'], action: 'Excluir as legendas selecionadas.' },
       { keys: ['Ctrl', 'Z'], action: 'Desfazer a última alteração nas legendas ou na timeline.' },
       { keys: ['Ctrl', 'Shift', 'Z'], action: 'Refazer uma alteração desfeita (também aceita Ctrl+Y).' },
       { keys: ['Ctrl', 'Roda do mouse'], action: 'Aumentar ou diminuir o zoom horizontal na timeline.' },
       { keys: ['Ctrl', 'Clique'], action: 'Adicionar ou remover legendas da seleção no explorador e na timeline (Shift+Clique seleciona intervalo).' },
-      { keys: ['Shift', '←', '→'], action: 'Nos manipuladores da legenda, na régua ou nos divisores de painel, ajusta em passos maiores.' },
+      { keys: ['Shift', '←', '→'], anyOf: 2, action: 'Nos manipuladores da legenda, na régua ou nos divisores de painel, ajusta em passos maiores.' },
     ],
   },
 ];
@@ -248,12 +251,12 @@ export function filterShortcutGroups(groups: ShortcutGroup[], query: string): Sh
     .filter(group => group.items.length > 0);
 }
 
-function ShortcutKeys({ keys }: { keys: string[] }) {
+function ShortcutKeys({ keys, anyOf = 0 }: Pick<ShortcutEntry, 'keys' | 'anyOf'>) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
       {keys.map((key, index) => (
         <Fragment key={`${key}-${index}`}>
-          {index > 0 && <span aria-hidden="true" className="text-[11px] text-lauda-inkSoft">+</span>}
+          {index > 0 && <span className="text-[11px] text-lauda-inkSoft">{index > keys.length - anyOf ? 'ou' : '+'}</span>}
           <kbd className="rounded border border-lauda-line bg-lauda-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-lauda-ink">
             {key}
           </kbd>
@@ -368,7 +371,7 @@ export function HelpPage() {
                       {group.items.map((item, idx) => (
                         <tr key={`${group.id}-${idx}`}>
                           <td className="py-2 pr-3 align-top">
-                            <ShortcutKeys keys={item.keys} />
+                            <ShortcutKeys keys={item.keys} anyOf={item.anyOf} />
                           </td>
                           <td className="py-2 align-top text-lauda-inkSoft">
                             <span className="text-lauda-ink">{item.action}</span>

@@ -387,3 +387,47 @@ test('GI-12: paginação e parse de FileTabsViewer, LogPage e QueuePanel mantêm
   assert.equal(renderedRows, 100, 'QueuePanel deve paginar filas grandes em 100 itens por página');
   assert.match(html, /Mostrando 1–100 de 349 itens/);
 });
+
+test('GI-76: code-splitting por tela via React.lazy, limpeza de arquivos legados e chunks <= 500 kB', () => {
+  for (const deadFile of [
+    'src/pages/ReportPage.tsx',
+    'src/pages/TranscriptPage.tsx',
+    'src/pages/SubtitlesPage.tsx',
+    'src/components/DropZone.tsx',
+  ]) {
+    assert.equal(fs.existsSync(path.join(root, deadFile)), false, `${deadFile} não deve existir como código morto`);
+  }
+
+  const appSource = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+  assert.match(appSource, /import\s+\{\s*JobPage\s*\}\s+from\s+'\.\/pages\/JobPage'/);
+  for (const lazyTarget of [
+    'VideoEditorPage',
+    'ResultsPage',
+    'SettingsPage',
+    'LimitsPage',
+    'FilesPage',
+    'LogPage',
+    'HelpPage',
+    'GlobalSearchModal',
+  ]) {
+    assert.match(appSource, new RegExp(`const\\s+${lazyTarget}\\s*=\\s*lazy\\(`), `${lazyTarget} deve ser carregado via React.lazy`);
+  }
+  assert.match(appSource, /<Suspense\b[^>]*fallback=/);
+  assert.doesNotMatch(appSource, /ReportPage|TranscriptPage|SubtitlesPage|DropZone/);
+
+  const viteSource = fs.readFileSync(path.join(root, 'vite.config.ts'), 'utf8');
+  assert.match(viteSource, /manualChunks/);
+
+  const assetsDir = path.join(root, 'dist/renderer/assets');
+  if (fs.existsSync(assetsDir)) {
+    const jsFiles = fs.readdirSync(assetsDir).filter(name => name.endsWith('.js'));
+    assert.ok(jsFiles.length >= 10, `Esperado múltiplos chunks JS em dist/renderer/assets, obtido ${jsFiles.length}`);
+    for (const chunkName of ['ResultsPage', 'SettingsPage', 'VideoEditorPage', 'LogPage', 'HelpPage', 'LimitsPage', 'FilesPage', 'GlobalSearchModal']) {
+      assert.ok(jsFiles.some(name => name.startsWith(`${chunkName}-`)), `Chunk separado ausente para ${chunkName}`);
+    }
+    for (const file of jsFiles) {
+      const size = fs.statSync(path.join(assetsDir, file)).size;
+      assert.ok(size < 500 * 1024, `Chunk ${file} excedeu 500 kB (${size} bytes)`);
+    }
+  }
+});

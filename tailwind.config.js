@@ -25,6 +25,7 @@ export default {
           accent: themeColor('--lauda-accent'),
           accentWarm: themeColor('--lauda-accent-warm'),
           danger: themeColor('--lauda-danger'),
+          dangerSolid: themeColor('--lauda-danger-solid'),
           success: themeColor('--lauda-success'),
           media: themeColor('--lauda-media-name'),
           primary: themeColor('--lauda-primary'),

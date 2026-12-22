@@ -347,7 +347,7 @@ def transcribe(
             ids = modelo.generate(
                 entrada,
                 language=idioma,
-                task="transcribe",
+                task="translate" if options.asr_translate else "transcribe",
                 num_beams=1,
                 do_sample=False,
                 return_timestamps=True,

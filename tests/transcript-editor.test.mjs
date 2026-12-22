@@ -20,7 +20,6 @@ await esbuild.build({
     path.join(root, 'src/components/transcriptEditorModel.ts'),
     path.join(root, 'src/components/TranscriptEditor.tsx'),
     path.join(root, 'src/components/FileTabsViewer.tsx'),
-    path.join(root, 'src/pages/TranscriptPage.tsx'),
     path.join(root, 'src/desktop.tsx'),
   ],
   outdir: compiledDir,
@@ -36,7 +35,7 @@ await esbuild.build({
 
 const model = await import(pathToFileURL(path.join(compiledDir, 'components/transcriptEditorModel.mjs')).href);
 const { TranscriptEditor } = await import(pathToFileURL(path.join(compiledDir, 'components/TranscriptEditor.mjs')).href);
-const { TranscriptPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/TranscriptPage.mjs')).href);
+const { FileTabsViewer } = await import(pathToFileURL(path.join(compiledDir, 'components/FileTabsViewer.mjs')).href);
 const { Desktop, defaults } = await import(pathToFileURL(path.join(compiledDir, 'desktop.mjs')).href);
 
 test.after(() => {
@@ -184,7 +183,7 @@ test('GI-31: extração de trecho de áudio (ffmpeg e fallback PCM WAV) preserva
   }
 });
 
-test('GI-31: editor de transcrição e TranscriptPage mantêm labels, nomes acessíveis e alvos', () => {
+test('GI-31: editor de transcrição e FileTabsViewer mantêm labels, nomes acessíveis e alvos', () => {
   const ctx = {
     prefs: { ...defaults, options: { ...defaults.options, output_dir: path.resolve('saida') } },
     queue: { items: [], running: false, paused: false, activeId: null, schedule: null, controlState: 'idle', controlMessage: null, stopped: false },
@@ -205,10 +204,19 @@ test('GI-31: editor de transcrição e TranscriptPage mantêm labels, nomes aces
     }),
   };
 
-  const pageHtml = renderToStaticMarkup(
-    React.createElement(Desktop.Provider, { value: ctx }, React.createElement(TranscriptPage, { outputDir: path.resolve('saida') })),
+  const viewerHtml = renderToStaticMarkup(
+    React.createElement(
+      Desktop.Provider,
+      { value: ctx },
+      React.createElement(FileTabsViewer, {
+        outputDir: path.resolve('saida'),
+        fileExtensions: ['.transcript.txt', '.falas.txt'],
+        emptyMessage: 'Nenhuma transcrição encontrada.',
+        allowEdit: true,
+      }),
+    ),
   );
-  assert.match(pageHtml, /edição interativa/i);
+  assert.match(viewerHtml, /Nenhuma transcrição encontrada\./);
 
   const segments = [
     { id: 0, start: 0, end: 2.5, text: 'Olá mundo.', speaker: 'SPEAKER_00' },

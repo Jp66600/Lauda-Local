@@ -724,3 +724,40 @@ def _topics_lookup(works_cache: dict[str, Any]) -> dict[str, str]:
         if labels:
             out[search_index._norm_key(Path(dp))] = " | ".join(labels)
     return out
+
+
+def remove_works_from_topic_map(
+    data_paths: list[str] | None = None,
+    output_dirs: list[str] | None = None,
+    *,
+    map_path: Path | None = None,
+) -> int:
+    """Remove trabalhos excluídos do cache de mapa temático quando existir."""
+    target_map = map_path or topic_map_path()
+    if not target_map.is_file():
+        return 0
+    dp_keys = {search_index._loose_norm_key(p) for p in (data_paths or []) if type(p) is str and p.strip()}
+    dir_keys = {search_index._loose_norm_key(d) for d in (output_dirs or []) if type(d) is str and d.strip()}
+    if not dp_keys and not dir_keys:
+        return 0
+
+    removed = 0
+
+    def _prune(raw: Any) -> Any:
+        nonlocal removed
+        if not isinstance(raw, dict) or not isinstance(raw.get("works"), dict):
+            return raw
+        kept: dict[str, Any] = {}
+        for dp, entry in raw["works"].items():
+            dp_norm = search_index._loose_norm_key(dp)
+            work_dir_norm = search_index._loose_norm_key(search_index._resolve_work_dir(Path(dp)))
+            if dp_norm in dp_keys or work_dir_norm in dir_keys:
+                removed += 1
+                continue
+            kept[dp] = entry
+        if removed == 0:
+            return raw
+        return {**raw, "works": kept}
+
+    json_store.update(target_map, _empty_map(), _prune)
+    return removed

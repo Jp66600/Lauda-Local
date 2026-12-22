@@ -46,7 +46,10 @@ export async function checkRun51({ temporary, launch, connect, terminateTree, py
     const ui = await connect(profile, child);
     const visiblePanel = `document.querySelector('[role="tabpanel"]:not([hidden])')`;
     const click = (label, selector = 'button') => ui(`(() => { const b = [...${visiblePanel}.querySelectorAll(${JSON.stringify(selector)})].find(e => e.textContent.trim() === ${JSON.stringify(label)}); if (!b || b.disabled) throw new Error('Controle ausente/desabilitado: ' + ${JSON.stringify(label)}); b.click(); })()`);
-    const tab = label => ui(`[...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
+    const tab = async label => {
+      await until(() => ui(`Boolean([...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === ${JSON.stringify(label)}))`), `aba ${label}`);
+      return ui(`[...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
+    };
     const state = () => ui('window.laudaAPI.listOllamaModels()');
     const noTechnicalNormalDetails = async () => {
       const text = await ui(`${visiblePanel}.innerText`);

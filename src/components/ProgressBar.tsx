@@ -35,6 +35,7 @@ export const STAGE_LABELS: Record<string, string> = {
   diarize: 'Identificando falantes',
   summarize: 'Gerando resumo (Ollama)',
   title: 'Sugerindo título (Ollama)',
+  translation: 'Traduzindo legendas (Ollama)',
   visual: 'Gerando miniaturas de vídeo',
   video: 'Gravando vídeo legendado',
   render: 'Gerando saídas',

@@ -294,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
 
             emit({"library": load_projects()})
             return 0
+        if args and args[0] == "summary-templates":
+            from .summary_templates import load as load_summary_templates
+
+            emit({"library": load_summary_templates()})
+            return 0
         if args and args[0] == "search":
             from .search_index import search_works
 
@@ -315,6 +320,23 @@ def main(argv: list[str] | None = None) -> int:
                     refresh=bool(saved.get("refresh", True)),
                 )
             )
+            return 0
+        if args and args[0] == "search-remove":
+            from .search_index import remove_works_from_index
+            from .topic_mapper import remove_works_from_topic_map
+
+            saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para search-remove: esperado objeto.")
+            raw_dps = saved.get("data_paths") or []
+            raw_dirs = saved.get("output_dirs") or []
+            if not isinstance(raw_dps, list) or any(type(p) is not str or not p.strip() for p in raw_dps):
+                raise ValueError("data_paths inválido para search-remove.")
+            if not isinstance(raw_dirs, list) or any(type(d) is not str or not d.strip() for d in raw_dirs):
+                raise ValueError("output_dirs inválido para search-remove.")
+            res = remove_works_from_index(data_paths=raw_dps, output_dirs=raw_dirs)
+            remove_works_from_topic_map(data_paths=raw_dps, output_dirs=raw_dirs)
+            emit(res)
             return 0
         if args and args[0] == "topic-map":
             from .topic_mapper import get_topic_map
@@ -381,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
                 _start_parent_watchdog(cancel)
                 threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
                 result = _export_clip(task_payload, cancel)
-            elif task["action"] in ("start-ollama", "install-model", "pull-model", "uninstall-model", "rename-job", "plan-migration", "map-topics", "ask-transcript"):
+            elif task["action"] in ("start-ollama", "install-model", "pull-model", "uninstall-model", "rename-job", "plan-migration", "map-topics", "ask-transcript", "regenerate-summary", "translate-subtitles"):
                 from .desktop_services import run_task
 
                 _start_parent_watchdog(cancel)

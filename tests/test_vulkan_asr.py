@@ -170,6 +170,10 @@ def test_word_timestamps_keep_phrases_as_segments(tmp_path, monkeypatch, word_ti
     assert not {"-ml", "--max-len", "-sow", "--split-on-word"} & set(seen[0]) and "-ojf" in seen[0]
     assert [s.text for s in result.segments] == ["Bom dia equipe"]
     assert [w.word for w in result.segments[0].words] == (["Bom", "dia", "equipe"] if word_timestamps else [])
+    # GI-78: tradução direta para inglês é opt-in também no whisper.cpp.
+    options.asr_translate = True
+    vulkan_asr.transcribe(wav, options, choice)
+    assert "-tr" not in seen[0] and "-tr" in seen[1]
 
 
 def test_gpu_verification_rejects_enumeration_and_wrong_adapter():

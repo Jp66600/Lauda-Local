@@ -217,6 +217,7 @@ export async function checkRun65({ temporary, launch, connect, connectSocket, te
     })()`);
 
     await click('Configurações');
+    await wait(`Boolean([...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === 'Modelos e Downloads'))`, 'aba Modelos e Downloads');
     await ui(`[...document.querySelectorAll('[role="tablist"][aria-label="Configurações"] button')].find(b => b.textContent === 'Modelos e Downloads').click()`);
     await wait(`Boolean(document.querySelector('progress.lauda-disk-progress'))`, 'barra de disco visível');
 

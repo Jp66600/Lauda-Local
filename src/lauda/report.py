@@ -316,6 +316,7 @@ def _section_language(result: JobResult) -> list[str]:
     lines += [
         _kv("Idioma", language.code),
         _kv("Origem", origem),
+        *([_kv("Transcrição", "traduzida direto para inglês pelo Whisper")] if result.processing.effective_options.get("asr_translate") is True else []),
         _kv(
             "Confiança",
             _fmt_float((language.probability or 0) * 100, "%", 1) if language.probability else "—",
@@ -558,6 +559,8 @@ def _section_structure(result: JobResult) -> list[str]:
     summary = result.summary
     if summary.available:
         lines.append(f"  Resumo ({summary.provider} / {summary.model})")
+        if summary.template_name:
+            lines += wrap_text(f"Template: {summary.template_name}", width=WIDTH - 4, indent="    ")
         if summary.runtime.get("calls"):
             evidence = summary.runtime["calls"][-1]
             lines.append(f"  Solicitado: {summary.runtime.get('requested_model')} | Efetivo: {evidence.get('model')} | Dispositivo: {evidence.get('device', 'desconhecido')}")

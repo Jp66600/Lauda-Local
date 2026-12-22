@@ -9,9 +9,10 @@ import { VideoSpeakersPanel } from './VideoSpeakersPanel';
 import { MediaSyncPlayer, type FallbackClipState, type MediaSyncHandle } from './MediaSyncPlayer';
 import { MediaFileName } from './MediaFileName';
 import { computeAutoScrollTop, findActiveSegmentIndex, findActiveWordIndex } from './mediaSyncModel';
+import { withoutLanguageSuffix } from '../../electron/subtitle-translation';
 import { computeSegmentEdits, createDraftSegments, type DraftSegment } from './transcriptEditorModel';
 
-interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; suppliedDataPath?: string; refreshToken?: number; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean; seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null; mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null> }
+interface Props { onContentUpdated?: () => void; contentQuery?: string; speakerFilter?: string; onDirtyChange?: (dirty: boolean) => void; suppliedFiles?: OutputFileEntry[]; suppliedPath?: string; suppliedDataPath?: string; translatedFiles?: string[]; refreshToken?: number; outputDir: string; fileExtensions: string[]; emptyMessage: string; allowBackfill?: boolean; allowEdit?: boolean; seekRequest?: { seconds: number; token: number; autoplay?: boolean } | null; mediaControllerRef?: React.MutableRefObject<MediaSyncHandle | null> }
 
 export const FILE_PAGE_SIZE = 60;
 export const BLOCK_PAGE_SIZE = 100;
@@ -63,7 +64,18 @@ function PageControls({
   );
 }
 
-export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, suppliedDataPath, refreshToken = 0, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated, seekRequest, mediaControllerRef }) => {
+/** `aula.en.srt` ao lado de `aula.srt` é a tradução dele. */
+function isTranslationOf(file: OutputFileEntry, all: OutputFileEntry[]): boolean {
+  const [, stem, suffix] = /^(.*?)((?:\.(?:transcript|falas))?\.(?:txt|srt|vtt))$/i.exec(file.name) || [];
+  const base = stem ? withoutLanguageSuffix(stem) : null;
+  return Boolean(base && all.some(other => other.name === `${base}${suffix}`));
+}
+
+function originalsFirst(files: OutputFileEntry[]): OutputFileEntry[] {
+  return [...files].sort((a, b) => Number(isTranslationOf(a, files)) - Number(isTranslationOf(b, files)));
+}
+
+export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emptyMessage, allowBackfill, allowEdit, suppliedFiles, suppliedPath, suppliedDataPath, translatedFiles, refreshToken = 0, contentQuery = '', speakerFilter = '', onDirtyChange, onContentUpdated, seekRequest, mediaControllerRef }) => {
   const desktop = useDesktop();
   const scanKey = useId();
   const discardTitleId = useId();
@@ -118,7 +130,7 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
 
   async function refresh() {
     if (suppliedFiles) {
-      const entries = suppliedFiles.filter(file => fileExtensions.some(ext => file.name.endsWith(ext)));
+      const entries = originalsFirst(suppliedFiles.filter(file => fileExtensions.some(ext => file.name.endsWith(ext))));
       setFiles(entries); setCurrent(old => entries.find(f => f.path === suppliedPath)?.path || (entries.some(f => f.path === old) ? old : entries[0]?.path || '')); return;
     }
     if (!outputDir) {
@@ -235,7 +247,9 @@ export const FileTabsViewer: React.FC<Props> = ({ outputDir, fileExtensions, emp
   }
 
   const selected = useMemo(() => files.find(file => file.path === current), [files, current]);
-  const isTranscript = /\.(transcript|falas)\.txt$/i.test(current);
+  // O editor trabalha sobre a transcrição original: uma tradução aparece só como texto.
+  const isTranslated = Boolean(translatedFiles?.some(file => file.toLowerCase() === current.toLowerCase())) || (selected ? isTranslationOf(selected, files) : false);
+  const isTranscript = !isTranslated && /\.(transcript|falas)\.txt$/i.test(current);
   const isSubtitle = /\.(srt|vtt)$/i.test(current);
   const canEdit = Boolean(allowEdit && isTranscript && segments.length > 0);
   const dirtyCount = useMemo(

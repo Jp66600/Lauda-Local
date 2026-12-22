@@ -55,7 +55,7 @@ export async function checkRun61({ temporary, media, launch, connect, connectSoc
       // Use actual pointer input, so an offscreen sidebar cannot pass via HTMLElement.click().
       const point = await ui(`(() => { const b = [...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label)}); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
       for (const type of ['mousePressed', 'mouseReleased']) await ui.cdp('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
-      await wait(`document.querySelector('header h2')?.textContent === ${JSON.stringify(label)}`, `navegar para ${label}`);
+      await wait(`document.querySelector('header h2')?.textContent === ${JSON.stringify(label)} && !document.querySelector('[data-testid="page-loading-fallback"]')`, `navegar para ${label}`);
     };
     await wait(`document.querySelector('input[required]')?.value === ${JSON.stringify(output)}`, 'preferências isoladas');
     // Unrestricted scrollIntoView and implicit focus were sufficient to move the hidden shell.

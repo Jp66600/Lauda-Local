@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { CloseConfirmationRequest, OpenJobResultTarget, PageKey, Preferences, QueueItem, QueueState, ScheduleReconcileAction, ScheduleReconciliation, TaskProgress, TaskAction, TaskResult } from './types';
 import { Desktop, defaults, api, buttonClass, cardClass, iconButtonClass, primaryClass } from './desktop';
@@ -7,21 +7,27 @@ import { pickResultTarget } from '../electron/taskbar-progress';
 import { Sidebar } from './components/Sidebar';
 import { UiModeSelector } from './components/UiModeSelector';
 import { Header } from './components/Header';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { MediaFileName } from './components/MediaFileName';
 import { JobPage } from './pages/JobPage';
-import { VideoEditorPage } from './pages/VideoEditorPage';
-import { ResultsPage } from './pages/ResultsPage';
-import { ReportPage } from './pages/ReportPage';
-import { LogPage } from './pages/LogPage';
-import { TranscriptPage } from './pages/TranscriptPage';
-import { SubtitlesPage } from './pages/SubtitlesPage';
-import { FilesPage } from './pages/FilesPage';
-import { LimitsPage } from './pages/LimitsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { HelpPage } from './pages/HelpPage';
 
-const titles: Record<PageKey, string> = { results: 'Resultados', video: 'Editor de vídeo', job: 'Novo trabalho', report: 'Relatório', log: 'Logs', transcript: 'Transcrição', subtitles: 'Legendas', files: 'Arquivos', limits: 'Desempenho', settings: 'Configurações', help: 'Ajuda' };
+const VideoEditorPage = lazy(() => import('./pages/VideoEditorPage').then(m => ({ default: m.VideoEditorPage })));
+const ResultsPage = lazy(() => import('./pages/ResultsPage').then(m => ({ default: m.ResultsPage })));
+const LogPage = lazy(() => import('./pages/LogPage').then(m => ({ default: m.LogPage })));
+const FilesPage = lazy(() => import('./pages/FilesPage').then(m => ({ default: m.FilesPage })));
+const LimitsPage = lazy(() => import('./pages/LimitsPage').then(m => ({ default: m.LimitsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const HelpPage = lazy(() => import('./pages/HelpPage').then(m => ({ default: m.HelpPage })));
+const GlobalSearchModal = lazy(() => import('./components/GlobalSearchModal').then(m => ({ default: m.GlobalSearchModal })));
+
+const LEGACY_RESULT_PAGES = new Set<PageKey>(['report', 'transcript', 'subtitles']);
+const titles: Record<PageKey, string> = { results: 'Resultados', video: 'Editor de vídeo', job: 'Novo trabalho', report: 'Resultados', log: 'Logs', transcript: 'Resultados', subtitles: 'Resultados', files: 'Arquivos', limits: 'Desempenho', settings: 'Configurações', help: 'Ajuda' };
+
+const PageLoadingFallback: React.FC = () => (
+  <div data-testid="page-loading-fallback" role="status" aria-live="polite" className="flex items-center gap-2 rounded-xl border border-lauda-line bg-lauda-surface p-4 text-sm text-lauda-inkSoft">
+    <Loader2 aria-hidden="true" size={16} className="shrink-0 animate-spin text-lauda-accent" />
+    <span>Carregando tela…</span>
+  </div>
+);
 
 function formatTaskBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
@@ -63,6 +69,7 @@ export const App: React.FC = () => {
   const [incomingMedia, setIncomingMedia] = useState<{ token: number; paths: string[] } | null>(null);
   const incomingMediaToken = useRef(0);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalSearchMounted, setGlobalSearchMounted] = useState(false);
   const [globalSearchTab, setGlobalSearchTab] = useState<'search' | 'topics'>('search');
   const [focusQueueToken, setFocusQueueToken] = useState(0);
   const prevQueueRef = useRef<QueueState | null>(null);
@@ -84,7 +91,20 @@ export const App: React.FC = () => {
     setExitSource(editorDirty.current ? 'video' : 'settings');
   }, []);
   const navigate = useCallback((next: PageKey) => {
-    if (page !== next) guardNavigation(() => { if (next === 'settings') setSettingsTab('general'); setPage(next); });
+    const resolved: PageKey = LEGACY_RESULT_PAGES.has(next) ? 'results' : next;
+    if (page === resolved) {
+      if (LEGACY_RESULT_PAGES.has(next)) {
+        setRequestedResult({ page: next as OpenJobResultTarget['page'], token: Date.now() + Math.random() });
+      }
+      return;
+    }
+    guardNavigation(() => {
+      if (resolved === 'settings') setSettingsTab('general');
+      if (LEGACY_RESULT_PAGES.has(next)) {
+        setRequestedResult({ page: next as OpenJobResultTarget['page'], token: Date.now() + Math.random() });
+      }
+      setPage(resolved);
+    });
   }, [page, guardNavigation]);
   const openSettings = useCallback((tab: 'general' | 'ollama' | 'models' | 'projects') => guardNavigation(() => {
     setSettingsTab(tab);
@@ -145,6 +165,10 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, [globalSearchOpen]);
+
+  useEffect(() => {
+    if (globalSearchOpen) setGlobalSearchMounted(true);
   }, [globalSearchOpen]);
 
   useEffect(() => {
@@ -219,12 +243,13 @@ export const App: React.FC = () => {
   const outputDir = prefs.options.output_dir || '';
   const content = () => {
     switch (page) {
-      case 'results': return <ResultsPage />;
+      case 'results':
+      case 'report':
+      case 'transcript':
+      case 'subtitles':
+        return <ResultsPage />;
       case 'video': return <VideoEditorPage key={requestedResult?.page === 'video' ? requestedResult.token : 'editor'} onDirtyChange={onEditorDirty} />;
       case 'job': return <JobPage />;
-      case 'report': return <ReportPage outputDir={outputDir} />;
-      case 'transcript': return <TranscriptPage outputDir={outputDir} />;
-      case 'subtitles': return <SubtitlesPage outputDir={outputDir} />;
       case 'log': return <LogPage />;
       case 'files': return <FilesPage />;
       case 'limits': return <LimitsPage />;
@@ -251,64 +276,67 @@ export const App: React.FC = () => {
           onOpenGlobalSearch={() => openGlobalSearch('search')}
         />
         {error && <div role="alert" className="mx-6 mt-2 flex max-h-32 shrink-0 items-start justify-between gap-4 overflow-auto rounded-xl border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-sm"><span className="min-w-0 break-words select-text">{error}</span><button type="button" className={iconButtonClass} aria-label="Fechar aviso" onClick={() => setError('')}><span aria-hidden="true">✕</span></button></div>}
-        <main id="main-content" tabIndex={-1} className={page === 'video' ? 'video-editor-main min-h-0 min-w-0 flex-1' : `min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-6 ${page === 'job' ? 'scroll-pb-20' : ''}`}>
-          {task && (
-            <div className={`${page === 'video' ? 'max-h-24 shrink-0 overflow-auto' : 'mb-4'} rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 p-4 text-sm space-y-2`}>
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Loader2 aria-hidden="true" size={16} className="shrink-0 animate-spin text-lauda-accent" />
-                  <p role="status" className="min-w-0 break-words font-medium text-lauda-ink">{task.message}</p>
-                </div>
-                <div className="flex items-center gap-3">
-                  {task.fraction !== null && (
-                    <span className="font-mono text-xs font-semibold text-lauda-accent">
-                      {Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%
-                    </span>
-                  )}
-                  {['start-ollama', 'pull-model', 'install-model', 'benchmark', 'plan-migration', 'export-video-clip', 'map-topics', 'ask-transcript'].includes(task.action) && (
-                    <button type="button" className={buttonClass} onClick={() => { void api().cancelTask().catch(reportError); }}>
-                      Cancelar operação
-                    </button>
-                  )}
-                </div>
+        {/* Fora do <main>: progresso e cancelamento continuam à vista com a página rolada. */}
+        {task && (
+          <div data-testid="task-banner" className="mx-6 mt-2 max-h-32 shrink-0 space-y-2 overflow-auto rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Loader2 aria-hidden="true" size={16} className="shrink-0 animate-spin text-lauda-accent" />
+                <p role="status" className="min-w-0 break-words font-medium text-lauda-ink">{task.message}</p>
               </div>
-              {(task.downloaded_bytes !== undefined || task.speed_bps !== undefined || task.eta_seconds !== undefined) && (
-                <div className="flex flex-wrap items-center gap-3 text-xs text-lauda-inkSoft">
-                  {task.downloaded_bytes !== undefined && (
-                    <span>
-                      {formatTaskBytes(task.downloaded_bytes)}
-                      {task.total_bytes ? ` / ${formatTaskBytes(task.total_bytes)}` : ''}
-                    </span>
-                  )}
-                  {task.speed_bps !== undefined && task.speed_bps > 0 && (
-                    <span>{formatTaskBytes(task.speed_bps)}/s</span>
-                  )}
-                  {task.eta_seconds !== undefined && task.eta_seconds !== null && task.eta_seconds >= 0 && (
-                    <span>{formatTaskEta(task.eta_seconds)}</span>
-                  )}
-                </div>
-              )}
-              {task.fraction !== null ? (
-                <progress
-                  aria-label="Progresso da operação"
-                  aria-valuetext={`${Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%`}
-                  className="h-2 w-full accent-teal-600"
-                  max={1}
-                  value={Math.min(1, Math.max(0, task.fraction))}
-                />
-              ) : (
-                <div
-                  role="progressbar"
-                  aria-label="Progresso da operação"
-                  aria-valuetext="Em andamento"
-                  className="h-2 w-full overflow-hidden rounded-full bg-lauda-line/50"
-                >
-                  <div className="lauda-shimmer h-full w-1/3 rounded-full bg-lauda-accent" />
-                </div>
-              )}
+              <div className="flex items-center gap-3">
+                {task.fraction !== null && (
+                  <span className="font-mono text-xs font-semibold text-lauda-accent">
+                    {Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%
+                  </span>
+                )}
+                {['start-ollama', 'pull-model', 'install-model', 'benchmark', 'plan-migration', 'export-video-clip', 'map-topics', 'ask-transcript', 'regenerate-summary', 'translate-subtitles'].includes(task.action) && (
+                  <button type="button" className={buttonClass} onClick={() => { void api().cancelTask().catch(reportError); }}>
+                    Cancelar operação
+                  </button>
+                )}
+              </div>
             </div>
-          )}
-          {content()}
+            {(task.downloaded_bytes !== undefined || task.speed_bps !== undefined || task.eta_seconds !== undefined) && (
+              <div className="flex flex-wrap items-center gap-3 text-xs text-lauda-inkSoft">
+                {task.downloaded_bytes !== undefined && (
+                  <span>
+                    {formatTaskBytes(task.downloaded_bytes)}
+                    {task.total_bytes ? ` / ${formatTaskBytes(task.total_bytes)}` : ''}
+                  </span>
+                )}
+                {task.speed_bps !== undefined && task.speed_bps > 0 && (
+                  <span>{formatTaskBytes(task.speed_bps)}/s</span>
+                )}
+                {task.eta_seconds !== undefined && task.eta_seconds !== null && task.eta_seconds >= 0 && (
+                  <span>{formatTaskEta(task.eta_seconds)}</span>
+                )}
+              </div>
+            )}
+            {task.fraction !== null ? (
+              <progress
+                aria-label="Progresso da operação"
+                aria-valuetext={`${Math.round(Math.min(1, Math.max(0, task.fraction)) * 100)}%`}
+                className="h-2 w-full accent-teal-600"
+                max={1}
+                value={Math.min(1, Math.max(0, task.fraction))}
+              />
+            ) : (
+              <div
+                role="progressbar"
+                aria-label="Progresso da operação"
+                aria-valuetext="Em andamento"
+                className="h-2 w-full overflow-hidden rounded-full bg-lauda-line/50"
+              >
+                <div className="lauda-shimmer h-full w-1/3 rounded-full bg-lauda-accent" />
+              </div>
+            )}
+          </div>
+        )}
+        <main id="main-content" tabIndex={-1} className={page === 'video' ? 'video-editor-main min-h-0 min-w-0 flex-1' : `min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-6 ${page === 'job' ? 'scroll-pb-20' : ''}`}>
+          <Suspense fallback={<PageLoadingFallback />}>
+            {content()}
+          </Suspense>
         </main>
       </div>
     </div>
@@ -382,12 +410,16 @@ export const App: React.FC = () => {
         </div>
       </div>
     </dialog>
-    <GlobalSearchModal
-      open={globalSearchOpen}
-      initialTab={globalSearchTab}
-      onClose={() => setGlobalSearchOpen(false)}
-      onSelectResult={openResult}
-    />
+    {(globalSearchOpen || globalSearchMounted) && (
+      <Suspense fallback={null}>
+        <GlobalSearchModal
+          open={globalSearchOpen}
+          initialTab={globalSearchTab}
+          onClose={() => setGlobalSearchOpen(false)}
+          onSelectResult={openResult}
+        />
+      </Suspense>
+    )}
   </Desktop.Provider>;
 };
 

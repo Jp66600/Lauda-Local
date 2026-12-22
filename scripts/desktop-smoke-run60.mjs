@@ -17,7 +17,10 @@ export async function checkRun60({ temporary, media, launch, connect, connectSoc
       ui = await connect(profile, child);
     };
     const wait = (expression, label) => until(() => ui(expression), `RUN-60 ${label}`);
-    const click = text => ui(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)}); if (!b || b.disabled) throw new Error('Botão indisponível: ' + ${JSON.stringify(text)}); b.click(); })()`);
+    const click = async text => {
+      await wait(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled))`, `botão ${text}`);
+      return ui(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled); if (!b) throw new Error('Botão indisponível: ' + ${JSON.stringify(text)}); b.click(); })()`);
+    };
     const setField = (label, value) => ui(`(() => {
       const l = [...document.querySelectorAll('label')].find(l => l.textContent.trim() === ${JSON.stringify(label)});
       const el = document.getElementById(l.htmlFor);
@@ -109,6 +112,7 @@ export async function checkRun60({ temporary, media, launch, connect, connectSoc
     assert.deepEqual((await ui('window.laudaAPI.getPrefs()')).options, savedOptions);
 
     await click('Configurações');
+    await wait(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Resumo e IA (Ollama)' && !b.disabled)`, 'Configurações carregada');
     await click('Resumo e IA (Ollama)');
     await wait(`document.querySelector('[data-testid="settings-text-model-status"]')?.innerText.startsWith('Pronto')`, 'IA no Simples');
     assert.doesNotMatch(await ui('document.body.innerText'), /127\.0\.0\.1|OLLAMA_HOST|Raciocínio do resumo|Detalhes técnicos/);
@@ -128,7 +132,7 @@ export async function checkRun60({ temporary, media, launch, connect, connectSoc
     await mode('advanced');
     assert.match(await ui('document.body.innerText'), /CTranslate2|ONNX/);
     await click('Desempenho');
-    assert.match(await ui('document.body.innerText'), /Ajuste fino do motor/);
+    await wait(`document.body.innerText.includes('Ajuste fino do motor')`, 'Desempenho no Avançado');
     await mode('simple');
     assert.doesNotMatch(await ui('document.body.innerText'), /Ajuste fino do motor|DirectML|onnxruntime/);
     await mode('advanced');

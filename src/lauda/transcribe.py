@@ -332,6 +332,19 @@ def _make_engine(model: Any, options: JobOptions) -> tuple[Any, dict[str, Any]]:
     return BatchedInferencePipeline(model=model), {"batch_size": options.batch_size}
 
 
+#: Estes modelos foram destilados só para transcrever: com `translate`, devolvem o
+#: idioma original e o trabalho sairia errado sem aviso.
+TRANSLATE_MODEL_HINT = (
+    "Transcrever direto em inglês não funciona com os modelos turbo e distil. "
+    "Escolha tiny, base, small, medium ou large-v3."
+)
+
+
+def can_translate_audio(model: str) -> bool:
+    name = Path(model).name.lower()
+    return not ("turbo" in name or "distil" in name or name.endswith(".en"))
+
+
 def _run_transcription(
     model: Any,
     choice: RuntimeChoice,
@@ -343,6 +356,11 @@ def _run_transcription(
 ) -> TranscriptionOutput:
     vad_parameters = {"min_silence_duration_ms": 500, "speech_pad_ms": 200}
     engine, extra = _make_engine(model, options)
+    if options.asr_translate:
+        # O motor pode ter trocado o modelo pedido por outro que cabe na memória.
+        if not can_translate_audio(choice.model):
+            raise TranscriptionError("O modelo escolhido não traduz áudio.", hint=TRANSLATE_MODEL_HINT)
+        extra = {**extra, "task": "translate"}
     try:
         segments_iter, info = engine.transcribe(
             str(wav_path),

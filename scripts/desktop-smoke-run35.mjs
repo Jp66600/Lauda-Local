@@ -254,6 +254,7 @@ export async function checkRun35({ temporary, launch, connect, connectSocket, te
   // SettingsPage: catálogo Ollama, aviso de VRAM, seleção 1 clique (sem download) e download explícito.
   await main(`globalThis.__run35Current = globalThis.__run35Profiles.rx580Dml`);
   await ui(`[...document.querySelectorAll('nav button')].find(b => b.textContent === 'Configurações').click()`);
+  await wait(() => ui(`Boolean([...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === 'Resumo e IA (Ollama)'))`), 'aba Resumo e IA (Ollama) carregada');
   await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === 'Resumo e IA (Ollama)').click()`);
   await wait(() => ui(`document.querySelector('[aria-label="Modelos Ollama recomendados para este hardware"]')?.textContent.includes('qwen3:8b')`), 'catálogo Ollama na SettingsPage');
   assert.equal(await main(`globalThis.__run35PullCalls.length`), 0);

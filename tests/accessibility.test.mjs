@@ -265,6 +265,10 @@ test('GI-72: tela de Ajuda reflete os fluxos atuais, lista atalhos por contexto 
   assert.match(helpHtml, /Modelo de Resumo, Títulos e Busca Inteligente \(Ollama\)/);
   assert.match(helpHtml, /Simples/);
   assert.match(helpHtml, /Avançada/);
+  // Teclas alternativas não podem parecer combinação; o histórico de perguntas é salvo no trabalho (GI-74).
+  const shortcutText = helpHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  for (const label of ['Home ou End', '↑ ou ↓', 'J ou ←', 'Shift + ← ou →', 'Ctrl + Shift + Z', 'Alt + ↑']) assert.ok(shortcutText.includes(label), label);
+  assert.doesNotMatch(shortcutText, /Home \+ End|em memória durante a sessão/);
   assert.match(helpHtml, /iniciado automaticamente sob demanda/);
   assert.match(helpHtml, /GPU Vulkan/);
 
@@ -288,4 +292,14 @@ test('GI-72: tela de Ajuda reflete os fluxos atuais, lista atalhos por contexto 
   assert.ok(filterShortcutGroups(SHORTCUT_GROUPS, 'Espaço').some(group => group.id === 'transcript'));
   assert.ok(filterShortcutGroups(SHORTCUT_GROUPS, 'Espaço').some(group => group.id === 'video'));
   assert.equal(filterShortcutGroups(SHORTCUT_GROUPS, 'termo-inexistente-xyz').length, 0);
+});
+
+test('botão destrutivo tem contraste WCAG AA com texto branco nos temas claro e escuro', () => {
+  const css = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
+  const tones = [...css.matchAll(/--lauda-danger-solid:\s*#([0-9a-f]{6})/gi)].map(match => match[1]);
+  assert.ok(tones.length >= 1);
+  for (const hex of tones) {
+    const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    assert.ok(1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5, hex);
+  }
 });

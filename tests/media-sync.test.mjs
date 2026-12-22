@@ -7,9 +7,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { isKnownWorkDataPath, isPathInsideDir, MediaStreamServer, parseRangeHeader } from '../dist/electron/media-stream.js';
+import { isKnownWorkArtifactPath, isKnownWorkDataPath, isPathInsideDir, MediaStreamServer, parseRangeHeader } from '../dist/electron/media-stream.js';
 import { readOutputSummaryAsync } from '../dist/electron/storage.js';
-import { parseMediaStreamRequest } from '../dist/electron/validation.js';
+import { parseMediaStreamRequest, parseOpenMediaStreamRequest } from '../dist/electron/validation.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 fs.mkdirSync(path.join(root, 'build'), { recursive: true });
@@ -181,6 +181,22 @@ test('RUN-42: validação de trabalhos conhecidos recusa caminhos externos e val
 
     assert.equal(parseMediaStreamRequest({ dataPath: validData }), path.resolve(validData));
     assert.throws(() => parseMediaStreamRequest({ dataPath: notDataJson }), /\.data\.json/);
+
+    // GI-75: validação de streaming para artefatos .legendado.mp4/.mkv no mesmo trabalho.
+    const burnedMp4 = path.join(nestedDir, 'reuniao.legendado.mp4');
+    const siblingBurned = path.join(nestedDir, 'outro.legendado.mp4');
+    const outsideBurned = path.join(outsiderRoot, 'invasor.legendado.mp4');
+    fs.writeFileSync(burnedMp4, 'mp4');
+    fs.writeFileSync(siblingBurned, 'mp4');
+    fs.writeFileSync(outsideBurned, 'mp4');
+    assert.equal(isKnownWorkArtifactPath(burnedMp4, [knownRoot], validData), true);
+    assert.equal(isKnownWorkArtifactPath(siblingBurned, [knownRoot], validData), false);
+    assert.equal(isKnownWorkArtifactPath(outsideBurned, [knownRoot]), false);
+    assert.deepEqual(parseOpenMediaStreamRequest({ dataPath: validData, artifactPath: burnedMp4 }), {
+      dataPath: path.resolve(validData),
+      artifactPath: path.resolve(burnedMp4),
+    });
+    assert.throws(() => parseOpenMediaStreamRequest({ artifactPath: notDataJson }), /\.legendado\./i);
 
     const leanSummary = await readOutputSummaryAsync(validData);
     assert.equal('words' in leanSummary.segments[0], false);

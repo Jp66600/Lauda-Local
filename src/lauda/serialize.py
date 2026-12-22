@@ -36,6 +36,8 @@ SCHEMA_VERSION = 1
 
 def to_json_dict(result: JobResult) -> dict[str, Any]:
     """Estrutura estável do JSON (ordem das chaves fixa)."""
+    from . import translate
+
     return {
         "schema_version": SCHEMA_VERSION,
         "source": asdict(result.source),
@@ -91,6 +93,7 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
         "file_stem": result.file_stem,
         **({"project": result.project} if result.project is not None else {}),
         **({"project_mentions": list(result.project_mentions)} if result.project_mentions else {}),
+        **({"translations": translate.to_json(result)} if result.translations else {}),
     }
 
 
@@ -283,6 +286,8 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
             raise ValueError("Resultado JSON inválido: project_mentions.")
         project_mentions.append(dict(entry))
 
+    from . import translate
+
     return JobResult(
         source=_build(SourceInfo, _expect_dict(payload.get("source"), "source")),
         probe=probe,
@@ -304,6 +309,7 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         file_stem=file_stem,
         project=project,
         project_mentions=project_mentions,
+        translations=translate.from_json(payload.get("translations")),
     )
 
 

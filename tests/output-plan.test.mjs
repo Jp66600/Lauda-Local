@@ -31,7 +31,7 @@ test.after(() => fs.rmSync(compiledDir, { recursive: true, force: true }));
 
 const opts = (extra = {}) => ({ input_path: path.resolve('a.wav'), output_dir: path.resolve('saida'), model: 'small', ...extra });
 const ids = plan => plan.map(entry => `${entry.content}.${entry.format}`);
-const python = path.join(root, '.venv', 'Scripts', 'python.exe');
+const python = process.env.LAUDA_PYTHON || path.join(root, '.venv', 'Scripts', 'python.exe');
 
 function harness() {
   const workers = [];

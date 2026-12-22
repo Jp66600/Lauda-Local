@@ -1,6 +1,10 @@
 export type Density = 'curta' | 'equilibrada' | 'longa';
 export type ThinkLevel = 'off' | 'low' | 'medium' | 'high' | 'max';
 export type SummaryStyle = 'executivo' | 'ata' | 'aula';
+import type { SubtitleTranslationRequest, SubtitleTranslationStatus } from './subtitle-translation.js';
+/** RUN-73: instruções de resumo escritas pelo usuário. */
+export interface SummaryTemplate { id: string; name: string; description: string; instructions: string }
+export interface SummaryTemplateLibrary { version: 1; templates: SummaryTemplate[] }
 export type SpeechGrouping = 'grouped' | 'exact';
 export interface ResourceLimits { cpu_percent: number; ram_percent: number; gpu_percent: number; vram_percent: number }
 export interface JobOptions {
@@ -23,6 +27,12 @@ export interface JobOptions {
   meeting_preset?: MeetingPreset | null;
   /** RUN-43: snapshot imutável do projeto selecionado no momento do enfileiramento. */
   project_snapshot?: ProjectSnapshot | null;
+  /** RUN-73: cópia do template capturada ao enfileirar; substitui summary_style. */
+  summary_template?: SummaryTemplate | null;
+  /** RUN-74: traduz as legendas depois da transcrição, com a IA de texto. */
+  subtitle_translation?: SubtitleTranslationRequest | null;
+  /** RUN-74: tarefa translate do Whisper; a transcrição já sai em inglês. */
+  asr_translate?: boolean;
   /** RUN-36: nomes esperados por arquivo individual (entra no contexto ASR/resumo). */
   speaker_hints?: string[] | null;
   /** RUN-31: 1 a N entregas; sem ele, o plano nasce dos write_* (migração). */
@@ -353,7 +363,7 @@ export interface OutputDataSummary {
   duration?: number;
   language?: string;
   createdAt?: string;
-  summary?: { available: boolean; summary: string; topics: string[]; action_items: string[]; quotes: string[]; style?: string };
+  summary?: { available: boolean; summary: string; topics: string[]; action_items: string[]; quotes: string[]; style?: string; template_name?: string };
   warnings?: string[];
   segments: OutputSpeechSegment[];
   zip?: string;
@@ -367,6 +377,11 @@ export interface OutputDataSummary {
   voiceMatches?: VoiceMatch[];
   project?: ProjectSnapshot | null;
   projectMentions?: ProjectKeywordMention[];
+  /** Idioma do texto quando o Whisper já traduziu o áudio (asr_translate). */
+  textLanguage?: string;
+  translations?: SubtitleTranslationStatus[];
+  /** Arquivos gravados pela tradução (chaves `translation.*` de outputs). */
+  translatedFiles?: string[];
 }
 export interface AsrReview {
   segment_index: number; start: number; end: number; reasons: string[];
@@ -389,6 +404,41 @@ export interface MediaStreamResult {
   isVideo?: boolean;
   fileName?: string;
   mediaPath?: string;
+  error?: string;
+}
+export interface OpenMediaStreamRequest {
+  dataPath?: string;
+  artifactPath?: string;
+}
+export interface WorkDeleteRequest {
+  workId: string;
+  dataPath?: string;
+  artifactPaths?: string[];
+  historyFinishedAt?: string;
+  historyInputPath?: string;
+  historyDataPath?: string;
+  historyReportPath?: string;
+  preserveOriginal?: boolean;
+}
+export interface WorkDeletePreview {
+  workId: string;
+  title: string;
+  targetKind: 'folder' | 'files' | 'history-only';
+  trashPaths: string[];
+  embeddedOriginal: {
+    path: string;
+    name: string;
+    movedIntoWork: boolean;
+    preserveDestinationDir: string;
+  } | null;
+  externalOriginalPath: string | null;
+}
+export interface WorkDeleteResult {
+  ok: boolean;
+  deletedPaths: string[];
+  preservedOriginalPath?: string | null;
+  removedHistoryCount: number;
+  removedIndexCount: number;
   error?: string;
 }
 export interface TranscriptSegmentEdit {
@@ -644,10 +694,12 @@ export interface VideoClipRequest {
   video_style?: VideoSubtitleStyle;
   density?: JobOptions['subtitle_density'];
 }
-export type TaskAction = 'start-ollama' | 'backfill' | 'benchmark' | 'pull-model' | 'install-model' | 'uninstall-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'projects' | 'rename-job' | 'export-video-clip' | 'map-topics' | 'ask-transcript';
+export type TaskAction = 'start-ollama' | 'backfill' | 'benchmark' | 'pull-model' | 'install-model' | 'uninstall-model' | 'plan-migration' | 'apply-migration' | 'edit-transcript' | 'voice-profiles' | 'projects' | 'rename-job' | 'export-video-clip' | 'map-topics' | 'ask-transcript' | 'summary-templates' | 'regenerate-summary' | 'translate-subtitles';
 
 export interface TranscriptChatMessage { role: 'user' | 'assistant'; content: string }
 export interface TranscriptAnswer extends TaskResult {
+  turn_id?: string;
+  created_at?: string;
   answer?: string;
   model?: string;
   endpoint?: string;
@@ -655,6 +707,14 @@ export interface TranscriptAnswer extends TaskResult {
   partial_context?: boolean;
   selected_segments?: number;
   total_segments?: number;
+  context_tokens?: number;
+  elapsed_seconds?: number;
+}
+export interface TranscriptChatTurn {
+  id: string;
+  question: string;
+  created_at: string;
+  result: TranscriptAnswer;
 }
 export interface SearchHighlightPart { text: string; match: boolean }
 export interface GlobalSearchHit {
@@ -748,6 +808,7 @@ export interface LaudaAPI {
   getMediaInfo(paths: string[]): Promise<MediaInputInfo[]>;
   getVoiceProfiles(): Promise<VoiceLibrary>;
   getProjects(): Promise<ProjectLibrary>;
+  getSummaryTemplates?(): Promise<SummaryTemplateLibrary>;
   /** Includes cancellable timeline-data (request_id, data_path, kind) and cancel-timeline. */
   videoAction(payload: Record<string, unknown>): Promise<Record<string, any>>;
   getPathForFile(file: File): string;
@@ -767,7 +828,11 @@ export interface LaudaAPI {
   cancelOutputFiles?(scanKey?: string): Promise<void>;
   readOutputSummary?(dataPath: string, options?: { includeWords?: boolean; editor?: boolean }): Promise<OutputDataSummary | null>;
   readAudioClip?(dataPath: string, start: number, end: number): Promise<AudioClipResult>;
-  openMediaStream?(dataPath: string): Promise<MediaStreamResult>;
+  openMediaStream?(target: string | OpenMediaStreamRequest): Promise<MediaStreamResult>;
+  previewDeleteWork?(request: WorkDeleteRequest): Promise<WorkDeletePreview>;
+  deleteWork?(request: WorkDeleteRequest): Promise<WorkDeleteResult>;
+  getAskHistory?(dataPath: string): Promise<TranscriptChatTurn[]>;
+  clearAskHistory?(dataPath: string): Promise<boolean>;
   readFile(filePath: string): Promise<string>; openPath(path: string): Promise<boolean>; revealPath(path: string): Promise<void>;
   getQueue(): Promise<QueueState>; enqueueJobs(options: JobOptions[]): Promise<QueueState>; startQueue(): Promise<QueueState>;
   pauseQueue(): Promise<QueueState>; reorderQueue(ids: string[]): Promise<QueueState>;

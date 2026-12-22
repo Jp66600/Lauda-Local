@@ -29,7 +29,7 @@ export async function checkRun45({ temporary, launch, connect, terminateTree, un
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const endpoint = `http://127.0.0.1:${server.address().port}`;
-  fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({ ollama_model: 'qwen3:0.6b', options: { output_dir: output, ollama_device: 'cpu', ollama_timeout: 3 } }));
+  fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({ ui_mode: 'advanced', ollama_model: 'qwen3:0.6b', options: { output_dir: output, ollama_device: 'cpu', ollama_timeout: 3 } }));
   function seed(name) {
     const folder = path.join(output, name);
     fs.mkdirSync(path.join(folder, '.lauda'), { recursive: true });
@@ -109,6 +109,7 @@ export async function checkRun45({ temporary, launch, connect, terminateTree, un
     assert.ok((await ui(`${panel}.querySelector('[role="alert"]').textContent`)).includes('Configurações'));
     assert.equal(await ui(`${panel}.querySelectorAll('ol > li').length`), 5);
     await click('Limpar conversa');
+    await click('Apagar conversa');
     await wait(`${panel}.querySelectorAll('ol > li').length === 0`, 'limpar histórico');
 
     let real = null;

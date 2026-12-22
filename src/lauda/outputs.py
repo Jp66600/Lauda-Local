@@ -457,13 +457,18 @@ def export(
     return deliveries
 
 
-def archive_members(paths: OutputPaths, plan: list[dict[str, Any]], deliveries: list[dict[str, Any]]) -> list:
-    """Arquivos finais escolhidos e concluídos (vídeo fica fora do ZIP, na pasta do trabalho)."""
+def archive_members(
+    paths: OutputPaths, plan: list[dict[str, Any]], deliveries: list[dict[str, Any]], outputs: dict[str, str] | None = None,
+) -> list:
+    """Arquivos finais escolhidos e concluídos, mais as legendas traduzidas (vídeo fica fora do ZIP)."""
     done = {item["id"] for item in deliveries if item.get("status") == "done"}
     return [
         _path_for(paths, entry_id(entry))
         for entry in plan
         if entry.get("content") != "video" and entry_id(entry) in done
+    ] + [
+        Path(file) for key, file in (outputs or {}).items()
+        if key.startswith("translation.") and not key.endswith(".mp4")
     ]
 
 

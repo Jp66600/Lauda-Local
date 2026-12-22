@@ -428,7 +428,7 @@ def render_speech_pdf(
     summary = data.get("summary") if include_summary else None
     if isinstance(summary, dict) and summary.get("available"):
         ensure_space(32.0)
-        pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.5, COLOR_TEAL, "Resumo executivo")]))
+        pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.5, COLOR_TEAL, str(summary.get("template_name") or "Resumo executivo")[:72])]))
         y -= 16.0
         summary_text = str(summary.get("summary") or "").strip()
         if summary_text:
