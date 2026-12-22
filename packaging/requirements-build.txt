@@ -1,0 +1,9 @@
+# Lauda Local - ambiente isolado de build Windows (.venv-build)
+# Mantem as travas validadas de requirements.txt e exclui CUDA/Gradio.
+# Uso:
+#   pip install -r requirements.txt -r packaging\requirements-build.txt
+#   pip install --index-url https://download.pytorch.org/whl/cpu -c requirements.txt -r requirements-diarize.txt
+#   pip install --no-deps -e .
+-c ../requirements.txt
+
+pyinstaller>=6,<7

@@ -1,20 +1,112 @@
 # Lauda Local
 
+Este fork IaKee integra o projeto original até `6a8deed` e usa **React,
+TypeScript e Electron como interface desktop principal**, na versão
+**0.22.0-beta** do fork. O motor de transcrição continua sendo Python e roda
+em um processo separado. Não é necessário abrir um navegador nem manter um
+servidor web para usar o aplicativo.
+
+Para preparar o aplicativo neste clone, com Node.js 22.12+ e o ambiente
+Python já instalado:
+
+```powershell
+npm ci
+npm run build
+npm start
+```
+
+Depois, abra por `Lauda Local.bat`, `lauda-app` ou `lauda app`.
+Para desenvolvimento: `npm run electron:dev`.
+
+O desktop Electron tem fila persistente de múltiplos arquivos e pastas,
+pausa/retomada real do worker, limites de recursos e presets, medição DirectML,
+configuração e download de modelos Ollama, geração de legendas antigas,
+histórico, logs e reorganização com prévia. Em **Logs**, os números de linha
+permanecem iguais aos dos arquivos, mesmo com busca, filtros e paginação.
+**Exportar…** salva a visão filtrada de todas as páginas carregadas ou o arquivo
+completo da fonte em `.log`/`.txt`, pelo diálogo nativo. A prévia é conferida novamente ao
+aplicar; originais só são movidos se a opção for marcada, e cópias antigas são
+preservadas. Os resultados continuam compatíveis com os formatos anteriores.
+
+A fila pode ser pausada por inteiro e reordenada por arraste ou pelas setas,
+sem reiniciar o arquivo em andamento. Em **Agendar execução da fila**, escolha
+a data e hora local. A opção de abertura automática usa o Agendador do Windows;
+requer o computador ligado e a sessão do usuário iniciada. Acordar o PC é
+opcional e depende das configurações de energia. Veja [fila e agendamento](docs/FILA-AGENDAMENTO.md)
+e a [revisão de dev_iakee](docs/REVISAO-DEV-IAKEE.md).
+
+Veja [o port desktop](docs/PORT-ELECTRON.md) para os recursos, instalação e
+validação da interface Electron.
+
 [![CI](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml/badge.svg)](https://github.com/Jp66600/Lauda-Local/actions/workflows/ci.yml)
 [![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
 [![Windows · Linux · macOS](https://img.shields.io/badge/windows%20%C2%B7%20linux%20%C2%B7%20macOS-lightgrey.svg)](#pré-requisitos)
 
-**Transcrição e laudo de áudio e vídeo, 100% no seu computador.**
+**Transcrição e laudo de áudio e vídeo no seu computador.**
 
 Você aponta um arquivo; ele devolve um **laudo em `.txt`** com metadados
 técnicos, diagnóstico do áudio, idioma detectado e transcrição com marcação de
 tempo — mais a **legenda `.srt`**, um **`.json`** estruturado e, se quiser,
 também o `.vtt`.
 
-Nenhum byte do seu arquivo sai da máquina. Nenhuma API paga, nenhuma conta,
-nenhuma telemetria. Os modelos são baixados uma vez e reutilizados offline para
-sempre.
+A mídia é processada no seu computador. Resumo e título opcionais enviam texto
+ao destino Ollama configurado, que pode ser outro computador; o endereço efetivo
+aparece em Novo trabalho e Configurações. Sem API paga, conta ou telemetria.
+Modelos previamente baixados podem ser reutilizados offline.
+
+**GPU AMD/Intel para transcrição:** o desktop oferece `whisper.cpp` Vulkan com
+pesos GGML separados e seleção explícita em **Usar GPU Vulkan**. tiny, small,
+medium, large-v3-turbo e large-v3 quantizados foram executados na RX 580 de 8 GB.
+O guia **Configurar aceleração AMD/Intel** informa o passo faltante nas telas de
+trabalho, desempenho e modelos. Veja [instalação, medições e limites](docs/ASR-AMD-INTEL.md).
+O modo Automático conserva CPU/DirectML; downloads de GGML são explícitos.
+
+Em **Novo trabalho**, selecione arquivos ou arraste uma pasta. Em **O que você
+quer fazer?**, marque uma ou mais saídas independentes: texto corrido, laudo,
+falas (TXT/Markdown/DOCX/PDF/CSV/JSON), legendas (SRT/VTT), vídeo legendado
+(MP4/MKV) e dados JSON. Modelo, resumo e tempos por palavra são escolhas separadas.
+O contador e a lista mostram as entregas; **Limpar seleção** exige escolher ao
+menos uma saída para processar. O pacote ZIP é opcional. A seleção mostra tipo
+e tamanho; **Abrir pasta**, ao lado de **Alterar**, abre o destino atual.
+O estilo do vídeo fica em **Personalizar estilo e prévia**, junto às saídas de vídeo.
+
+Em **Configurações → Pastas monitoradas** ou no bloco de mesmo nome em
+**Novo trabalho**, adicione pastas locais de gravação. Escolha as
+saídas individualmente, Projeto, subpastas e janela de estabilidade (padrão 10 s). As opções são
+capturadas na regra; os limites de recursos vigentes continuam valendo.
+O destino das saídas deve ficar fora das pastas monitoradas. Arquivos existentes
+são ignorados por padrão; incluí-los exige confirmação. O monitoramento funciona
+enquanto o aplicativo estiver aberto, com varredura a cada 2 s, e no Windows
+exige leitura exclusiva para recusar gravações ainda abertas. Arquivos temporários,
+nomes iniciados por ponto/til e links/junções são ignorados.
+
+**Iniciar fila automaticamente** inicia apenas uma fila ociosa, respeitando pausa,
+parada e agendamento. Desligado, apenas acrescenta itens à fila; uma fila já em
+execução continua normalmente. Pausar uma regra interrompe a detecção; ao retomar,
+novas chegadas acumuladas aguardam a estabilidade. Remover a regra preserva os
+trabalhos já enfileirados. A deduplicação por conteúdo é persistida por regra na
+mesma gravação do item da fila e sobrevive a reinício e limpeza de concluídos;
+recriar uma regra começa um histórico novo. Caminhos antigos ignorados na criação
+permanecem ignorados nessa regra. O indicador no cabeçalho mostra o monitoramento
+ativo e a atividade fica registrada no painel e em `logs/electron-main.log` do
+perfil. Limites: 32 regras sem sobreposição, 50000 entradas por pasta e 50000
+recibos de deduplicação por perfil; ao atingir um limite, o monitoramento informa
+o erro e preserva os dados.
+
+A verificação do ambiente aparece como indicador compacto; **Ver detalhes** mostra
+requisitos das opções selecionadas, caminhos e versões, pesos ASR, espaço livre e destino do Ollama.
+Ela orienta a instalação sem baixar pesos nem iniciar serviços. GPU e diarização
+são opcionais; ASR e legendas podem funcionar sem Ollama. Em novos perfis, o título
+por IA começa desligado. Resumo e título só exigem Ollama quando ativados. Veja os detalhes em
+[diagnóstico do desktop](docs/PORT-ELECTRON.md#diagnóstico-inicial).
+
+Em **Configurações → Modelos e Downloads** ou **Resumo e IA (Ollama)**, o diagnóstico
+distingue instalação ausente, serviço parado e destino inacessível. Se o Ollama
+local estiver instalado e parado, use **Iniciar Ollama agora**: o app confirma o
+servidor e libera os downloads automaticamente. Sem instalação, o botão abre o
+site oficial. **Ver detalhe técnico** mostra o erro completo; **Editar Destino do
+Ollama** leva ao endereço salvo.
 
 ```bash
 lauda run entrevista.mp4 --diarize -o saida
@@ -207,10 +299,12 @@ sozinho.
 | ffmpeg + ffprobe | 6 ou superior, no PATH | sim |
 | GPU NVIDIA | CUDA 12 + cuDNN 9 | não (acelera muito) |
 
-> **Placa AMD ou Intel?** Funciona, mas no processador. O motor de transcrição
-> (CTranslate2) só tem dois caminhos, `cpu` e `cuda` — não existe ROCm nem
-> DirectML nele. O programa reconhece a sua placa, diz na página Desempenho que
-> ela não entra no trabalho e tira o melhor do processador. Veja
+> **CPU e Ollama em AMD:** configurações por motor, diagnóstico e estado da homologação estão no [guia CPU/AMD](docs/CPU-AMD-VALIDATION.md).
+
+> **Placa AMD ou Intel?** O motor principal (CTranslate2) usa CPU ou CUDA.
+> O motor opcional ONNX/DirectML pode usar essas placas no Windows quando
+> vencer a medição em Desempenho → "Medir a minha placa". Sem medição, o
+> processamento continua na CPU. Veja
 > [Placa de vídeo: quem acelera e quem não](#placa-de-vídeo-quem-acelera-e-quem-não).
 
 > **Python 3.14 ainda não funciona**: `ctranslate2` não publica wheels para essa
@@ -252,7 +346,7 @@ cd Lauda-Local
 ### Windows (PowerShell)
 
 ```bash
-py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt; pip install -e .
+py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt; pip install --no-deps -e .
 ```
 
 > **Atenção ao `&&`**: o Windows PowerShell 5.1 (o que vem no Windows) não
@@ -264,13 +358,13 @@ py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirement
 ### macOS / Linux
 
 ```bash
-python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && pip install -e .
+python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && pip install --no-deps -e .
 ```
 
 ### Com uv (opcional, mais rápido)
 
 ```bash
-uv venv --python 3.12; uv pip install -r requirements.txt; uv pip install -e .
+uv venv --python 3.12; uv pip install -r requirements.txt; uv pip install --no-deps -e .
 ```
 
 Copie o `.env.example` para `.env` se quiser mudar os padrões:
@@ -282,6 +376,32 @@ copy .env.example .env
 ---
 
 ## O aplicativo (janela própria, sem navegador)
+
+### Saídas esperadas (1 a N por processamento)
+
+Em **Novo trabalho → Saídas esperadas**, escolha uma ou várias entregas para o
+mesmo processamento: laudo técnico (TXT), texto corrido (TXT), legendas (SRT
+e/ou VTT, cada uma com seu tamanho de legenda), dados estruturados (JSON) e
+**falas com horários e falantes** em TXT, Markdown, JSON, CSV, DOCX e/ou PDF (com as
+opções "Incluir horários" e "Incluir falantes"). Nas falas, um nome só aparece
+quando a voz foi confirmada ou revisada no editor; sugestões saem como
+"possível" e trechos sem falante como "Sem falante atribuído". Também é possível
+marcar **vídeo com legenda gravada** (MP4 ou MKV, com perfil de codificação,
+editor visual de estilo, presets reutilizáveis, importação de modelo `.json`/`.ass`
+e prévia real com proteção contra texto fora da área segura; os arquivos de vídeo
+saem diretamente na pasta visível do trabalho, fora do ZIP, e entradas apenas de
+áudio recebem explicação e são puladas sem criar vídeo). O resumo **O que será
+gerado** mostra o plano antes de enfileirar; sem nenhuma saída, o botão fica
+bloqueado.
+
+O plano é capturado em cada item da fila. Na fila, cada entrega mostra seu
+estado (concluída, falhou, cancelada, sem conteúdo) e caminho; uma falha numa
+entrega não apaga as outras, e **Repetir saídas que faltaram** regrava só o que
+falhou a partir da transcrição salva, sem transcrever de novo nem precisar da
+mídia original. O `.data.json` da pasta de trabalho é sempre gravado (é ele que
+permite retomar, editar e repetir), mas só entra no ZIP se "Dados estruturados"
+estiver marcado. Preferências antigas (Laudo/Texto/JSON/SRT/VTT) são migradas
+automaticamente.
 
 Crie o atalho uma única vez:
 
@@ -448,6 +568,7 @@ lauda run <arquivo> [opções]
 | `--vtt` | desligado | Gerar também a legenda `.vtt` (vídeo na web) |
 | `--legenda-tamanho` | `equilibrada` | Tamanho das legendas: `curta` (1–2 s), `equilibrada` (5–8 s) ou `longa` (blocos de até 1 min) |
 | `--no-json` | — | Não gerar o `.data.json` |
+| `--saidas` | — | Plano de entregas, separado por vírgula (substitui `--srt`/`--vtt`/`--json`): `report.txt`, `transcript.txt`, `subtitles.srt`, `subtitles.vtt`, `data.json` |
 | `--visual` | desligado | Cortes de cena + thumbnails (só vídeo) |
 | `--summarize` | desligado | Bloco de resumo via Ollama local |
 | `--batch-size` | `0` | Modo rápido: transcreve em lotes (0 = desligado) |
@@ -663,7 +784,7 @@ set LAUDA_OFFLINE=1
 Instale as dependências (só uma vez):
 
 ```bash
-pip install -r requirements-diarize.txt
+pip install -c requirements.txt -r requirements-diarize.txt
 ```
 
 Depois basta ligar a flag:
@@ -695,6 +816,34 @@ inventando falantes, suba.
 **Limite honesto**: a diarização só rotula o que o Whisper transcreveu. Fala
 sobreposta vira um falante só, e vozes parecidas podem ser fundidas.
 
+### Pessoas, presets de reunião e perfis de voz
+
+Em **Configurações → Pessoas e Vozes** cadastre pessoas e monte
+presets com os participantes esperados. O banco fica em `voice_profiles.json`
+no perfil local e guarda só vetores ECAPA normalizados (192 valores) e
+metadados — nunca cópia do áudio. Excluir uma pessoa remove o vetor e as
+referências nos presets.
+
+Em **Novo trabalho**, ative **Identificar quem fala** e escolha o **Preset de reunião**. Ao
+enfileirar, nomes e vetores são capturados no item da fila: editar o banco
+depois não altera itens já enfileirados nem resultados anteriores. As
+preferências guardam apenas o id do último preset. Com diarização ligada, cada
+falante é comparado só com o preset (atribuição 1-para-1): cosseno >= 0,80 com
+margem 0,08 confirma; >= 0,60 vira **sugestão**, sem renomear; o restante fica
+`Convidado / SPEAKER_nn`. O cosseno não é probabilidade de identidade. Os nomes
+do preset entram como contexto no Whisper e no Ollama (um endpoint externo os
+recebe); os vetores, não.
+
+No **Editor** da Transcrição, o painel **Identificação e aprendizado de voz**
+mostra escore e situação por falante, com **Aceitar sugestão** e **Corrigir
+identificação** (registrados como `review_status` no JSON). Depois de salvar,
+selecione até 20 trechos de um único falante (0,6 a 30 s cada, até 60 s),
+confirme que ouviu uma voz limpa e use `Associar voz ao perfil de <Pessoa>`.
+Também é possível usar **Importar amostra** na linha da pessoa, em Configurações,
+e ouvir os primeiros 30 segundos antes de confirmar. O aprendizado
+exige os pesos ECAPA já instalados em `models/speechbrain/spkrec-ecapa-voxceleb`
+(nada é baixado) e só vale para novos itens da fila.
+
 ### Ligando o pyannote (opcional)
 
 1. `pip install "pyannote.audio>=3.3,<4"`
@@ -710,10 +859,11 @@ instalado, desliga a diarização com aviso explícito em vez de quebrar.
 
 ---
 
-## Resumo local com Ollama (opcional)
+## Resumo com Ollama (opcional)
 
 Se você já roda o [Ollama](https://ollama.com) na máquina, o relatório ganha um
-bloco com resumo, tópicos, itens de ação e citações — sem sair do computador:
+bloco com resumo, tópicos, itens de ação e citações. Usando loopback, o texto
+permanece no computador; um endpoint externo recebe a transcrição:
 
 ```bash
 ollama pull qwen3:14b; lauda run entrevista.mp4 --summarize
@@ -724,6 +874,57 @@ Transcrições longas são resumidas em duas passadas (parciais → consolidaç�
 para caber na janela de contexto de modelos pequenos. Se o Ollama não estiver
 no ar, ou o modelo não estiver baixado, o bloco sai como `[INDISPONÍVEL]` com o
 motivo e **o pipeline continua normalmente**.
+
+Em **Resultados → Perguntar sobre este trabalho**, consulte uma transcrição já
+pronta sem executar novamente o Whisper. Escolha um modelo de texto instalado
+e use **Tarefas por pessoa**, **Decisões tomadas**, **Rascunho de e-mail de
+follow-up**, **Riscos e pendências** ou escreva sua pergunta. Confira o modelo
+e o endpoint exibidos: um destino externo receberá o texto consultado.
+
+As citações com timestamps que correspondem aos trechos consultados saltam para
+o player na aba Transcrição. Use **Copiar resposta**, **Cancelar consulta** ou
+**Limpar conversa** conforme necessário. O histórico fica apenas em memória
+durante a visita a Resultados, separado por trabalho, e nunca altera a
+transcrição. Ao trocar de trabalho ou sair da página, uma consulta em andamento
+é cancelada; o encerramento no servidor Ollama não pode ser garantido.
+
+Para trabalhos longos, a consulta prioriza trechos relevantes à pergunta e
+informa quando usa contexto parcial. Confira as evidências antes de usar uma
+resposta: a seleção pode omitir trechos e o modelo pode errar. O chat limita o
+contexto a 8192 tokens (4096 por padrão), reserva espaço para a resposta e
+respeita o timeout configurado, até 300 segundos (120 por padrão). O histórico
+é limitado a seis respostas por trabalho e vinte trabalhos nesta visita.
+
+---
+
+## Tamanho da legenda por pessoa
+
+A timeline do **Editor de vídeo** reúne faixas de vídeo, áudio e legendas sob a
+mesma régua e agulha. As miniaturas e a forma de onda real são preparadas em
+segundo plano e reutilizadas de `.lauda/timeline/`, na pasta do trabalho.
+Os cabeçalhos permitem ocultar vídeo/legendas na prévia, silenciar o áudio e
+bloquear a edição. Esses controles valem para a sessão de edição; a exportação
+usa as legendas salvas. Use Ctrl + roda para ampliar até 64× sem perder o ponto
+sob o cursor. As faixas de áudio/vídeo também aceitam setas, Shift + setas e
+Home/End para posicionar a agulha. Em janelas baixas, as faixas têm rolagem interna.
+
+No **Editor de vídeo**, selecione uma fala e use **Tamanho de legenda por pessoa**
+no inspetor. Defina **Palavras máximas na tela**, aplique às falas daquela pessoa
+e use **Salvar e regerar saídas**. Por exemplo, Ana pode exibir até 4 palavras
+e Bia até 7. O texto completo é preservado e mostrado em partes, com o mesmo
+limite em SRT/VTT, vídeo legendado e clipes. O nome do falante não entra na conta.
+Sem tempos de palavras compatíveis, as divisões internas usam tempos estimados.
+
+Você pode guardar a preferência no cadastro da pessoa e reutilizá-la no editor.
+Novos trabalhos que usem essa pessoa no preset herdam o ajuste quando a voz é
+identificada. Limpar o ajuste do vídeo não altera o cadastro. CPS de referência
+de leitura fica como opção auxiliar.
+
+Amostras de transcrição revisadas alimentam também uma referência de ritmo de
+fala (média e variação), usada com influência pequena no desempate entre vozes.
+A similaridade acústica continua obrigatória; a heurística de ritmo não é uma
+probabilidade de identidade nem garantia de melhora de acurácia. Transcrever
+novamente, sem confirmar amostras, não treina automaticamente o cadastro.
 
 ---
 
@@ -821,14 +1022,18 @@ Se ainda estiver devagar, o que sobra é escolher um modelo menor na qualidade
 ### Instalando o motor da placa a partir do código
 
 O instalador do Windows já vem com ele dentro. Quem roda do código precisa de
-um passo a mais, e nesta ordem:
+um ambiente separado (não misture `-r requirements.txt -r requirements-amd.txt`,
+pois `transformers<5` exige `huggingface-hub<1` e `onnxruntime-directml`
+substitui `onnxruntime`; stack ainda não validada em hardware nesta base):
 
 ```bash
-pip install -r requirements.txt -r requirements-amd.txt
+pip install -r requirements-amd.txt
+pip install --force-reinstall --no-deps "onnxruntime-directml>=1.20,<2"
+pip install --no-deps -e .
 ```
 
 A ordem importa: o `onnxruntime-directml` ocupa a mesma pasta que o
-`onnxruntime` comum (que vem com o faster-whisper), e vale o último instalado.
+`onnxruntime` comum (que vem com o `faster-whisper`), e vale o último instalado.
 O pacote DirectML também traz o provedor de CPU, então nada se perde.
 
 **Conflito conhecido:** o `transformers` exige `huggingface-hub<1` e o `gradio`
@@ -849,7 +1054,7 @@ Instale (seção acima) e abra um terminal novo, ou aponte `LAUDA_FFMPEG` /
 O CTranslate2 4.x precisa de CUDA 12 + cuDNN 9. Caminho mais simples:
 
 ```bash
-pip install -r requirements-gpu.txt
+pip install -c requirements.txt -r requirements-gpu.txt
 ```
 
 Se ainda falhar, o app cai sozinho para CPU e registra
@@ -915,6 +1120,25 @@ processamento é streaming: um vídeo de 4 GB não é carregado na RAM.
 
 ## Limites honestos do Whisper
 
+Em **Novo trabalho → Opções avançadas**, a **Segunda passada seletiva** revisa
+somente trechos com `avg_logprob` baixo, probabilidade de silêncio alta ou
+compressão suspeita. Os três limiares são configuráveis. A revisão usa o WAV já
+extraído, um modelo instalado e estratégia distinta de decodificação; não baixa
+pesos e nunca usa a hipótese anterior como prompt. O glossário externo continua
+disponível. Modelos sem essas métricas, como o caminho ONNX atual, não oferecem
+seleção por confiança.
+
+Compare **Primeira passada** e **Segunda passada** na página Transcrição e ouça
+o trecho no editor antes de alterar. O texto e as legendas originais são
+preservados; hipóteses, estratégia, dispositivo e delta de logprob ficam em
+`asr_reviews` no JSON e sobrevivem à re-exportação. Pontuações de estratégias
+ou modelos diferentes não garantem melhor acurácia. Falhas da revisão ficam
+registradas por trecho e não descartam o ASR principal.
+
+Na CLI: `lauda run reuniao.mp4 --second-pass --review-model large-v3
+--review-logprob -1 --review-no-speech 0.6 --review-compression 2.4
+--nao-mover-original -o saida` (uma única linha; instale o modelo antes).
+
 - **Sotaque e fala rápida** derrubam a acurácia, principalmente nos modelos
   pequenos.
 - **Música e ruído de fundo** produzem texto inventado. Use o VAD.
@@ -964,7 +1188,8 @@ src/lauda/
   worker.py       processo filho que executa um trabalho
   runner.py       supervisor: mata se travar e retoma
   cli.py          interface de linha de comando
-  desktop.py      aplicativo em janela própria (Tkinter)
+  launcher.py     lançador do aplicativo Electron
+  electron_bridge.py  ponte JSON para o processo principal Electron
   ui.py           interface Gradio local (alternativa)
 
 scripts/
@@ -995,15 +1220,22 @@ Para gerar o instalador que vai para outra pessoa — executável sem Python,
 ffmpeg embutido e atalhos:
 
 ```bash
-py -3.12 -m venv .venv-build; .\.venv-build\Scripts\python.exe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu; .\.venv-build\Scripts\python.exe -m pip install ".[desktop,diarize]" pyinstaller -e .
+py -3.12 -m venv .venv-build; .\.venv-build\Scripts\python.exe -m pip install -r requirements.txt -r packaging\requirements-build.txt; .\.venv-build\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu -c requirements.txt -r requirements-diarize.txt; .\.venv-build\Scripts\python.exe -m pip install --no-deps -e .
 ```
 
 ```bash
-.\.venv-build\Scripts\python.exe scripts\build_release.py
+.\.venv-build\Scripts\python.exe scripts\build_release.py --target backend --skip-installer
+npm run package:electron
 ```
 
-Sai em `dist/`: a pasta portátil **Lauda Local** (~600 MB) e o instalador
-**Lauda Local-<versão>-setup.exe**.
+Consulte [docs/RELEASE-VERSIONS.md](docs/RELEASE-VERSIONS.md) para travas por
+stack/hardware, verificação de versão (`scripts/check_release_integrity.py`) e
+atualização a partir do `upstream`.
+
+Sai em `release/`: o backend portátil em `release/backend/lauda-worker/`, o
+aplicativo em `release/electron/Lauda Local/` e o instalador
+`release/installers/LaudaLocal-Electron-<versão>-setup.exe` (`dist/` é
+preservado intacto).
 
 O ambiente de build é separado de propósito. Ele **não** tem as bibliotecas
 CUDA (1,7 GB) nem o Gradio: o aplicativo de janela não usa nenhum dos dois, e

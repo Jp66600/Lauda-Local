@@ -39,6 +39,11 @@ def human_size(num_bytes: int) -> str:
     return f"{value:.2f} PB".replace(".", ",")  # pragma: no cover - inalcancavel
 
 
+def format_gb(value: float) -> str:
+    """Gigabytes já calculados, com decimal brasileiro: 5.2 -> '5,2 GB'."""
+    return f"{value:.1f} GB".replace(".", ",")
+
+
 def format_timestamp(seconds: float | None, *, always_hours: bool = True) -> str:
     """Formata segundos como HH:MM:SS.mmm (padrao do relatorio)."""
     if seconds is None or (isinstance(seconds, float) and math.isnan(seconds)):

@@ -1,24 +1,24 @@
-"""Temas claro e escuro do aplicativo de janela.
+"""Temas claro e escuro e persistência de preferências (`~/.lauda/ui.json`).
 
 Três decisões que importam aqui:
 
-1. O tema padrão é **auto**: segue o que o Windows já usa. Quem trabalha no
+1. O tema padrão é **auto**: segue o que o sistema já usa. Quem trabalha no
    escuro não deveria precisar configurar nada.
 2. A escolha do usuário fica guardada no perfil dele (`~/.lauda/ui.json`),
    não na pasta do projeto — assim sobrevive a mover ou reinstalar o programa.
-3. O ttk só deixa recolorir tudo (botões, campos, abas, barras) no tema
-   `clam`. Os temas nativos ignoram cor de fundo em vários widgets, o que
-   produziria um "modo escuro" com botões brancos.
+3. As paletas `LIGHT` e `DARK` servem como referência compartilhada entre as
+   interfaces e scripts do projeto.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from . import json_store
 
 log = logging.getLogger("lauda.theme")
 
@@ -26,6 +26,7 @@ PREFS_PATH = Path.home() / ".lauda" / "ui.json"
 
 #: Valores aceitos para a preferência de tema.
 THEME_CHOICES = ("auto", "claro", "escuro")
+UI_MODE_CHOICES = ("simple", "advanced")
 
 
 @dataclass(frozen=True)
@@ -113,8 +114,8 @@ DARK = Theme(
     button="#242A35",
     button_active="#2F3745",
     button_text="#E8EAF0",
-    primary="#2A8C84",
-    primary_active="#34A79D",
+    primary="#25807A",
+    primary_active="#1E6B65",
     primary_text="#FFFFFF",
     preview_bg="#12151C",
     preview_fg="#E8EAF0",
@@ -163,32 +164,15 @@ def resolve(choice: str) -> Theme:
 
 def load_choice() -> str:
     """Preferência guardada. "auto" quando nunca foi escolhida."""
-    try:
-        data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-        choice = str(data.get("theme", "auto"))
-        return choice if choice in THEME_CHOICES else "auto"
-    except (OSError, json.JSONDecodeError, ValueError):
-        return "auto"
+    choice = str(load_value("theme", "auto"))
+    return choice if choice in THEME_CHOICES else "auto"
 
 
 def save_choice(choice: str) -> None:
-    """Guarda a preferência. Falha em disco não pode derrubar a interface."""
+    """Guarda a preferência; falhas são tratadas pela interface chamadora."""
     if choice not in THEME_CHOICES:
         return
-    try:
-        PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        data: dict[str, object] = {}
-        if PREFS_PATH.exists():
-            try:
-                data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                data = {}
-        data["theme"] = choice
-        PREFS_PATH.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError as exc:  # pragma: no cover - disco cheio, permissão
-        log.debug("Não consegui salvar a preferência de tema: %s", exc)
+    save_value("theme", choice)
 
 
 
@@ -196,32 +180,36 @@ def load_value(name: str, default: Any = None) -> Any:
     """Lê uma preferência qualquer do `ui.json`.
 
     Este arquivo é a casa de tudo que o usuário escolheu e espera reencontrar:
-    tema, limites de máquina e as opções da tela de trabalho. Nunca levanta —
-    perfil corrompido volta ao padrão em vez de impedir a abertura.
+    tema, limites de máquina e as opções da tela de trabalho. Falhas de leitura
+    são propagadas para não apresentar um perfil ilegível como perfil novo.
     """
-    try:
-        data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, ValueError):
-        return default
+    data = json_store.read(PREFS_PATH, {})
+    if not isinstance(data, dict):
+        raise ValueError(f"Preferências inválidas: {PREFS_PATH}")
     return data.get(name, default)
 
 
 def save_value(name: str, value: Any) -> None:
     """Guarda uma preferência sem apagar as outras chaves do arquivo."""
-    try:
-        PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        data: dict[str, object] = {}
-        if PREFS_PATH.exists():
-            try:
-                data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                data = {}
-        data[name] = value
-        PREFS_PATH.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError as exc:  # pragma: no cover - disco cheio, permissão
-        log.debug("Não consegui salvar a preferência '%s': %s", name, exc)
+    if name == "ui_mode" and value not in UI_MODE_CHOICES:
+        raise ValueError("Modo de visualização inválido")
+    def patch(data):
+        if not isinstance(data, dict):
+            raise ValueError("Preferências inválidas")
+        return {**data, name: value}
+    json_store.update(PREFS_PATH, {}, patch)
+
+
+def load_ui_mode() -> str:
+    """Perfis novos ou legados começam na visualização simples."""
+    mode = load_value("ui_mode", "simple")
+    if mode not in UI_MODE_CHOICES:
+        raise ValueError("Modo de visualização inválido")
+    return str(mode)
+
+
+def save_ui_mode(mode: str) -> None:
+    save_value("ui_mode", mode)
 
 
 def load_flag(name: str, default: bool = False) -> bool:
@@ -231,27 +219,3 @@ def load_flag(name: str, default: bool = False) -> bool:
 
 def save_flag(name: str, value: bool) -> None:
     save_value(name, bool(value))
-
-def apply_titlebar(window, dark: bool) -> None:
-    """Pinta a barra de título do Windows 10/11 de escuro.
-
-    Sem isto o modo escuro fica com uma faixa branca em cima, que denuncia
-    que o tema é só pintura por dentro.
-    """
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-
-        window.update_idletasks()
-        handle = ctypes.windll.user32.GetParent(window.winfo_id())
-        value = ctypes.c_int(1 if dark else 0)
-        # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (19 nas builds antigas do Win10).
-        for attribute in (20, 19):
-            result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                handle, attribute, ctypes.byref(value), ctypes.sizeof(value)
-            )
-            if result == 0:
-                return
-    except Exception as exc:  # pragma: no cover - API ausente
-        log.debug("Não consegui pintar a barra de título: %s", exc)

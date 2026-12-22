@@ -24,17 +24,20 @@ Só a última versão recebe correção. O projeto está em beta.
 O aplicativo roda com os privilégios do usuário, na máquina dele, sobre arquivos
 que ele mesmo escolheu. O que o projeto **garante**:
 
-- **Nenhum byte do seu arquivo sai da máquina.** Não há upload, telemetria nem
-  API paga. O único acesso à rede é o download dos modelos, na primeira vez, do
-  Hugging Face — e depois disso ele funciona offline para sempre.
+- **A mídia é processada na máquina.** Não há upload de áudio/vídeo, telemetria
+  ou API paga. Modelos podem ser baixados do Hugging Face ou pelo Ollama;
+  processamento offline requer os pesos previamente instalados.
 - **O arquivo de mídia nunca é executado.** Ele é lido pelo ffmpeg, sempre
   invocado por lista de argumentos, nunca por shell — não há interpolação de
   nome de arquivo em linha de comando.
 - **O `.data.json` e o laudo não carregam segredo.** O `HF_TOKEN` é removido
   antes de o trabalho atravessar para o processo filho, porque esse dicionário
   vira arquivo temporário em disco.
-- **O Ollama, quando ligado, só fala com `127.0.0.1`** e o esquema da URL é
-  validado.
+- **Resumo e título enviam texto ao endpoint Ollama configurado.** O padrão é
+  `http://127.0.0.1:11434`; `OLLAMA_HOST` ou a opção salva podem indicar outro
+  computador. Novo trabalho e Configurações mostram o destino e distinguem
+  loopback de servidor externo. A URL aceita HTTP/HTTPS sem credenciais, query
+  ou fragmento. A consulta de diagnóstico não inicia downloads ou serviços.
 
 O que o projeto **não** protege:
 

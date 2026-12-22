@@ -57,9 +57,10 @@ def test_memoria_de_integrada_nao_vira_zero_gb():
 
 # ----------------------------------------------------- qual caminho é tomado --
 @pytest.mark.parametrize("placa", [RADEON, APU, INTEL, ARC])
-def test_placa_de_outro_fabricante_vai_para_o_processador(placa: Gpu):
+def test_placa_de_outro_fabricante_vai_para_o_processador(placa: Gpu, tmp_path, monkeypatch):
+    monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
     hardware = _maquina([placa])
-    escolha = select_runtime(requested_model="small", hardware=hardware)
+    escolha = select_runtime(requested_model="small", hardware=hardware, models_dir=tmp_path)
 
     assert escolha.device == "cpu"
     assert hardware.gpu_situation == "outro_fabricante"
@@ -138,7 +139,7 @@ def test_o_resumo_diz_nucleos_e_threads_separados():
     resumo = _maquina([RADEON], nucleos=8, threads=16).summary
 
     assert "8 núcleos / 16 threads" in resumo
-    assert "não acelera a transcrição" in resumo
+    assert "Vulkan/DirectML requerem configuração própria" in resumo
 
 
 # ------------------------------------------- a detecção na máquina de verdade --

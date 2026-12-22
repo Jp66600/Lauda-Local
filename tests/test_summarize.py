@@ -117,6 +117,59 @@ def test_resumo_completo(fake_ollama: str, tmp_path: Path):
     assert summary.topics == ["privacidade", "processamento local"]
     assert summary.action_items == ["Publicar o repositório"]
     assert summary.quotes == ["Tudo roda na máquina local."]
+    assert summary.style == "executivo"
+
+
+def test_resumo_ciente_de_falantes_e_estilos(fake_ollama: str, tmp_path: Path):
+    from tests_helpers import make_result
+
+    from lauda.serialize import from_json_dict, to_json_dict
+    from lauda.summarize import format_transcript_for_summary
+    from lauda.types import DiarizationInfo, SegmentInfo
+
+    result = make_result("Eu cuido do backend. Eu preparo os testes.")
+    result.segments = [
+        SegmentInfo(id=0, start=0.0, end=2.0, text="Eu cuido do backend.", speaker="SPEAKER_00"),
+        SegmentInfo(id=1, start=2.2, end=4.0, text="Eu preparo os testes.", speaker="SPEAKER_01"),
+    ]
+    result.diarization = DiarizationInfo(
+        available=True,
+        backend="ecapa",
+        speaker_count=2,
+        voice_matches=[
+            {"speaker": "SPEAKER_00", "person_id": "ana", "name": "Ana", "similarity": 0.92, "status": "confirmed", "label": "Ana"},
+        ],
+    )
+    formatted = format_transcript_for_summary(result)
+    assert "[00:00 – 00:02] Ana: Eu cuido do backend." in formatted
+    assert "[00:02 – 00:04] SPEAKER_01: Eu preparo os testes." in formatted
+
+    opts = JobOptions(
+        input_path=tmp_path,
+        output_dir=tmp_path,
+        ollama_host=fake_ollama,
+        ollama_model="llama3.1:8b",
+        diarize=True,
+        summary_style="ata",
+    )
+    summary = summarize_transcript(formatted, opts)
+    assert summary.available and summary.style == "ata"
+    user_msg = _FakeOllama.last_body["messages"][1]["content"]
+    assert "Ata de reunião" in user_msg
+    assert "Ana: Eu cuido do backend." in user_msg
+    assert "falantes" in user_msg.lower()
+
+    result.summary = summary
+    roundtrip = from_json_dict(to_json_dict(result))
+    assert roundtrip.summary.style == "ata"
+
+    # Retrocompatibilidade: JSON antigo sem summary.style continua legível.
+    legacy = to_json_dict(result)
+    legacy["summary"].pop("style", None)
+    assert from_json_dict(legacy).summary.style is None
+
+    with pytest.raises(ValueError, match="Estilo de resumo"):
+        JobOptions(input_path=tmp_path, output_dir=tmp_path, summary_style="invalido")
 
 
 def test_aceita_json_cercado_de_texto(fake_ollama: str, tmp_path: Path):
@@ -162,7 +215,7 @@ def test_modelo_ausente_diz_qual_baixar(tmp_path: Path, monkeypatch):
         def __exit__(self, *_):
             return False
 
-        def read(self):
+        def read(self, _size=-1):
             return json.dumps({"models": [{"name": "llama3.1:8b"}]}).encode()
 
     monkeypatch.setattr("lauda.summarize.urllib.request.urlopen",
@@ -314,7 +367,10 @@ def test_titulo_com_transcricao_curta_nao_chama_o_modelo(tmp_path: Path, monkeyp
 
 
 def test_titulo_sem_ollama_nem_binario_devolve_motivo(tmp_path: Path, monkeypatch):
+    from lauda import ollama_runtime
+
     monkeypatch.setattr(summarize.shutil, "which", lambda _nome: None)
+    monkeypatch.setattr(ollama_runtime, "find_local_binary", lambda: None)
     titulo, motivo = suggest_title(_FALA, _options("http://127.0.0.1:9", tmp_path))
     assert titulo is None
     assert "Ollama" in motivo
@@ -383,3 +439,42 @@ def test_titulo_tem_prazo_curto(fake_ollama: str, tmp_path: Path, monkeypatch):
     monkeypatch.setattr(summarize, "_chat", chat)
     suggest_title(_FALA, _options(fake_ollama, tmp_path))
     assert prazos and prazos[0] is not None and prazos[0] <= 120
+
+
+def test_raciocinio_desligado_manda_false(fake_ollama: str, tmp_path: Path):
+    summarize_transcript('Texto.', _options(fake_ollama, tmp_path))
+    assert _FakeOllama.last_body['think'] is False
+    assert 'num_ctx' not in _FakeOllama.last_body['options']
+
+
+def test_raciocinio_max_liga_think_no_qwen(fake_ollama: str, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(_FakeOllama, 'models', [{'name': 'qwen3:14b'}])
+    options = _options(fake_ollama, tmp_path, model='qwen3:14b')
+    options.ollama_think = 'max'
+    assert summarize_transcript('Texto.', options).available
+    assert _FakeOllama.last_body['think'] is True
+    assert _FakeOllama.last_body['options']['num_ctx'] >= 16384
+
+
+@pytest.mark.parametrize('level, expected', [('off', 'low'), ('low', 'low'), ('medium', 'medium'), ('high', 'high'), ('max', 'high')])
+def test_niveis_do_gpt_oss(fake_ollama: str, tmp_path: Path, monkeypatch, level, expected):
+    monkeypatch.setattr(_FakeOllama, 'models', [{'name': 'gpt-oss:20b'}])
+    options = _options(fake_ollama, tmp_path, model='gpt-oss:20b')
+    options.ollama_think = level
+    assert summarize_transcript('Texto.', options).available
+    assert _FakeOllama.last_body['think'] == expected
+
+
+def test_raciocinio_invalido_e_recusado(tmp_path: Path):
+    with pytest.raises(ValueError, match='Raciocinio'):
+        JobOptions(input_path=tmp_path, output_dir=tmp_path, ollama_think='turbo')
+
+
+def test_titulo_continua_rapido_com_raciocinio_maximo(fake_ollama: str, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(_FakeOllama, 'answer', {'titulo': 'Orçamento da obra'})
+    options = _options(fake_ollama, tmp_path)
+    options.ollama_think = 'max'
+    title, _reason = suggest_title(_FALA, options)
+    assert title == 'Orçamento da obra'
+    assert _FakeOllama.last_body['think'] is False
+    assert 'num_ctx' not in _FakeOllama.last_body['options']

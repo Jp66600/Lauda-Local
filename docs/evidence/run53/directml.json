@@ -1,0 +1,53 @@
+{
+  "input_sha256": "f881f99917ffac907217c37c557b2cfad90aca0737dc366bf26563ff2b682a03",
+  "engine": "directml",
+  "samples": [
+    {
+      "seconds": 14.972402500003227,
+      "duration": 11.82,
+      "speed_x": 0.7894524609525727,
+      "text": "O objetivo principal assim sem entender como o mundo funciona através do método científico, esse método que orienta e pesquisa científica.",
+      "engine": "onnx",
+      "device": "dml",
+      "device_name": "Radeon RX 580 Series",
+      "words": 0,
+      "model": "small",
+      "repeat": 0,
+      "peak_tree_rss_bytes": 1184788480,
+      "peak_dedicated_gpu_bytes": 1189421056,
+      "word_error_rate": 0.30434782608695654
+    },
+    {
+      "seconds": 10.391458099999,
+      "duration": 11.82,
+      "speed_x": 1.137472709436334,
+      "text": "O objetivo principal assim sem entender como o mundo funciona através do método científico, esse método que orienta e pesquisa científica.",
+      "engine": "onnx",
+      "device": "dml",
+      "device_name": "Radeon RX 580 Series",
+      "words": 0,
+      "model": "small",
+      "repeat": 1,
+      "peak_tree_rss_bytes": 1185169408,
+      "peak_dedicated_gpu_bytes": 1189421056,
+      "word_error_rate": 0.30434782608695654
+    },
+    {
+      "seconds": 10.564722700000857,
+      "duration": 11.82,
+      "speed_x": 1.1188178180955985,
+      "text": "O objetivo principal assim sem entender como o mundo funciona através do método científico, esse método que orienta e pesquisa científica.",
+      "engine": "onnx",
+      "device": "dml",
+      "device_name": "Radeon RX 580 Series",
+      "words": 0,
+      "model": "small",
+      "repeat": 2,
+      "peak_tree_rss_bytes": 1166815232,
+      "peak_dedicated_gpu_bytes": 1189421056,
+      "word_error_rate": 0.30434782608695654
+    }
+  ],
+  "timing": "inclui carga e VAD; exclui partida Python",
+  "sample_period_seconds": 0.1
+}

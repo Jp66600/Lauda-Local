@@ -44,6 +44,10 @@ MAX_AGE_SECONDS = 7 * 24 * 3600
 #: Versão do formato: se mudar o que é salvo, invalida os pontos antigos.
 FORMAT_VERSION = 1
 
+#: Segmentação do motor Vulkan: a 1 gravava um segmento por palavra. Vale só para
+#: pontos desse motor, para não descartar transcrições boas dos demais.
+VULKAN_SEGMENTATION = 2
+
 
 def stage_index(stage: str) -> int:
     """Posição da etapa na ordem. -1 para etapa desconhecida."""
@@ -74,12 +78,28 @@ def options_fingerprint(options: JobOptions) -> str:
         "compute_type": options.compute_type,
         "beam_size": options.beam_size,
         "batch_size": options.batch_size,
+        "asr_chunk_seconds": options.asr_chunk_seconds,
         "temperature": options.temperature,
         "initial_prompt": options.initial_prompt,
         "vad": options.vad,
         "word_timestamps": options.word_timestamps,
         "condition_on_previous_text": options.condition_on_previous_text,
     }
+    if options.speaker_hints:
+        relevant["speaker_hints"] = options.speaker_hints
+    if options.meeting_preset is not None:
+        relevant["meeting_preset"] = options.meeting_preset
+    if options.project_snapshot is not None:
+        relevant["project_snapshot"] = options.project_snapshot
+    if options.asr_translate:
+        relevant["asr_translate"] = True
+    if options.asr_second_pass:
+        relevant.update(
+            asr_second_pass=True, asr_review_model=options.asr_review_model,
+            asr_review_logprob=options.asr_review_logprob,
+            asr_review_no_speech=options.asr_review_no_speech,
+            asr_review_compression=options.asr_review_compression,
+        )
     payload = json.dumps(relevant, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -96,6 +116,7 @@ def diarize_fingerprint(options: JobOptions) -> str:
         "num_speakers": options.num_speakers,
         "min_speakers": options.min_speakers,
         "max_speakers": options.max_speakers,
+        "force_num_speakers": options.force_num_speakers,
         "speaker_threshold": options.speaker_threshold,
     }
     payload = json.dumps(relevant, sort_keys=True, ensure_ascii=False)
@@ -194,6 +215,7 @@ class CheckpointStore:
                 "saved_at": time.time(),
                 "wav": str(self.wav_path) if self.wav_path.exists() else None,
                 "diarize_key": diarize_key,
+                "vulkan_segmentation": VULKAN_SEGMENTATION,
                 "result": to_json_dict(result),
             }
             # Escrita atômica: um ponto de retomada pela metade é pior que nenhum.
@@ -233,6 +255,15 @@ class CheckpointStore:
             result = from_json_dict(payload["result"])
         except Exception as exc:
             log.warning("Ponto de retomada corrompido (%s); começando do zero.", exc)
+            self.clear()
+            return None
+
+        if (
+            result.processing.engine == "vulkan"
+            and result.segments
+            and payload.get("vulkan_segmentation") != VULKAN_SEGMENTATION
+        ):
+            log.info("Ponto de retomada Vulkan com um segmento por palavra; começando do zero.")
             self.clear()
             return None
 

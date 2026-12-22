@@ -1,0 +1,17 @@
+# Lauda Local - dependencias de desenvolvimento, testes e lint
+# Sempre respeita as travas do nucleo em requirements.txt para nao atualizar nada por acidente:
+#   pip install -r requirements.txt -r requirements-dev.txt
+#   pip install -c requirements.txt -c requirements-dev.txt --no-deps -e .
+-c requirements.txt
+
+ast_serialize==0.13.1
+iniconfig==2.3.1
+librt==0.17.0; platform_python_implementation != "PyPy"
+mypy==2.4.1
+mypy_extensions==1.2.0
+pathspec==1.1.1
+pillow==13.0.0
+pluggy==1.7.0
+psutil==7.2.2
+pytest==9.1.1
+ruff==0.17.7

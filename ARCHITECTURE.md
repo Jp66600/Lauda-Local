@@ -12,21 +12,28 @@ como pedir mudanças nela). Este aqui é o índice.
 
 ## 1. O que o programa é
 
-Python 3.12 puro, sem servidor e sem nuvem. Um arquivo de áudio ou vídeo entra;
+Motor Python 3.12 com desktop React/Electron, sem servidor e sem nuvem.
+Um arquivo de áudio ou vídeo entra;
 saem um laudo `.txt`, o texto corrido, um `.json` e a legenda `.srt` — que é
 o `[BLOCO B]` do laudo noutro formato. O `.vtt` sai se for pedido.
 
-**Não é uma aplicação web.** A interface é uma janela nativa em Tkinter. Não há
-HTML, CSS, JavaScript, Electron nem React em lugar nenhum — quem chegar supondo
-o contrário vai propor a solução errada.
+A interface desktop principal é React/TypeScript/Electron em `src/*.tsx`,
+`src/components/`, `src/pages/` e `electron/`. O preload CommonJS isolado
+expõe apenas os métodos de IPC; o processo principal chama
+`lauda.electron_bridge`, que reutiliza `runner.py`, o histórico e o pipeline.
+`electron/jobs.ts` mantém uma fila serial persistente. `desktop_services.py`
+oferece legendas antigas, medição, modelos, busca, edição e migração para o
+Electron. Nenhuma interface envia mídia a um servidor.
+As seções abaixo detalham o backend compartilhado; o fluxo Electron completo
+está em `docs/PORT-ELECTRON.md`.
 
 | | |
 |---|---|
-| Transcrição | faster-whisper (CTranslate2) em CPU/NVIDIA; ONNX Runtime + DirectML nas placas AMD/Intel, quando elas ganham a medição |
+| Transcrição | faster-whisper (CTranslate2) em CPU/NVIDIA; `whisper.cpp` Vulkan em GPU AMD/Intel ou ONNX Runtime + DirectML |
 | Leitura de mídia | ffmpeg / ffprobe, sempre por lista de argumentos, nunca por shell |
 | Quem fala | SpeechBrain ECAPA (sem token) ou pyannote (com token) |
-| Resumo opcional | Ollama local, `qwen3:14b` |
-| Interface | Tkinter, com widgets próprios desenhados em Canvas |
+| Resumo opcional | Ollama local (`qwen3:*` configurável) |
+| Interface | React + TypeScript + Electron |
 
 ---
 
@@ -34,12 +41,11 @@ o contrário vai propor a solução errada.
 
 ```
 src/lauda/
-  cli.py          os comandos de terminal (run, doctor, disco, models, app, ui)
-  desktop.py      a janela nativa: layout, tema, eventos, resultado
-  widgets.py      os widgets arredondados (o ttk nao arredonda nada)
-  pages.py        Relatorio/Transcricao/Legendas: uma aba por arquivo
-                  (e o botao que refaz a legenda a partir do .data.json)
-  theme.py        as duas paletas + o arquivo de preferencias ui.json
+  cli.py              os comandos de terminal (run, doctor, disco, models, app, ui)
+  launcher.py         lançador desktop do Electron (`lauda-app` / `lauda app`)
+  electron_bridge.py  ponte JSON entre Electron e supervisor/serviços
+  desktop_services.py serviços de manutenção, busca, edição e modelos
+  theme.py            as duas paletas + o arquivo de preferencias ui.json
 
   pipeline.py     a orquestracao: e aqui que se le a ordem das etapas
   probe.py        metadados via ffprobe
@@ -115,13 +121,13 @@ regressão, não escolha de estilo.
 4. **O laudo tem nove seções, nessa ordem.** Conteúdo novo entra dentro de uma
    delas (foi o que a cobertura fez, no BLOCO A2 da seção 5).
 5. **Interface, logs, README e TXT em português do Brasil; código em inglês.**
-6. **Nenhuma cor fora de `theme.py`.** É o que faz o modo escuro funcionar
-   inteiro.
-7. **Nenhum widget retangular do ttk na tela** — Checkbutton, Scrollbar,
-   Notebook, Scale e Progressbar não arredondam. Um teste varre a árvore da
-   janela e falha se algum voltar.
-8. **Só a thread da interface toca em widget.** O que vem do trabalho chega pela
-   fila e é desenhado em `_drain_queue`.
+6. **Tokens semânticos de tema em `src/index.css` / `tailwind.config.js` e `theme.py`.**
+   Mantém contraste acessível nos modos claro, escuro e alto contraste.
+7. **Preload isolado e contratos IPC validados.** `electron/preload.cts`,
+   `electron/contracts.ts` e `electron/validation.ts` bloqueiam payloads
+   inválidos antes de persistir ou invocar o Python.
+8. **Sem execução direta de backend na thread de UI.** O Electron gerencia a
+   fila no processo principal e consome linhas JSON do `electron_bridge.py`.
 9. **`ruff check src tests scripts` e `mypy src` limpos**, e a suíte passando.
    O mypy roda **três vezes**, uma por `--platform` (linux, win32, darwin):
    ele não lê o que está dentro de um `if sys.platform` que não é o dele, e
@@ -160,7 +166,7 @@ de sujeira mais de uma vez.
 ```
 
 ```bash
-.\.venv\Scripts\python.exe -m lauda.desktop
+npm start
 ```
 
 ```bash

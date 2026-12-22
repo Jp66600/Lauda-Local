@@ -161,4 +161,25 @@ def test_relatorio_e_deterministico():
 
 def test_transcricao_pura_nao_tem_cabecalho():
     plain = render_plain_transcript(_job_result())
-    assert plain.strip() == "Primeira fala. Segunda fala."
+    assert plain.strip() == "Primeira fala.\n\nSegunda fala."
+
+
+def test_paragrafos_quebram_na_troca_de_falante_e_suportam_prefixo():
+    from lauda.report import _paragraphs
+
+    segs = [
+        SegmentInfo(id=0, start=0.0, end=1.0, text="Oi, tudo bem?", speaker="Ana"),
+        SegmentInfo(id=1, start=1.2, end=2.0, text="Vamos começar.", speaker="Ana"),
+        SegmentInfo(id=2, start=2.2, end=3.5, text="Sim, vamos lá.", speaker="Bruno"),
+    ]
+    assert _paragraphs(segs) == ["Oi, tudo bem? Vamos começar.", "Sim, vamos lá."]
+    assert _paragraphs(segs, prefix_speaker=True) == [
+        "Ana: Oi, tudo bem? Vamos começar.",
+        "Bruno: Sim, vamos lá.",
+    ]
+    res = _job_result()
+    res.segments = segs
+    plain_prefixed = render_plain_transcript(res, prefix_speaker=True)
+    assert plain_prefixed.strip() == "Ana: Oi, tudo bem? Vamos começar.\n\nBruno: Sim, vamos lá."
+    rep = render_report(res)
+    assert "5. TRANSCRIÇÃO COMPLETA" in rep and "Oi, tudo bem? Vamos começar." in rep

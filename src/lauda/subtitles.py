@@ -22,7 +22,9 @@ def _cue_text(cue: Cue, *, with_speaker: bool, max_lines: int = _MAX_LINES) -> s
     text = cue.text.strip()
     if with_speaker and cue.speaker:
         text = f"[{cue.speaker}] {text}"
-    lines = textwrap.wrap(text, width=_MAX_LINE, break_long_words=False) or [text]
+    lines = textwrap.wrap(
+        text, width=_MAX_LINE, break_long_words=False, break_on_hyphens=False
+    ) or [text]
     if len(lines) > max_lines:
         # Junta o excedente na última linha em vez de descartar texto.
         lines = [*lines[: max_lines - 1], " ".join(lines[max_lines - 1 :])]

@@ -146,6 +146,36 @@ def test_diarizacao_separa_dois_locutores(dialogo_wav: Path, tmp_path: Path):
     assert "[SPEAKER_00]" in srt
 
 
+@ffmpeg_required
+@asr_required
+@diarize_required
+def test_diarizacao_acusa_divergencia_com_99_falantes(dialogo_wav: Path, tmp_path: Path):
+    """Informar 99 falantes num diálogo de 2 pessoas deve acusar divergência real."""
+    options = JobOptions(
+        input_path=dialogo_wav,
+        output_dir=tmp_path,
+        model="small",
+        language="pt",
+        diarize=True,
+        diarize_backend="ecapa",
+        num_speakers=99,
+        force_num_speakers=False,
+    )
+    result = process_media(options)
+
+    if not result.diarization.available:
+        pytest.skip(f"diarização indisponível neste ambiente: {result.diarization.reason}")
+
+    assert result.diarization.expected_speakers == 99
+    assert result.diarization.detected_speakers == 2
+    assert result.diarization.applied_speakers == 2
+    assert result.diarization.speaker_count == 2
+    assert result.diarization.divergence_detected is True
+    assert result.diarization.divergence_reason
+    report = Path(result.outputs["report.txt"]).read_text(encoding="utf-8")
+    assert "[DIVERGÊNCIA]" in report
+
+
 # --------------------------------------------------------------------------- #
 # Retomada
 # --------------------------------------------------------------------------- #
@@ -222,3 +252,106 @@ def test_resume_desligado_ignora_o_ponto(tone_wav: Path, tmp_path: Path):
         options, resume=False, checkpoint_root=tmp_path / "checkpoints"
     )
     assert not any("Retomado" in aviso for aviso in result.partial_failures)
+
+
+def test_resumo_da_sinal_de_vida_ate_terminar(monkeypatch):
+    import time
+
+    from lauda import pipeline
+
+    monkeypatch.setattr(pipeline, '_SUMMARY_HEARTBEAT', 0.01)
+    events = []
+    with pipeline._summary_progress(lambda *args: events.append(args)):
+        deadline = time.monotonic() + 2
+        while len(events) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert len(events) >= 2
+    assert all(event[0] == 'summarize' for event in events)
+    count = len(events)
+    time.sleep(0.03)
+    assert len(events) == count, 'não reporta mais depois que o resumo termina'
+
+
+def _fake_asr(monkeypatch, *, error: Exception | None = None, notes: list[str] | None = None):
+    from lauda import pipeline
+    from lauda.hardware import RuntimeChoice
+    from lauda.transcribe import TranscriptionOutput
+    from lauda.types import LanguageInfo, SegmentInfo, WordInfo
+
+    def transcribe(_wav, options, **_kwargs):
+        if error is not None:
+            raise error
+        words = [WordInfo(start=0.1, end=0.9, word="Olá")]
+        return TranscriptionOutput(
+            segments=[SegmentInfo(id=0, start=0.0, end=1.0, text="Olá", words=words)],
+            text="Olá", language=LanguageInfo(code="pt"),
+            runtime=RuntimeChoice(model=options.model, device="cpu", compute_type="int8", device_name=None, notes=notes or []),
+        )
+
+    monkeypatch.setattr(pipeline, "transcribe_audio", transcribe)
+
+
+@ffmpeg_required
+def test_desfecho_integral_ignora_observacoes_do_motor(tone_wav: Path, tmp_path: Path, monkeypatch):
+    from lauda import history
+    from lauda.outcome import outcome_of, transcription_failure
+
+    _fake_asr(monkeypatch, notes=["GPU desligada nos limites de uso: processando na CPU."])
+    result = process_media(JobOptions(input_path=tone_wav, output_dir=tmp_path, write_srt=True), resume=False)
+
+    assert result.partial_failures, "a observação do motor continua no laudo"
+    assert outcome_of(result) == "ok" and transcription_failure(result) is None
+    assert history.entry_from_result(result).status == "ok"
+
+
+@ffmpeg_required
+def test_desfecho_com_avisos_quando_so_o_resumo_falha(tone_wav: Path, tmp_path: Path, monkeypatch):
+    from lauda import history, pipeline
+    from lauda.outcome import outcome_of
+    from lauda.types import SummaryInfo
+
+    _fake_asr(monkeypatch)
+    monkeypatch.setattr(pipeline, "summarize_transcript", lambda *_a: SummaryInfo(available=False, reason="Ollama fora"))
+    options = JobOptions(input_path=tone_wav, output_dir=tmp_path, write_srt=True, summarize=True,
+                         ollama_host="http://127.0.0.1:1")
+    result = process_media(options, resume=False)
+
+    assert result.text == "Olá"
+    assert outcome_of(result) == "warnings"
+    entry = history.entry_from_result(result)
+    assert (entry.status, entry.outcome) == ("ok", "warnings")
+
+
+@ffmpeg_required
+@pytest.mark.parametrize("reason,advice", [
+    ("Falha ao carregar o modelo 'large-v3'.", "reinstale o modelo"),
+    ("O modelo 'small' não está em C:/m e o download está desabilitado (LAUDA_OFFLINE).", "Baixe o modelo"),
+    ("Erro durante a transcrição.", "consulte a tela Logs"),
+])
+def test_falha_do_asr_nao_vira_conclusao(tone_wav: Path, tmp_path: Path, monkeypatch, reason, advice):
+    from lauda import history
+    from lauda.errors import TranscriptionError
+    from lauda.outcome import outcome_of, transcription_failure
+    from lauda.serialize import read_json
+
+    _fake_asr(monkeypatch, error=TranscriptionError(reason))
+    result = process_media(JobOptions(input_path=tone_wav, output_dir=tmp_path, write_srt=True), resume=False)
+
+    assert transcription_failure(result) == reason
+    assert outcome_of(result) == "transcription_failed"
+    srt = next(item for item in result.deliveries if item["id"] == "subtitles.srt")
+    assert srt["status"] == "failed" and "transcrição falhou" in srt["error"]
+    entry = history.entry_from_result(result)
+    assert (entry.status, entry.outcome) == ("erro", "transcription_failed")
+    assert reason in entry.detail and advice in entry.detail
+    # O desfecho precisa sobreviver à ida e volta pelo processo filho.
+    assert outcome_of(read_json(Path(result.outputs["data.json"]))) == "transcription_failed"
+
+
+@ffmpeg_required
+def test_silencio_e_video_mudo_nao_sao_falha_do_motor(silent_video: Path, tmp_path: Path):
+    from lauda.outcome import outcome_of, transcription_failure
+
+    result = process_media(JobOptions(input_path=silent_video, output_dir=tmp_path), resume=False)
+    assert transcription_failure(result) is None
+    assert outcome_of(result) == "warnings"

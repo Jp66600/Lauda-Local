@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .archive import write_archive
-from .config import WORK_DIRNAME, OutputPaths
+from .config import LAUDA_META_DIRNAME, WORK_DIRNAME, OutputPaths
 from .organize import job_folder_name, move_into
 from .utils import safe_stem
 
@@ -117,7 +117,7 @@ def _find_stems(old_root: Path) -> list[str]:
                 if p.name.endswith(sufixo):
                     stems.add(p.name[: -len(sufixo)])
     for p in old_root.rglob("*"):
-        if WORK_DIRNAME in p.parts:
+        if WORK_DIRNAME in p.parts or LAUDA_META_DIRNAME in p.parts:
             continue
         if p.is_dir() and (p / f"{p.name}.transcript.txt").is_file():
             stems.add(p.name)
@@ -151,7 +151,7 @@ def plan(
     """O que seria feito, trabalho por trabalho. Não altera nada no disco."""
     old_root, new_root = Path(old_root), Path(new_root)
     work_dir = new_root / WORK_DIRNAME
-    todos = _walk([old_root, *media_dirs], skip={old_root / WORK_DIRNAME, new_root})
+    todos = _walk([old_root, *media_dirs], skip={old_root / WORK_DIRNAME, old_root / LAUDA_META_DIRNAME, new_root})
     usados: set[str] = {p.name for p in new_root.iterdir()} if new_root.is_dir() else set()
     trabalhos: list[Job] = []
 
@@ -168,8 +168,9 @@ def plan(
         ]
         original = originais[0] if originais else None
 
-        fonte: Path | None = old_root / WORK_DIRNAME
-        if not _outputs_of(fonte, stem):
+        legacy_source = old_root / WORK_DIRNAME
+        fonte: Path | None = legacy_source
+        if not _outputs_of(legacy_source, stem):
             fonte = next((d for d in extraidas if _outputs_of(d, stem)), None)
         if fonte is None:
             log.warning("Sem arquivos de %s fora de zip; ficou de fora.", stem)

@@ -245,19 +245,42 @@ def build() -> Path:
         "Não roda no Python mais novo. É temporário e está documentado.",
     )
     story += decision(
-        "Interface: janela nativa em Tkinter",
-        "Tkinter, com a interface Gradio mantida como alternativa.",
-        "O pedido foi explícito: um aplicativo, não uma página web local. O Tkinter "
-        "vem com o Python — nenhuma dependência nova, nenhum servidor, nenhuma porta "
-        "aberta — e dá acesso direto aos diálogos de arquivo do sistema. Electron ou "
-        "PyQt trariam centenas de MB para resolver o mesmo problema.",
-        "Visual menos moderno que o Gradio. Compensado usando o tema `clam` do ttk, "
-        "que é o único totalmente recolorível — condição para o modo escuro.",
+        "Interface: desktop Electron + React + TypeScript",
+        "Electron + React/TypeScript como única interface desktop, comunicando-se com o backend Python por IPC.",
+        "Carrega os arquivos compilados do disco sem servidor web aberto, oferece diálogos nativos, "
+        "fila persistente, player contínuo de mídia, acessibilidade e temas claro/escuro consistentes, "
+        "preservando o motor Python isolado em subprocesso.",
+        "Exige build Node/TypeScript e empacotamento dedicado do backend (`lauda-worker`), isolado em `release/`.",
     )
     story.append(PageBreak())
 
     # =================================================================== 3 ====
+    story.append(para(
+        "No Electron, OutputPlanPicker é o seletor único no topo de Novo "
+        "trabalho: cada formato do catálogo é independente. Escolher saídas "
+        "não muda modelo ASR, resumo ou tempos por palavra. Recomendações "
+        "de falantes e resumo exigem ação explícita. output_plan e legacyFlags "
+        "continuam compatíveis com o worker. Regras de pastas com goal legado "
+        "preservam as opções capturadas, sem reaplicar presets de objetivo."
+    ))
+    story.append(para(
+        "No desktop Electron, os nomes esperados são editados em lista, um "
+        "falante por linha, por arquivo. Isso preserva nomes com vírgulas ou "
+        "cargos. O contrato speaker_hints continua como array de strings, "
+        "compatível com filas salvas e com o worker. A interface ignora vazios, "
+        "deduplica sem distinguir maiúsculas e compartilha com o IPC os limites "
+        "de 128 falantes e 128 caracteres por nome."
+    ))
     story += [
+        para(
+            "RUN-53: whisper.cpp Vulkan foi compilado e exercitado na RX 580 com tiny, small, medium, large-v3-turbo e large-v3 quantizados. É selecionado explicitamente e não exige trocar a stack Python; GGML tem download separado. A presença de um arquivo executável só indica configuração disponível: a inferência exige prova de offload Vulkan. Os resultados medidos e limites de validação estão em docs/ASR-AMD-INTEL.md. Logs preservam os números originais por arquivo, mesmo sob filtros e "
+            "paginação. A contagem inicial do prefixo é assíncrona e mantém cache de "
+            "contagens para os acréscimos; o renderer continua limitado à cauda. "
+            "A exportação filtrada captura todas as correspondências carregadas, "
+            "sem números; a completa lê blocos de 64 KiB diretamente da fonte. "
+            "Ambas gravam em temporário ao lado do destino, sincronizam e renomeiam "
+            "ao concluir. O destino nunca pode substituir um dos logs originais."
+        ),
         h("3. Decisões de qualidade da transcrição"),
         para(
             "As três decisões abaixo existem por causa de um comportamento conhecido do "
@@ -376,9 +399,9 @@ def build() -> Path:
         para(
             "Desde a 0.17.0-beta existe um segundo motor: <b>ONNX Runtime com "
             "DirectML</b>, que fala com qualquer placa DirectX 12 — AMD, Intel e "
-            "integradas, do mesmo jeito. O whisper.cpp com Vulkan foi descartado "
-            "antes: o projeto não publica binário Vulkan para Windows x64, e compilar "
-            "um não cabe na história de instalação deste programa."
+            "integradas. A RUN-53 acrescenta whisper.cpp Vulkan como motor explícito, "
+            "com compilação reproduzível no Windows, pesos GGML separados e confirmação "
+            "do backend e da placa durante a inferência. Veja docs/ASR-AMD-INTEL.md."
         ),
         Spacer(1, 2 * mm),
         para(
@@ -608,6 +631,17 @@ def build() -> Path:
                  "Conteúdo sensível esquecido no disco."],
                 ["O endereço do Ollama é validado: só `http` e `https` passam.",
                  "`OLLAMA_HOST=file:///...` fazendo o cliente ler arquivos locais."],
+                ["Iniciar Ollama agora é uma ação explícita para o destino loopback salvo. "
+                 "O caminho do executável é descoberto pelo backend, sem comandos do renderer; "
+                 "o serviço confirmado permanece independente do worker e não reinicia um serviço ativo. "
+                 "Falhas de socket interrompem consultas redundantes e viram diagnóstico acionável.",
+                 "Serviço parado bloqueando downloads, erros técnicos repetidos e tentativas de iniciar servidor externo."],
+                ["A seleção Ollama preserva preferido, reserva autorizada, contexto e "
+                 "raciocínio por etapa. Pesos são estimativa mínima; alocação e contexto "
+                 "efetivos vêm de /api/ps após a resposta. Não reduz contexto nem baixa "
+                 "modelos implicitamente.",
+                 "Troca silenciosa, inferência de capacidade por tamanho em disco e "
+                 "perda da transcrição quando a carga do modelo falha."],
                 ["Nomes de arquivo de saída passam por normalização que remove acentos, "
                  "separadores e caracteres de caminho.",
                  "Travessia de diretório a partir do nome do arquivo de entrada."],

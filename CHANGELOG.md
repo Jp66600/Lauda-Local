@@ -2,6 +2,53 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [0.22.0-beta] — fork IaKee, 2026-12-15
+
+- Pausa da fila inteira: mantém o worker atual e impede o início dos próximos,
+  inclusive quando o arquivo termina ou falha enquanto a pausa é solicitada.
+- Reordenação dos arquivos aguardando por arraste, setas ou Alt + ↑ / ↓,
+  preservando o processo, o progresso e as opções do arquivo em andamento.
+- Agendamento por data e hora local, persistido com a fila. Pode iniciar com
+  o Lauda aberto ou usar o Agendador de Tarefas do Windows para abri-lo na sessão
+  do usuário, sem senha ou elevação; acordar o PC é opcional.
+- Retomada após suspensão ou horário perdido, cancelamento e alteração de
+  agendamento. Cancelar o horário mantém a fila pausada; Iniciar agora o substitui.
+- Migração da fila antiga com cópia de segurança antes da primeira gravação.
+- Uma falha de suspensão não impede mais a coleta do resultado de um worker
+  já encerrado, mesmo enquanto a pausa da fila permanece solicitada.
+- Revisão de `dev_iakee` até `8b5c84a`: todos os commits presentes no port,
+  com paridade de texto entre legenda, transcrição e laudo preservada.
+
+## [0.21.0-beta] — fork IaKee, 2026-12-11
+
+- React/TypeScript/Electron passa a ser o desktop principal do clone; os
+  inicializadores Windows e `lauda app` abrem Electron. Tkinter é explícito.
+- Fila serial persistente, seleção múltipla e de pastas, pausa e retomada com
+  confirmação do supervisor, cancelamento e continuidade após erro de arquivo.
+- Formatos de saída e opções avançadas do motor, incluindo diarização,
+  miniaturas, tempos por palavra, lotes e organização do original.
+- Presets e limites de CPU/RAM/GPU/VRAM, diagnóstico e medição DirectML.
+- Modelos e raciocínio Ollama configuráveis, com download e progresso.
+- Relatórios, transcrições por bloco/falante, legendas com tempos, histórico,
+  filtro de logs, clipboard nativo e geração das legendas que faltam.
+- Reorganização com prévia guardada no processo principal, conferência de
+  alterações no disco e preservação de cópias antigas.
+- O worker não herda o pipe de comandos do Electron. Pausa Windows inclui
+  descendentes do lançador venv; datas de prévia atravessam IPC sem arredondar.
+
+## Fork IaKee — integração de 2026-12-11
+
+- Integra o original até `6a8deed` (0.20.0-beta) preservando React/Electron e
+  a paridade de texto entre os formatos de saída.
+- Corrige o contrato de opções do Electron com o Python, diagnóstico real de
+  hardware, leitura de modelos Ollama, persistência de preferências e histórico.
+- Usa o supervisor Python também no Electron, com retomada e cancelamento.
+- Lê resultados nas pastas por trabalho e corrige carregamento do preload,
+  arrastar arquivos e abertura do build sem servidor de desenvolvimento.
+- Atualiza dependências npm com auditoria sem vulnerabilidades e PyAV para
+  18.1.1 (18.1.0 foi retirada por falha de memória; 19 quebra faster-whisper 1.2).
+- Corrige tipagem das telas nativas e inclui validação React/Electron na CI.
+
 ## [0.20.0-beta] — 2026-12-04
 
 ### Mudado

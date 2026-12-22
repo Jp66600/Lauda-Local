@@ -64,6 +64,38 @@ def _use_fake(monkeypatch, script: Path) -> list[dict]:
     return chamadas
 
 
+def test_worker_morto_no_titulo_recupera_json_sem_perder_resumo(entrada, tmp_path, monkeypatch):
+    script = _fake_worker(tmp_path, """
+        sys.path.insert(0, str(pathlib.Path.cwd() / 'tests'))
+        from tests_helpers import make_result
+        from lauda.serialize import write_json
+        from lauda.types import SummaryInfo
+        if not job['options'].get('postprocess_from'):
+            result = make_result('Transcrição já concluída')
+            result.source.sha256 = job['sha256']
+            result.summary = SummaryInfo(available=True, summary='Resumo já concluído')
+            saved = pathlib.Path(job['options']['output_dir']) / 'saved.data.json'
+            result.outputs = {'data.json': str(saved)}
+            write_json(saved, result)
+            emit({'t':'outputs', 'result':result.outputs})
+            emit({'t':'progress', 'stage':'title', 'fraction':0.9})
+            sys.exit(7)
+        from lauda.config import JobOptions
+        from lauda.pipeline import process_media
+        result = process_media(JobOptions.from_dict(job['options']))
+        write_json(pathlib.Path(job['result_path']), result)
+        emit({'t':'done'})
+    """)
+    calls = _use_fake(monkeypatch, script)
+    result, attempts = run_with_recovery(_options(entrada, tmp_path, summarize=True, auto_title=True), max_attempts=2)
+    assert len(attempts) == 2
+    assert result.summary.available and result.summary.summary == "Resumo já concluído"
+    assert result.text == "Transcrição já concluída"
+    assert any("não confirmada" in failure for failure in result.partial_failures)
+    assert calls[1]["options"]["postprocess_from"] == result.outputs["data.json"]
+    assert not calls[1]["options"]["summarize"] and not calls[1]["options"]["auto_title"]
+
+
 # --------------------------------------------------------------------------- #
 # Rebaixamento entre tentativas
 # --------------------------------------------------------------------------- #
@@ -284,8 +316,11 @@ def test_pausar_congela_o_processo_e_retomar_conclui(
     pausa = threading.Event()
     pausa.set()          # pausado antes mesmo de o filho chegar ao fim
 
+    durante_pausa: list[bool] = []
+
     def solta_depois() -> None:
         time.sleep(1.2)
+        durante_pausa.append(marcador.exists())
         pausa.clear()
 
     threading.Thread(target=solta_depois, daemon=True).start()
@@ -298,6 +333,7 @@ def test_pausar_congela_o_processo_e_retomar_conclui(
     assert resultado.text, "o trabalho tem de concluir depois de retomado"
     assert len(tentativas) == 1, "pausar não pode disparar uma nova tentativa"
     assert marcador.exists()
+    assert durante_pausa == [False], "o interpretador real também precisa ficar congelado"
     assert duracao >= 1.2, "ficou parado enquanto a pausa estava ligada"
 
 
@@ -396,19 +432,84 @@ def test_maquina_que_nao_deixa_congelar_avisa_em_vez_de_mentir(
     avisos: list[tuple[str, str]] = []
     pausa = threading.Event()
     pausa.set()
-    threading.Thread(
-        target=lambda: (__import__("time").sleep(0.7), pausa.clear()), daemon=True
-    ).start()
+    # O evento permanece ligado. Uma falha de suspensão não pode impedir a
+    # coleta do resultado até que alguém aperte Retomar. O limite evita que
+    # uma regressão deixe o teste preso e serve como alarme, não como retomada.
+    cancelar = threading.Event()
+    alarme = threading.Timer(10.0, cancelar.set)
+    alarme.daemon = True
+    alarme.start()
 
-    resultado, tentativas = run_with_recovery(
-        _options(entrada, tmp_path), pause=pausa,
+    try:
+        resultado, tentativas = run_with_recovery(
+            _options(entrada, tmp_path), pause=pausa, cancel=cancelar,
+            on_event=lambda kind, msg: avisos.append((kind, msg)),
+            checkpoint_root=tmp_path / "cp",
+        )
+    finally:
+        alarme.cancel()
+
+    assert resultado.text, "o trabalho continua mesmo sem conseguir pausar"
+    assert pausa.is_set(), "o resultado foi recolhido mesmo com pausa ainda pedida"
+    assert len(tentativas) == 1
+    assert any(
+        kind == "pausa_falhou" and "próximos aguardando pausados; atual continua" in msg
+        for kind, msg in avisos
+    )
+
+
+def test_retoma_falhou_nao_spamma_e_permite_repausar_ou_retomar(
+    entrada: Path, tmp_path: Path, monkeypatch
+):
+    import threading
+
+    script = _fake_worker(tmp_path, """
+        sys.path.insert(0, %r)
+        from tests_helpers import write_fake_result
+        emit({'t': 'progress', 'stage': 'asr', 'fraction': 0.5, 'message': 'meio'})
+        time.sleep(0.2)
+        write_fake_result(job['result_path'])
+        emit({'t': 'done', 'result': job['result_path']})
+    """ % str(Path(__file__).parent))
+    _use_fake(monkeypatch, script)
+
+    real_resume = runner._resume
+    tentativas_resume = {"n": 0}
+
+    def flaky_resume(proc):
+        tentativas_resume["n"] += 1
+        if tentativas_resume["n"] <= 4:
+            return False
+        return real_resume(proc)
+
+    monkeypatch.setattr(runner, "_resume", flaky_resume)
+
+    avisos: list[tuple[str, str]] = []
+    pausa = threading.Event()
+    pausa.set()
+
+    def controla() -> None:
+        deadline = __import__("time").monotonic() + 5.0
+        while not any(k == "pausado" for k, _ in avisos) and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.05)
+        pausa.clear()
+        while tentativas_resume["n"] < 3 and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.02)
+        pausa.set()
+        while [k for k, _ in avisos].count("pausado") < 2 and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.02)
+        pausa.clear()
+
+    threading.Thread(target=controla, daemon=True).start()
+    resultado, _ = run_with_recovery(
+        _options(entrada, tmp_path),
+        pause=pausa,
         on_event=lambda kind, msg: avisos.append((kind, msg)),
         checkpoint_root=tmp_path / "cp",
     )
-
-    assert resultado.text, "o trabalho continua mesmo sem conseguir pausar"
-    assert len(tentativas) == 1
-    assert any(kind == "pausa_falhou" for kind, _ in avisos)
+    assert resultado.text
+    assert tentativas_resume["n"] == 5
+    assert [k for k, _ in avisos] == ["pausado", "retoma_falhou", "pausado", "retoma_falhou", "retomado"]
 
 
 # --------------------------------------------------------------------------- #
@@ -452,3 +553,183 @@ def test_miniaturas_e_resumo_tambem_saem_quando_sao_a_causa(entrada: Path, tmp_p
 
     assert visual.visual is False
     assert resumo.summarize is False
+
+
+def test_stderr_maior_que_pipe_nao_bloqueia_worker(entrada, tmp_path, monkeypatch):
+    script = _fake_worker(tmp_path, """
+        sys.stderr.write('native-error ' * 200000)
+        sys.stderr.flush()
+        emit({'t': 'progress', 'stage': 'asr', 'fraction': .8})
+        sys.path.insert(0, r'%s')
+        from tests_helpers import write_fake_result
+        write_fake_result(job['result_path'])
+        emit({'t': 'done', 'result': job['result_path']})
+    """ % str(Path(__file__).parent))
+    _use_fake(monkeypatch, script)
+    result, attempts = run_with_recovery(_options(entrada, tmp_path), stall_timeout=5, max_attempts=1, checkpoint_root=tmp_path/'cp')
+    assert result.text == 'resultado de teste'
+    assert not attempts[0].stalled
+
+
+def test_stderr_maior_que_pipe_permite_cancelamento(entrada: Path, tmp_path: Path, monkeypatch):
+    import threading
+    import time
+
+    pid_file = tmp_path / "worker.pid"
+    script = _fake_worker(tmp_path, f"""
+        import os
+        pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')
+        emit({{'t': 'progress', 'stage': 'asr', 'fraction': 0.2, 'message': 'iniciando'}})
+        for _ in range(20):
+            sys.stderr.write('verbose-native-line\\n' * 1024)
+            sys.stderr.flush()
+        time.sleep(30)
+    """)
+    _use_fake(monkeypatch, script)
+
+    cancelar = threading.Event()
+    threading.Timer(0.6, cancelar.set).start()
+
+    with pytest.raises(RecoveryFailed, match="cancelado"):
+        run_with_recovery(
+            _options(entrada, tmp_path),
+            stall_timeout=10.0,
+            max_attempts=1,
+            cancel=cancelar,
+            checkpoint_root=tmp_path / "cp",
+        )
+
+    assert pid_file.exists()
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    time.sleep(0.2)
+    assert not _pid_alive(pid)
+
+
+def test_stderr_maior_que_pipe_permite_pausar_e_retomar(entrada: Path, tmp_path: Path, monkeypatch):
+    import threading
+
+    marcador = tmp_path / "apos_retomada.txt"
+    script = _fake_worker(tmp_path, f"""
+        sys.stderr.write('before-pause ' * 120000 + '\\n')
+        sys.stderr.flush()
+        emit({{'t': 'progress', 'stage': 'asr', 'fraction': 0.4, 'message': 'meio'}})
+        time.sleep(0.6)
+        sys.stderr.write('after-resume ' * 120000 + '\\n')
+        sys.stderr.flush()
+        pathlib.Path({str(marcador)!r}).write_text('ok', encoding='utf-8')
+        sys.path.insert(0, {str(Path(__file__).parent)!r})
+        from tests_helpers import write_fake_result
+        write_fake_result(job['result_path'])
+        emit({{'t': 'done', 'result': job['result_path']}})
+    """)
+    _use_fake(monkeypatch, script)
+
+    pausa = threading.Event()
+    pausa.set()
+    threading.Timer(1.0, pausa.clear).start()
+
+    resultado, tentativas = run_with_recovery(
+        _options(entrada, tmp_path),
+        stall_timeout=5.0,
+        max_attempts=2,
+        pause=pausa,
+        checkpoint_root=tmp_path / "cp",
+    )
+    assert resultado.text == "resultado de teste"
+    assert len(tentativas) == 1
+    assert not tentativas[0].stalled
+    assert marcador.exists()
+
+
+def test_stderr_maior_que_pipe_preserva_cauda_no_erro(entrada: Path, tmp_path: Path, monkeypatch):
+    script = _fake_worker(tmp_path, """
+        for i in range(4000):
+            sys.stderr.write(f'linha-{i:04d} ' + ('x' * 80) + '\\n')
+        sys.stderr.write('erro-final-decisivo\\n')
+        sys.stderr.flush()
+        sys.exit(2)
+    """)
+    _use_fake(monkeypatch, script)
+
+    with pytest.raises(RecoveryFailed) as excinfo:
+        run_with_recovery(
+            _options(entrada, tmp_path),
+            stall_timeout=5.0,
+            max_attempts=1,
+            checkpoint_root=tmp_path / "cp",
+        )
+    assert "erro-final-decisivo" in str(excinfo.value)
+
+
+def _pid_alive(pid: int) -> bool:
+    import os
+
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.windll.kernel32
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x00100000, False, pid)
+        if not handle:
+            return False
+        try:
+            return kernel.WaitForSingleObject(handle, 0) != 0
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def test_runner_encerra_filho_e_neto_com_arquivo_aberto(entrada: Path, tmp_path: Path, monkeypatch):
+    import threading
+    import time
+
+    held_file = tmp_path / "held.lock"
+    pids_file = tmp_path / "pids.json"
+    script = _fake_worker(tmp_path, f"""
+        import os, subprocess
+        child_code = (
+            "import os, pathlib, sys, time\\n"
+            "f = open(sys.argv[1], 'w', encoding='utf-8')\\n"
+            "f.write('locked'); f.flush()\\n"
+            "pathlib.Path(sys.argv[2]).write_text(json.dumps({{'worker': int(sys.argv[3]), 'grandchild': os.getpid()}}))\\n"
+            "time.sleep(60)\\n"
+        )
+        subprocess.Popen([sys.executable, '-c', 'import json;' + child_code, {str(held_file)!r}, {str(pids_file)!r}, str(os.getpid())])
+        emit({{'t': 'progress', 'stage': 'asr', 'fraction': 0.1, 'message': 'aguardando'}})
+        time.sleep(60)
+    """)
+    _use_fake(monkeypatch, script)
+
+    deadline = time.monotonic() + 10.0
+    cancelar = threading.Event()
+
+    def watch_and_cancel() -> None:
+        while time.monotonic() < deadline and not pids_file.exists():
+            time.sleep(0.05)
+        cancelar.set()
+
+    threading.Thread(target=watch_and_cancel, daemon=True).start()
+    with pytest.raises(RecoveryFailed, match="cancelado"):
+        run_with_recovery(
+            _options(entrada, tmp_path),
+            stall_timeout=10.0,
+            max_attempts=1,
+            cancel=cancelar,
+            checkpoint_root=tmp_path / "cp",
+        )
+
+    pids = json.loads(pids_file.read_text(encoding="utf-8"))
+    time.sleep(0.2)
+    assert not _pid_alive(pids["worker"])
+    assert not _pid_alive(pids["grandchild"])
+    held_file.unlink()
+    assert not held_file.exists()

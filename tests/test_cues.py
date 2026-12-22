@@ -7,6 +7,7 @@ partir mudam quando a legenda entra e sai, nunca o que está escrito.
 from __future__ import annotations
 
 import sys
+from copy import deepcopy
 from itertools import pairwise
 from pathlib import Path
 
@@ -52,9 +53,9 @@ def test_equilibrada_junta_trechos_curtos_seguidos():
     ]
     cues = build_cues(segmentos, "equilibrada")
 
-    assert len(cues) == 1, "três frases de 1 s viram uma legenda legível"
-    assert cues[0].text == "Bom dia. Tudo bem? Vamos começar."
-    assert (cues[0].start, cues[0].end) == (0.0, 3.6)
+    assert len(cues) == 2, "combina trechos curtos sem transformar a fala em parágrafo"
+    assert _texto(cues) == "Bom dia. Tudo bem? Vamos começar."
+    assert (cues[0].start, cues[-1].end) == (0.0, 3.6)
 
 
 def test_nao_junta_atravessando_pausa_longa():
@@ -80,13 +81,14 @@ def test_nao_junta_falantes_diferentes():
     assert [c.speaker for c in cues] == ["SPEAKER_00", "SPEAKER_01"]
 
 
-def test_longa_faz_blocos_grandes():
-    segmentos = [_seg(i, i * 3.0, i * 3.0 + 2.8, f"Frase {i}.") for i in range(10)]
+def test_leitura_calma_concede_mais_tempo_para_leitura():
+    segmentos = [_seg(0, 0, 1.0, "Primeira frase de teste"), _seg(1, 2.0, 3.0, "Segunda", speaker="Ana")]
 
     longa = build_cues(segmentos, "longa")
     equilibrada = build_cues(segmentos, "equilibrada")
 
-    assert len(longa) < len(equilibrada), "é para isso que o modo existe"
+    assert longa[0].end > equilibrada[0].end
+    assert longa[0].end <= longa[1].start
     assert max(c.duration for c in longa) <= DENSITY_TARGETS["longa"][1] + 0.01
 
 
@@ -114,13 +116,25 @@ def test_com_tempo_das_palavras_o_corte_cai_na_palavra():
         assert cue.words and cue.start == cue.words[0].start
 
 
-def test_curta_produz_legendas_de_um_a_dois_segundos():
+def test_hifen_com_tres_tokens_temporizados_nao_duplica_texto():
+    words = [
+        WordInfo(start=0.0, end=1.0, word="guarda"),
+        WordInfo(start=3.0, end=4.0, word="-"),
+        WordInfo(start=6.0, end=7.0, word="chuva"),
+    ]
+    cues = build_cues([_seg(0, 0.0, 7.0, "guarda-chuva", words=words)], "curta")
+
+    assert _texto(cues) == "guarda-chuva"
+    assert len(cues) == 1, "uma palavra indivisível pode exceder o alvo de duração"
+
+
+def test_dinamico_respeita_teto_de_quatro_e_meio_segundos():
     texto = "um dois três quatro cinco seis sete oito nove dez onze doze"
     segmento = _seg(0, 0.0, 12.0, texto, words=_palavras(texto, 0.0, 12.0))
 
     cues = build_cues([segmento], "curta")
 
-    assert len(cues) >= 6
+    assert len(cues) >= 3
     assert max(c.duration for c in cues) <= DENSITY_TARGETS["curta"][1] + 0.5
     assert _texto(cues).split() == texto.split()
 
@@ -205,11 +219,13 @@ def test_cabe_em_duas_linhas_de_legenda(densidade):
     assert all(len(c.text) <= 2 * 42 for c in cues)
 
 
-def test_modo_longo_aceita_paragrafo():
+def test_leitura_calma_divide_paragrafo_sem_perder_texto():
     texto = " ".join(f"palavra{i}" for i in range(40))
     cues = build_cues([_seg(0, 0.0, 50.0, texto)], "longa")
 
-    assert len(cues) == 1, "no modo longo o texto corrido é o objetivo"
+    assert len(cues) > 1
+    assert max(c.duration for c in cues) <= 6.0
+    assert _texto(cues) == texto
 
 
 def test_o_rotulo_do_falante_conta_no_orcamento():
@@ -227,3 +243,170 @@ def test_o_rotulo_do_falante_conta_no_orcamento():
         if linha and "-->" not in linha and not linha.isdigit()
     ]
     assert max(len(linha) for linha in linhas) <= 42, "nenhuma linha estoura a largura"
+
+
+def test_texto_1para1_paridade_legenda_e_texto_corrido():
+    """BL-01: texto(srt) == texto(vtt) == texto(transcript.txt) == BLOCO A do laudo."""
+    import re
+
+    from tests_helpers import make_result
+
+    from lauda.report import _paragraphs, render_plain_transcript
+    from lauda.subtitles import render_srt, render_vtt
+
+    segmentos = [
+        _seg(0, 0.0, 3.5, "Olá, bem-vindo ao teste de transcrição!", speaker="SPEAKER_00", words=_palavras("Olá, bem-vindo ao teste de transcrição!", 0.0, 3.5)),
+        _seg(1, 3.6, 8.0, "Este é o segundo segmento com uma frase mais longa contendo pontuação.", speaker="SPEAKER_01", words=_palavras("Este é o segundo segmento com uma frase mais longa contendo pontuação.", 3.6, 8.0)),
+    ]
+
+    srt_str = render_srt(segmentos)
+    vtt_str = render_vtt(segmentos)
+
+    res = make_result()
+    res.segments = segmentos
+
+    transcript_str = render_plain_transcript(res)
+    bloco_a_str = " ".join(_paragraphs(segmentos))
+
+    def _norm(txt: str) -> str:
+        txt = re.sub(r"WEBVTT", "", txt)
+        txt = re.sub(r"^\d+\s*$", "", txt, flags=re.MULTILINE)
+        txt = re.sub(r"\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}", "", txt)
+        txt = re.sub(r"\[SPEAKER_[^\]]+\]", "", txt)
+        return " ".join(txt.split())
+
+    norm_srt = _norm(srt_str)
+    norm_vtt = _norm(vtt_str)
+    norm_transcript = _norm(transcript_str)
+    norm_bloco_a = _norm(bloco_a_str)
+
+    assert norm_srt == norm_vtt
+    assert norm_srt == norm_transcript
+    assert norm_srt == norm_bloco_a
+
+
+# GI-01: a tokenização temporal nunca é fonte alternativa de texto.
+@pytest.mark.parametrize("density", DENSITY_TARGETS)
+@pytest.mark.parametrize(
+    ("text", "timed_tokens"),
+    [
+        pytest.param("guarda-chuva", ["guarda", "-", "chuva"], id="hifen"),
+        pytest.param("Olá, mundo!", ["Olá", ",", "mundo", "!"], id="pontuacao"),
+        pytest.param("Olá , mundo !", ["Olá,", "mundo!"], id="pontuacao-isolada"),
+        pytest.param("d'água d’água", ["d", "'", "água", "d", "’", "água"], id="contracoes"),
+        pytest.param("um dois três quatro", ["um dois", "três quatro"], id="menos-tokens"),
+        pytest.param("um dois três", ["um", "três"], id="token-ausente"),
+        pytest.param("um dois", ["um", "INVENTADO", "dois"], id="token-extra"),
+        pytest.param("Olá, mundo!", ["ola", "mundo"], id="texto-divergente"),
+        pytest.param("Cafe\u0301 ação 👩🏽‍💻!", ["Cafe\u0301", "ação", "👩", "🏽", "‍", "💻", "!"], id="unicode"),
+        pytest.param("Cafe\u0301 ação", ["Café", "ação"], id="unicode-equivalente"),
+        pytest.param("你好世界。", ["你", "好", "世界", "。"], id="sem-espacos"),
+        pytest.param("Primeira frase.", [], id="sem-timestamps"),
+        pytest.param("Primeira frase.", ["", " \t\n"], id="timestamps-vazios"),
+        pytest.param("Primeira frase.", ["", "Primeira", " ", "frase.", ""], id="vazios-intercalados"),
+        pytest.param("", ["INVENTADO"], id="texto-vazio"),
+        pytest.param(" \t\n", ["INVENTADO"], id="texto-em-branco"),
+        pytest.param("a" * 30 + "-" + "b" * 30, ["a" * 30, "-", "b" * 30], id="hifen-na-quebra-de-linha"),
+    ],
+)
+def test_gi01_paridade_das_saidas_com_tokenizacoes_divergentes(density, text, timed_tokens):
+    from tests_helpers import make_result
+
+    from lauda.report import render_plain_transcript, render_report
+    from lauda.subtitles import render_srt, render_vtt
+
+    # > 60 s força o caminho de divisão até na densidade longa.
+    step = 90.0 / max(1, len(timed_tokens))
+    words = [
+        WordInfo(start=1.0 + i * step, end=1.5 + i * step, word=token)
+        for i, token in enumerate(timed_tokens)
+    ]
+    segments = [
+        _seg(0, 0.0, 0.5, "  ", words=[WordInfo(0.0, 0.5, "IGNORAR")]),
+        _seg(1, 1.0, 101.0, text, speaker="SPEAKER_00", words=words),
+        _seg(2, 110.0, 112.0, "Final sem duplicação.", speaker="SPEAKER_01"),
+    ]
+    original = deepcopy(segments)
+    expected = " ".join(s.text.strip() for s in segments if s.text.strip()).split()
+    cues = build_cues(segments, density)
+
+    assert _texto(cues).split() == expected
+    assert all(c.text.strip() and 0 <= c.start < c.end <= 112.0 for c in cues)
+    assert all(round(c.end * 1000) > round(c.start * 1000) for c in cues)
+    assert all(a.end <= b.start for a, b in pairwise(cues))
+    assert cues[-1].speaker == "SPEAKER_01"
+
+    for rendered in (
+        render_srt(segments, with_speaker=False, density=density),
+        render_vtt(segments, with_speaker=False, density=density),
+    ):
+        # Lê a estrutura real em vez de apagar números/pontuação do conteúdo.
+        blocks = rendered.removeprefix("WEBVTT\n\n").strip().split("\n\n")
+        payload = []
+        assert len(blocks) == len(cues)
+        for number, (block, cue) in enumerate(zip(blocks, cues, strict=True), start=1):
+            index, timing, *lines = block.splitlines()
+            assert index == str(number)
+            start, end = timing.split(" --> ")
+            assert start < end
+            assert " ".join(lines).split() == cue.text.split()
+            payload.extend(" ".join(lines).split())
+        assert payload == expected
+
+    result = make_result()
+    result.segments = segments
+    result.coverage.analyzed = True
+    transcript = render_plain_transcript(result)
+    report = render_report(result)
+    block_a = report.split("[BLOCO A] Texto corrido\n", 1)[1].split("[BLOCO A2]", 1)[0]
+    assert transcript.split() == block_a.split() == expected
+    assert segments == original, "construir/renderizar cues não altera a transcrição"
+
+
+def test_alinhamento_usa_limites_comuns_sem_separar_pontuacao():
+    words = [
+        WordInfo(0.0, 0.5, "Olá"),
+        WordInfo(0.5, 0.6, ","),
+        WordInfo(3.0, 3.5, "mundo"),
+        WordInfo(3.5, 3.6, "!"),
+    ]
+    cues = build_cues([_seg(0, 0.0, 4.0, "Olá, mundo!", words=words)], "curta")
+
+    assert [(c.text, c.start, c.end) for c in cues] == [
+        ("Olá,", 0.0, 0.95), ("mundo!", 3.0, 3.6),
+    ]
+    assert [w for c in cues for w in c.words] == words
+
+
+def test_token_temporizado_com_varias_palavras_nao_e_reutilizado():
+    words = [WordInfo(0.0, 1.0, "um dois"), WordInfo(3.0, 4.0, "três quatro")]
+    cues = build_cues([_seg(0, 0.0, 4.0, "um dois três quatro", words=words)], "curta")
+
+    assert [(c.text, c.start, c.end) for c in cues] == [
+        ("um dois", 0.0, 1.0), ("três quatro", 3.0, 4.0),
+    ]
+    assert [w for c in cues for w in c.words] == words
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        [WordInfo(0.0, 1.0, "um"), WordInfo(3.0, 4.0, "EXTRA")],
+        [WordInfo(-1.0, 1.0, "um"), WordInfo(3.0, 4.0, "dois")],
+        [WordInfo(0.0, 0.0, "um"), WordInfo(3.0, 4.0, "dois")],
+        [WordInfo(0.0, 2.0, "um"), WordInfo(1.0, 4.0, "dois")],
+        [WordInfo(0.0, 1.0, "um"), WordInfo(3.0, 9.0, "dois")],
+        [WordInfo(float("nan"), 1.0, "um"), WordInfo(3.0, 4.0, "dois")],
+        [WordInfo(0.0, 1.0, "um"), WordInfo(3.0, float("inf"), "dois")],
+        [WordInfo(0.0, 0.0001, "um"), WordInfo(3.0, 4.0, "dois")],
+    ],
+)
+def test_sem_alinhamento_seguro_usa_texto_original_e_tempos_estimados(words):
+    segment = _seg(0, 0.0, 8.0, "um dois", words=words)
+    cues = build_cues([segment], "curta")
+
+    assert [(c.text, c.start, c.end) for c in cues] == [
+        ("um", 0.0, 4.0), ("dois", 4.0, 8.0),
+    ]
+    assert all(not c.words for c in cues), "estimativa não deve sugerir alinhamento real"
+

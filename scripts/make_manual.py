@@ -196,7 +196,7 @@ def section_intro() -> list:
         ]),
         heading("O que ele não faz", "h2"),
         *bullets([
-            "Não é editor: não corta, não converte nem exporta mídia.",
+            "O Editor de vídeo revisa legendas e exporta clipes; não oferece montagem de cenas ou efeitos de vídeo.",
             "Não traduz.",
             "Não envia nada para a nuvem, nem para \u201cmelhorar o modelo\u201d.",
             "Não substitui revisão humana: o Whisper erra com sotaque forte, ruído, "
@@ -281,6 +281,42 @@ def section_open() -> list:
 
 def section_interface() -> list:
     return [
+        heading("Editor de vídeo: painéis acoplados", "h2"),
+        para(
+            "Em <b>Resultados → Arquivos e Vídeo → Abrir no editor de vídeo</b>, "
+            "o explorador à esquerda reúne legendas pesquisáveis, filtros por falante/alertas, "
+            "trabalhos com miniaturas e presets. O monitor central acompanha o texto e estilo "
+            "do inspetor à direita. A timeline permanece na base, sem rolar a página inteira. "
+            "Arraste os divisores para ajustar as larguras e a altura da timeline; pelo teclado, "
+            "foque o divisor e use setas, Shift + setas, Home ou End."
+        ),
+        para(
+            "Para controlar quanto texto aparece por vez, selecione uma fala e use "
+            "<b>Tamanho de legenda por pessoa</b>. Informe as <b>Palavras máximas na tela</b> "
+            "e aplique às falas daquela pessoa. O limite conta só as palavras faladas, "
+            "sem o rótulo do nome, e divide o texto em partes sem apagar conteúdo. "
+            "<b>Salvar e regerar saídas</b> grava o ajuste no trabalho, SRT/VTT e na "
+            "renderização/clipes; a transcrição completa permanece. O cadastro pode guardar "
+            "a preferência para reutilização em novos trabalhos com aquele participante. "
+            "Deixe vazio para restaurar o padrão. CPS de leitura é opcional."
+        ),
+        para(
+            "A identificação continua baseada na voz. Ao confirmar amostras revisadas de "
+            "resultados, o cadastro também acumula média e variação do ritmo de fala. "
+            "Após três amostras com texto compatível, o ritmo é um apoio pequeno ao desempate; "
+            "não substitui os limites de similaridade da voz. Transcrições sem revisão não "
+            "alimentam automaticamente esse aprendizado. Variações de ritmo são toleradas."
+        ),
+        para(
+            "Selecione legendas com Ctrl/Shift para editar em lote. No inspetor, altere texto, "
+            "falante, início/fim e estilo; os sliders têm campos numéricos ao lado. Use "
+            "<b>Prévia exata do quadro</b> para conferir a renderização ffmpeg. O transporte "
+            "oferece reprodução, parada, velocidade e repetição da seleção. Na timeline, "
+            "escolha o cursor, snap, acompanhamento da agulha e zoom até 64× (Ctrl + roda). "
+            "<b>S</b> divide, <b>Delete</b> exclui e <b>Ctrl+Z / Ctrl+Shift+Z</b> desfaz/refaz "
+            "fora de campos de texto. <b>Salvar e regerar saídas</b> preserva a mídia original; "
+            "clipes podem ser exportados diretamente da seleção de legendas consecutivas."
+        ),
         heading("3. A janela, campo a campo"),
         para(
             "A janela tem uma <b>barra lateral</b> com nove páginas. A primeira, "
@@ -388,6 +424,21 @@ def section_interface() -> list:
                  "Acrescenta ao laudo o Bloco C, com início, fim e confiança de cada "
                  "palavra.",
                  "Edição fina de legenda. Deixa o arquivo bem maior."],
+                ["O que você quer fazer? (Electron)",
+                 "Marque de 1 a N saídas independentes: texto, laudo, falas em "
+                 "TXT/Markdown/DOCX/PDF/CSV/JSON, SRT/VTT, vídeo MP4/MKV ou "
+                 "dados JSON. ZIP é opcional. As opções de fala, densidade, "
+                 "codec e estilo aparecem conforme a seleção.",
+                 "Modelo, resumo e tempos por palavra são escolhas separadas. "
+                 "Limpar seleção bloqueia o envio até escolher uma saída. "
+                 "Pastas monitoradas usam a mesma seleção individual."],
+                ["Falantes deste vídeo (Electron)",
+                 "Lista de nomes por arquivo: Adicionar falante cria linha; Enter "
+                 "avança ou cria a próxima; Remover devolve o foco ao campo "
+                 "anterior ou a Adicionar. Pontuação pertence ao nome. Vazios "
+                 "e duplicatas são ignorados. Até 128 nomes de 128 caracteres.",
+                 "Antes de enfileirar ou em itens pendentes, confirmando em "
+                 "Salvar falantes deste vídeo. Os nomes persistem ao reabrir."],
                 ["Gerar legenda .srt",
                  "<b>Já vem ligado.</b> A legenda é o Bloco B do laudo noutro "
                  "formato, e sai junto com ele.",
@@ -447,11 +498,20 @@ def section_interface() -> list:
         Spacer(1, 2 * mm),
         para(
             "<b>Registro</b> é página separada, e mostra o que está acontecendo "
-            "agora: cada etapa aparece na hora em que acontece. Os dois botões dela "
+            "agora: cada etapa aparece na hora em que acontece. Os botões dela "
             "abrem a pasta dos logs e copiam o registro — é o que eu peço quando "
             "alguém relata um problema."
         ),
         Spacer(1, 3 * mm),
+        para(
+            "Para AMD/Intel, configure whisper.cpp Vulkan e baixe GGML em Modelos e Downloads; depois clique em Usar GPU Vulkan. Os estados distinguem GPU pronta, configuração ou pesos pendentes e CPU. O driver e o backend efetivo são conferidos durante a inferência; tempos por palavra são experimentais. DirectML exige ambiente Python separado e medição favorável. Veja docs/ASR-AMD-INTEL.md. No desktop Electron, a tela <b>Logs</b> mostra os números originais de cada "
+            "arquivo, preservados sob busca, filtros e paginação. A coluna de números "
+            "não é copiada com o texto. <b>Exportar…</b> abre Salvar como para .log ou .txt: "
+            "a visão filtrada inclui todas as páginas carregadas; o arquivo completo "
+            "inclui registros anteriores à cauda exibida, sem filtros. Aplicativo / supervisor "
+            "reúne lauda.log e electron-main.log, identificados separadamente. Após salvar, "
+            "use <b>Revelar na pasta</b> para localizar o arquivo."
+        ),
         *bullets([
             "<b>Relatório</b> — o laudo completo de cada arquivo processado.",
             "<b>Registro</b> — o que está acontecendo agora, etapa por etapa.",
@@ -485,10 +545,29 @@ def section_interface() -> list:
         Spacer(1, 2 * mm),
         heading("Ollama: verificar e baixar pela janela", "h2"),
         para(
+            "No Electron, as abas <b>Modelos e Downloads</b> e <b>Resumo e IA (Ollama)</b> "
+            "distinguem serviço parado, instalação ausente e servidor externo inacessível. "
+            "Com o Ollama instalado e parado, clique em <b>Iniciar Ollama agora</b>: o status "
+            "é atualizado e os downloads são liberados quando o serviço responde. "
+            "Sem instalação, abra o site oficial pelo botão, instale e use <b>Verificar novamente</b>. "
+            "<b>Ver detalhe técnico</b> mostra o erro completo. A inicialização usa o destino "
+            "salvo, só funciona neste computador e mantém o serviço disponível após fechar o Lauda."
+        ),
+        para(
             "A página Configurações mostra se o servidor do Ollama está no ar e se o "
             "modelo está baixado. Se não estiver, o botão <b>Baixar</b> faz o download "
             "ali mesmo, com a porcentagem e os gigabytes na tela — são cerca de 9 GB, "
             "e uma barra parada por vinte minutos seria indistinguível de travamento."
+        ),
+        para(
+            "No desktop Electron, Configurações permite escolher modelo preferido e "
+            "reserva, autorizar a troca, definir contexto, raciocínio, threads e prazos "
+            "separados para resumo e título. Verificar consulta o destino salvo: pesos "
+            "em disco são apenas uma estimativa mínima; a alocação real e o contexto "
+            "observado ficam no JSON/laudo após a resposta. Modelo de reserva só é "
+            "confirmado quando responde. Não há download nem redução de contexto "
+            "implícitos durante o processamento. Se o resumo for curto demais para "
+            "gerar o título, essa etapa usa a transcrição preservada."
         ),
         heading("Sua placa de vídeo vai ser usada?", "h2"),
         para(
@@ -544,7 +623,7 @@ def section_interface() -> list:
         note(
             "O que muda quando a placa ganha",
             "O laudo deixa de trazer o <b>Bloco C</b>, o tempo de cada palavra: o "
-            "motor da placa não o calcula. Se você precisa dele, processe no "
+            "motor DirectML não o calcula. Vulkan oferece tempos experimentais por palavra. Se você precisa dele em DirectML, processe no "
             "processador. Também só entram os modelos Rascunho, Recomendado e "
             "Turbo — os outros não têm versão publicada para este motor, e trocar "
             "um por outro parecido seria mudar a qualidade sem avisar.",

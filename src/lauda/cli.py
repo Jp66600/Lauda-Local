@@ -53,6 +53,26 @@ def _load_dotenv() -> None:
         logging.getLogger("lauda.cli").debug("Sem .env (%s).", exc)
 
 
+def _plan_from_cli(raw: str | None, density: str) -> list[dict] | None:
+    """`--saidas report.txt,subtitles.srt` -> plano de saídas (None = flags antigas)."""
+    if raw is None:
+        return None
+    plan: list[dict] = []
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        content, dot, fmt = item.partition(".")
+        if not dot:
+            raise ValueError(f"Saída inválida: {item!r}. Use conteúdo.formato, ex.: subtitles.srt")
+        opts = (
+            {"density": density} if content == "subtitles"
+            else {"density": density, "profile": "auto"} if content == "video"
+            else {}
+        )
+        plan.append({"content": content, "format": fmt, "options": opts})
+    return plan
+
+
 def _fix_console_encoding() -> None:
     """Evita UnicodeEncodeError no console legado do Windows (cp1252)."""
     for stream in (sys.stdout, sys.stderr):
@@ -83,6 +103,11 @@ def run_command(
         "auto", "--compute-type", help="int8, int8_float16, float16, float32 ou auto."
     ),
     beam_size: int = typer.Option(5, "--beam-size", help="Beam search (1 = mais rápido)."),
+    second_pass: bool = typer.Option(False, "--second-pass", help="Revisa seletivamente trechos suspeitos; mantém o texto original."),
+    review_model: str = typer.Option("", "--review-model", help="Modelo já instalado da segunda passada; vazio usa o mesmo."),
+    review_logprob: float = typer.Option(-1.0, "--review-logprob", min=-10, max=0),
+    review_no_speech: float = typer.Option(0.6, "--review-no-speech", min=0, max=1),
+    review_compression: float = typer.Option(2.4, "--review-compression", min=1, max=10),
     vad: bool = typer.Option(True, "--vad/--no-vad", help="Filtro de voz (reduz alucinação)."),
     words: bool = typer.Option(
         False, "--words/--no-words", help="Timestamps por palavra (Bloco C)."
@@ -97,13 +122,18 @@ def run_command(
         "(ecapa não exige token do Hugging Face).",
     ),
     num_speakers: int | None = typer.Option(
-        None, "--num-speakers", help="Número exato de falantes, se você souber."
+        None, "--num-speakers", help="Número esperado de falantes (dica; usa detecção acústica salvo com --force-speakers)."
     ),
     min_speakers: int | None = typer.Option(
-        None, "--min-speakers", help="Mínimo de falantes esperado."
+        None, "--min-speakers", help="Mínimo de falantes esperado (dica, salvo com --force-speakers)."
     ),
     max_speakers: int | None = typer.Option(
-        None, "--max-speakers", help="Máximo de falantes esperado."
+        None, "--max-speakers", help="Máximo de falantes esperado (dica, salvo com --force-speakers)."
+    ),
+    force_speakers: bool = typer.Option(
+        False,
+        "--force-speakers/--no-force-speakers",
+        help="Força o número/faixa de falantes mesmo quando houver divergência acústica.",
     ),
     speaker_threshold: float = typer.Option(
         0.30,
@@ -120,11 +150,26 @@ def run_command(
         help="Tamanho das legendas: curta (1-2 s), equilibrada (5-8 s) ou longa.",
     ),
     json_out: bool = typer.Option(True, "--json/--no-json", help="Gerar o .data.json."),
+    saidas: str | None = typer.Option(
+        None, "--saidas",
+        help="Entregas separadas por vírgula (substitui --srt/--vtt/--json): "
+        "report.txt, transcript.txt, speech.txt|md|json|csv|docx|pdf, "
+        "subtitles.srt, subtitles.vtt, video.mp4, video.mkv, data.json.",
+    ),
     visual: bool = typer.Option(
         False, "--visual", help="Camada visual leve (cortes de cena + thumbnails)."
     ),
     summarize: bool = typer.Option(
         False, "--summarize", help="Bloco de resumo via Ollama local, se disponível."
+    ),
+    estilo_resumo: str = typer.Option(
+        "executivo", "--estilo-resumo",
+        help="Estilo do resumo: executivo, ata ou aula.",
+    ),
+    think: str | None = typer.Option(
+        None, "--think",
+        help="Raciocínio do resumo: off, low, medium, high ou max "
+        "(padrão: OLLAMA_THINK ou off). Pensar deixa o resumo mais lento.",
     ),
     mover_original: bool = typer.Option(
         True, "--mover-original/--nao-mover-original",
@@ -133,6 +178,14 @@ def run_command(
     titulo_auto: bool = typer.Option(
         True, "--titulo-auto/--sem-titulo-auto",
         help="Nomear a pasta do trabalho pelo assunto (Ollama local).",
+    ),
+    nome_ia: bool = typer.Option(
+        False, "--nome-ia/--sem-nome-ia",
+        help="Nomear arquivos com título gerado por IA (< 15 palavras).",
+    ),
+    criar_zip: bool = typer.Option(
+        False, "--zip/--sem-zip",
+        help="Criar também pacote .zip na pasta do trabalho.",
     ),
     cpu: int = typer.Option(
         100, "--cpu", min=10, max=100, help="Limite de CPU em % (vira nº de threads)."
@@ -192,6 +245,11 @@ def run_command(
             device=device or defaults["device"],
             compute_type=compute_type,
             beam_size=beam_size,
+            asr_second_pass=second_pass,
+            asr_review_model=review_model,
+            asr_review_logprob=review_logprob,
+            asr_review_no_speech=review_no_speech,
+            asr_review_compression=review_compression,
             batch_size=batch_size,
             vad=vad,
             word_timestamps=words,
@@ -200,14 +258,20 @@ def run_command(
             num_speakers=num_speakers,
             min_speakers=min_speakers,
             max_speakers=max_speakers,
+            force_num_speakers=force_speakers,
             speaker_threshold=speaker_threshold,
             write_srt=srt,
             write_vtt=vtt,
             subtitle_density=densidade,
             write_json=json_out,
+            output_plan=_plan_from_cli(saidas, densidade),
             visual=visual,
             summarize=summarize,
+            summary_style=estilo_resumo,
+            ollama_think=think if think is not None else os.environ.get("OLLAMA_THINK", "off"),
             auto_title=titulo_auto,
+            ai_file_naming=nome_ia,
+            create_zip=criar_zip,
             move_original=mover_original,
             top_words=top_words,
             keep_temp=keep_temp,
@@ -602,9 +666,8 @@ def app_command(
         None, "--theme", help="Tema da janela: auto, claro ou escuro."
     ),
 ) -> None:
-    """Abre o aplicativo em janela própria (sem navegador)."""
-    from .desktop import main as desktop_main
-    from .theme import THEME_CHOICES
+    """Abre o aplicativo desktop Electron em janela própria."""
+    from .theme import THEME_CHOICES, save_choice
 
     if theme is not None and theme not in THEME_CHOICES:
         console.print(
@@ -613,7 +676,11 @@ def app_command(
         )
         raise typer.Exit(code=2)
 
-    raise typer.Exit(code=desktop_main(theme=theme))
+    if theme is not None:
+        save_choice(theme)
+    from .launcher import main as electron_main
+
+    raise typer.Exit(code=electron_main())
 
 
 @app.command("ui")

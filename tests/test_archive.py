@@ -13,6 +13,7 @@ from lauda import pipeline
 from lauda.archive import locate_job, write_archive
 from lauda.config import WORK_DIRNAME, JobOptions, OutputPaths
 from lauda.organize import JOB_ROOT_DIRNAME, job_folder_name
+from lauda.serialize import read_json
 
 
 def _paths(tmp_path: Path, stem: str = "aula") -> OutputPaths:
@@ -77,7 +78,7 @@ def _pasta(origem: Path, assunto: str | None = None) -> str:
 
 
 @ffmpeg_required
-def test_pipeline_deixa_so_a_pasta_do_trabalho_a_vista(silent_video: Path, tmp_path: Path):
+def test_pipeline_deixa_entregas_visiveis_diretamente_sem_zip_por_padrao(silent_video: Path, tmp_path: Path):
     origem = _copia(silent_video, tmp_path)
     saida = tmp_path / "saida"
     result = pipeline.process_media(JobOptions(input_path=origem, output_dir=saida))
@@ -85,16 +86,36 @@ def test_pipeline_deixa_so_a_pasta_do_trabalho_a_vista(silent_video: Path, tmp_p
     stem = origem.stem
     raiz = saida / JOB_ROOT_DIRNAME
     nome = _pasta(origem)
+    pasta = raiz / nome
+    assert [p.name for p in saida.iterdir()] == [JOB_ROOT_DIRNAME]
+    assert [p.name for p in raiz.iterdir() if not p.name.startswith(".")] == [nome]
+    assert "zip" not in result.outputs
+    assert not (pasta / f"{nome}.zip").exists()
+    assert (pasta / f"{stem}.report.txt").is_file()
+    assert (pasta / f"{stem}.transcript.txt").is_file()
+    assert (pasta / ".lauda" / f"{stem}.data.json").is_file()
+
+
+@ffmpeg_required
+def test_pipeline_deixa_so_a_pasta_do_trabalho_a_vista(silent_video: Path, tmp_path: Path):
+    origem = _copia(silent_video, tmp_path)
+    saida = tmp_path / "saida"
+    result = pipeline.process_media(JobOptions(input_path=origem, output_dir=saida, create_zip=True))
+
+    stem = origem.stem
+    raiz = saida / JOB_ROOT_DIRNAME
+    nome = _pasta(origem)
     assert [p.name for p in saida.iterdir()] == [JOB_ROOT_DIRNAME]
     assert [p.name for p in raiz.iterdir() if not p.name.startswith(".")] == [nome]
     assert result.outputs["zip"] == str(raiz / nome / f"{nome}.zip")
-    assert (raiz / WORK_DIRNAME / f"{stem}.report.txt").exists(), "as abas leem daqui"
+    assert (raiz / nome / f"{stem}.report.txt").exists()
+    assert (raiz / nome / ".lauda" / f"{stem}.data.json").exists()
     assert origem.exists(), "sem move_original o original fica onde está"
 
     with zipfile.ZipFile(raiz / nome / f"{nome}.zip") as pacote:
         nomes = pacote.namelist()
         assert f"{nome}/{stem}.report.txt" in nomes
-        assert f"{nome}/{stem}.data.json" in nomes
+        assert f"{nome}/{stem}.dados.json" in nomes
         # O laudo dentro do zip é a versão final, que já cita o próprio zip.
         laudo = pacote.read(f"{nome}/{stem}.report.txt").decode("utf-8")
     assert f"{nome}.zip" in laudo
@@ -113,6 +134,7 @@ def test_pipeline_move_o_original_para_a_pasta(silent_video: Path, tmp_path: Pat
     assert not origem.exists()
     assert (pasta / origem.name).exists()
     assert result.outputs["original"] == str(pasta / origem.name)
+    assert read_json(Path(result.outputs["data.json"])).outputs["original"] == result.outputs["original"]
 
 
 @ffmpeg_required
@@ -153,7 +175,7 @@ def test_original_nao_sobrescreve_quem_ja_esta_na_pasta(silent_video: Path, tmp_
 
     monkeypatch.setattr(pipeline, "move_into", colide)
     result = pipeline.process_media(
-        JobOptions(input_path=origem, output_dir=saida, move_original=True)
+        JobOptions(input_path=origem, output_dir=saida, move_original=True, create_zip=True)
     )
 
     assert origem.exists()
@@ -165,19 +187,19 @@ def test_original_nao_sobrescreve_quem_ja_esta_na_pasta(silent_video: Path, tmp_
 
 @ffmpeg_required
 def test_falha_ao_zipar_nao_custa_o_trabalho(silent_video: Path, tmp_path: Path, monkeypatch):
-    def quebra(_paths: OutputPaths) -> Path:
+    def quebra(_paths: OutputPaths, _members: object = None) -> Path:
         raise OSError("disco cheio")
 
     monkeypatch.setattr(pipeline, "write_archive", quebra)
     saida = tmp_path / "saida"
     origem = _copia(silent_video, tmp_path)
     result = pipeline.process_media(
-        JobOptions(input_path=origem, output_dir=saida, move_original=True)
+        JobOptions(input_path=origem, output_dir=saida, move_original=True, create_zip=True)
     )
 
     assert "zip" not in result.outputs
     assert any("disco cheio" in falha for falha in result.partial_failures)
-    assert (saida / JOB_ROOT_DIRNAME / WORK_DIRNAME / f"{origem.stem}.report.txt").exists()
+    assert (saida / JOB_ROOT_DIRNAME / _pasta(origem) / f"{origem.stem}.report.txt").exists()
     assert origem.exists(), "sem zip o original não sai do lugar"
 
 

@@ -171,6 +171,9 @@ class SegmentInfo:
     no_speech_prob: float | None = None
     compression_ratio: float | None = None
     temperature: float | None = None
+    subtitle_locked: bool = False
+    style_override: dict[str, Any] = field(default_factory=dict)
+    subtitle_preferences: dict[str, Any] = field(default_factory=dict)
 
     @property
     def duration(self) -> float:
@@ -209,6 +212,7 @@ class TextStats:
 
 @dataclass
 class SummaryInfo:
+    runtime: dict[str, Any] = field(default_factory=dict)
     available: bool = False
     provider: str | None = None
     model: str | None = None
@@ -217,6 +221,9 @@ class SummaryInfo:
     action_items: list[str] = field(default_factory=list)
     quotes: list[str] = field(default_factory=list)
     reason: str | None = None
+    style: str | None = None
+    #: Nome do template do usuário que orientou o resumo (style="personalizado").
+    template_name: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -260,10 +267,13 @@ class ProcessingInfo:
     word_timestamps: bool = False
     subtitle_density: str = ""
     batch_size: int = 0          # 0 = sequencial; >0 = modo rápido (lotes)
+    cpu_threads: int = 0        # 0 = resultados antigos sem registro de threads
     started_at: str = ""
     finished_at: str = ""
     elapsed_seconds: float = 0.0
     realtime_factor: float | None = None
+    title_runtime: dict[str, Any] = field(default_factory=dict)
+    effective_options: dict[str, Any] = field(default_factory=dict)
     stages: list[StageTiming] = field(default_factory=list)
     ffmpeg_version: str | None = None
     python_version: str = ""
@@ -272,11 +282,20 @@ class ProcessingInfo:
 
 @dataclass
 class DiarizationInfo:
+    voice_matches: list[dict[str, Any]] = field(default_factory=list)
     available: bool = False
     backend: str | None = None
     speakers: list[SpeakerStat] = field(default_factory=list)
     speaker_count: int | None = None
     reason: str | None = None
+    expected_speakers: int | None = None
+    expected_min_speakers: int | None = None
+    expected_max_speakers: int | None = None
+    detected_speakers: int | None = None
+    applied_speakers: int | None = None
+    forced_speakers: bool = False
+    divergence_detected: bool = False
+    divergence_reason: str | None = None
 
 
 @dataclass
@@ -297,6 +316,18 @@ class JobResult:
     coverage: CoverageInfo = field(default_factory=CoverageInfo)
     partial_failures: list[str] = field(default_factory=list)
     outputs: dict[str, str] = field(default_factory=dict)
+    asr_reviews: list[dict[str, Any]] = field(default_factory=list)
+    subtitle_edit_version: int | None = None
+    #: Estado de cada entrega escolhida no plano de saídas (ver outputs.py).
+    deliveries: list[dict[str, Any]] = field(default_factory=list)
+    #: Assunto/título legível do trabalho e nome-base dos arquivos visíveis.
+    subject: str = ""
+    file_stem: str = ""
+    #: Snapshot do projeto associado e menções detectadas das keywords (GI-47).
+    project: dict[str, Any] | None = None
+    project_mentions: list[dict[str, Any]] = field(default_factory=list)
+    #: Traduções das legendas por idioma (ver translate.py).
+    translations: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -160,6 +160,21 @@ def test_formato_antigo_e_descartado(tmp_path: Path):
     assert store.load() is None
 
 
+def test_ponto_vulkan_com_um_segmento_por_palavra_e_descartado(tmp_path: Path):
+    for engine, transcrito, sobrevive in (("vulkan", True, False), ("vulkan", False, True), ("ctranslate2", True, True)):
+        store = CheckpointStore(f"{engine}-{transcrito}", root=tmp_path)
+        result = _result()
+        result.processing.engine = engine
+        if not transcrito:
+            result.segments = []
+        store.save("asr" if transcrito else "vad", result)
+        assert store.load() is not None, "o ponto novo tem de valer"
+        payload = json.loads(store.state_path.read_text(encoding="utf-8"))
+        del payload["vulkan_segmentation"]  # como as versões anteriores gravavam
+        store.state_path.write_text(json.dumps(payload), encoding="utf-8")
+        assert (store.load() is not None) is sobrevive
+
+
 def test_ponto_vencido_e_descartado(tmp_path: Path):
     store = CheckpointStore("teste", root=tmp_path)
     store.save("asr", _result())
@@ -220,6 +235,7 @@ def test_a_digital_de_quem_fala_separa_o_que_mudou(tmp_path: Path):
     base = diarize_fingerprint(_options(tmp_path, diarize=True))
     assert base != diarize_fingerprint(_options(tmp_path, diarize=False))
     assert base != diarize_fingerprint(_options(tmp_path, diarize=True, num_speakers=3))
+    assert base != diarize_fingerprint(_options(tmp_path, diarize=True, force_num_speakers=True))
     assert base == diarize_fingerprint(_options(tmp_path, diarize=True))
     # E o que é da transcrição não entra nela.
     assert base == diarize_fingerprint(_options(tmp_path, diarize=True, model="tiny"))

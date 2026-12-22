@@ -112,6 +112,7 @@ def _section_identity(result: JobResult) -> list[str]:
         _kv("Modelo", processing.model),
         _kv("Device", f"{processing.device} ({processing.device_name or 'desconhecido'})"),
         _kv("compute_type", processing.compute_type),
+        _kv("Threads ASR", processing.cpu_threads or "não registradas"),
         _kv(
             "Modo",
             f"rápido (lotes de {processing.batch_size})"
@@ -122,6 +123,21 @@ def _section_identity(result: JobResult) -> list[str]:
         _kv("Plataforma", processing.platform),
         _kv("ffmpeg", processing.ffmpeg_version),
     ]
+    if processing.effective_options.get("processing_profile") == "cpu_only":
+        lines.append(_kv("Perfil", "Somente CPU (transcrição, diarização e solicitação ao Ollama)"))
+    if result.project:
+        lines.append(_kv("Projeto", result.project.get("name") or result.project.get("id")))
+        if result.project_mentions:
+            kw_summary = ", ".join(f"{item['keyword']} ({item['count']}x)" for item in result.project_mentions)
+            lines.append(_kv("Keywords", kw_summary))
+    if processing.title_runtime.get("calls"):
+        evidence = processing.title_runtime["calls"][-1]
+        lines.append(_kv("Ollama título", f"{evidence.get('model')} | dispositivo: {evidence.get('device', 'desconhecido')}"))
+        lines.append(_kv("Modelo solicitado", processing.title_runtime.get("requested_model", "não registrado")))
+        if evidence.get("fallback"):
+            lines.append(_kv("Troca no título", "reserva autorizada; consulte motivo no JSON"))
+        if evidence.get("cpu_policy"):
+            lines.append(_kv("CPU no título", evidence["cpu_policy"]))
     return lines
 
 
@@ -268,6 +284,11 @@ def _section_quality(result: JobResult) -> list[str]:
         ),
     ]
 
+    if result.asr_reviews:
+        lines += ["", f"  Segunda passada seletiva: {len(result.asr_reviews)} trecho(s); original preservado.",
+                  "  Compare as hipóteses em Transcrição ou no campo asr_reviews do JSON.",
+                  "  As pontuações do modelo não são garantia de acerto."]
+
     if processing.stages:
         lines.append("")
         lines.append("  Tempo por etapa")
@@ -295,6 +316,7 @@ def _section_language(result: JobResult) -> list[str]:
     lines += [
         _kv("Idioma", language.code),
         _kv("Origem", origem),
+        *([_kv("Transcrição", "traduzida direto para inglês pelo Whisper")] if result.processing.effective_options.get("asr_translate") is True else []),
         _kv(
             "Confiança",
             _fmt_float((language.probability or 0) * 100, "%", 1) if language.probability else "—",
@@ -303,24 +325,54 @@ def _section_language(result: JobResult) -> list[str]:
     return lines
 
 
-def _paragraphs(segments: list[SegmentInfo], gap: float = 1.5, max_chars: int = 700) -> list[str]:
-    """Agrupa segmentos em parágrafos por pausa longa ou tamanho máximo."""
+_UNSET = object()
+
+
+def _paragraphs(
+    segments: list[SegmentInfo],
+    gap: float = 1.5,
+    max_chars: int = 700,
+    *,
+    prefix_speaker: bool = False,
+) -> list[str]:
+    """Agrupa segmentos em parágrafos por troca de falante, pausa longa ou tamanho máximo."""
     paragraphs: list[str] = []
     buffer: list[str] = []
     previous_end: float | None = None
+    previous_speaker: object = _UNSET
+    paragraph_speaker: str | None = None
+
+    def _flush() -> None:
+        if not buffer:
+            return
+        body = " ".join(buffer)
+        if prefix_speaker and paragraph_speaker:
+            paragraphs.append(f"{paragraph_speaker}: {body}")
+        else:
+            paragraphs.append(body)
+        buffer.clear()
+
     for segment in segments:
         text = segment.text.strip()
         if not text:
             continue
+        current_speaker = segment.speaker.strip() if segment.speaker else None
+        speaker_changed = (
+            previous_speaker is not _UNSET
+            and current_speaker != previous_speaker
+            and (current_speaker is not None or previous_speaker is not None)
+        )
         long_pause = previous_end is not None and (segment.start - previous_end) > gap
         too_long = sum(len(part) for part in buffer) > max_chars
-        if buffer and (long_pause or too_long):
-            paragraphs.append(" ".join(buffer))
-            buffer = []
+        if buffer and (speaker_changed or long_pause or too_long):
+            _flush()
+            paragraph_speaker = None
+        if not buffer:
+            paragraph_speaker = current_speaker
         buffer.append(text)
         previous_end = segment.end
-    if buffer:
-        paragraphs.append(" ".join(buffer))
+        previous_speaker = current_speaker
+    _flush()
     return paragraphs
 
 
@@ -432,6 +484,41 @@ def _section_diarization(result: JobResult) -> list[str]:
     lines += [
         _kv("Backend", diarization.backend),
         _kv("Falantes", diarization.speaker_count),
+    ]
+    has_expectation = (
+        diarization.expected_speakers is not None
+        or diarization.expected_min_speakers is not None
+        or diarization.expected_max_speakers is not None
+    )
+    if diarization.reason:
+        lines += wrap_text(diarization.reason, width=WIDTH)
+    for identity in diarization.voice_matches:
+        lines += wrap_text(
+            f"{identity['speaker']}: {identity['label']} — {identity['status']}; "
+            f"similaridade cosseno {identity['similarity']:.3f} (não é probabilidade)."
+            + (f" Sugestão: {identity['name']}." if identity['status'] == 'suggestion' else ""),
+            width=WIDTH,
+        )
+    if diarization.expected_speakers is not None:
+        modo = "contagem forçada" if diarization.forced_speakers else "dica esperada"
+        lines.append(_kv("Esperados", f"{diarization.expected_speakers} ({modo})"))
+    elif diarization.expected_min_speakers is not None or diarization.expected_max_speakers is not None:
+        modo = "faixa forçada" if diarization.forced_speakers else "faixa esperada"
+        if diarization.expected_min_speakers is not None and diarization.expected_max_speakers is not None:
+            faixa = f"{diarization.expected_min_speakers} a {diarization.expected_max_speakers}"
+        elif diarization.expected_min_speakers is not None:
+            faixa = f"mín. {diarization.expected_min_speakers}"
+        else:
+            faixa = f"máx. {diarization.expected_max_speakers}"
+        lines.append(_kv("Faixa esperada", f"{faixa} ({modo})"))
+    if diarization.detected_speakers is not None and (has_expectation or diarization.divergence_detected):
+        lines.append(_kv("Detectados (voz)", diarization.detected_speakers))
+    if diarization.applied_speakers is not None and (has_expectation or diarization.divergence_detected):
+        lines.append(_kv("Aplicados", diarization.applied_speakers))
+    if diarization.divergence_detected and diarization.divergence_reason:
+        lines.append("")
+        lines += wrap_text(f"[DIVERGÊNCIA] {diarization.divergence_reason}", width=WIDTH)
+    lines += [
         "",
         "  Tempo de fala por falante",
     ]
@@ -471,7 +558,20 @@ def _section_structure(result: JobResult) -> list[str]:
     lines.append("")
     summary = result.summary
     if summary.available:
-        lines.append(f"  Resumo local ({summary.provider} / {summary.model})")
+        lines.append(f"  Resumo ({summary.provider} / {summary.model})")
+        if summary.template_name:
+            lines += wrap_text(f"Template: {summary.template_name}", width=WIDTH - 4, indent="    ")
+        if summary.runtime.get("calls"):
+            evidence = summary.runtime["calls"][-1]
+            lines.append(f"  Solicitado: {summary.runtime.get('requested_model')} | Efetivo: {evidence.get('model')} | Dispositivo: {evidence.get('device', 'desconhecido')}")
+            lines.append(f"  Destino: {evidence.get('endpoint', {}).get('host', 'não verificável')} | Backend/fabricante: {evidence.get('backend', 'não verificável')}")
+            if evidence.get("cpu_policy"):
+                lines.append(f"  Solicitação CPU: {evidence['cpu_policy']} | Threads solicitadas: {evidence.get('threads_requested', 'não registradas')}")
+            lines.append(f"  Contexto solicitado: {evidence.get('context_requested') or 'automático'} | Observado: {evidence.get('context_length', 'não verificável')} | Verificação: {evidence.get('context_policy', 'não verificável')}")
+            assessment = evidence.get("assessment", {})
+            lines.append(f"  Memória: {assessment.get('fit', 'não verificável')} | Pesos em disco (estimativa mínima): {assessment.get('weights_bytes', 'não verificável')} bytes | Alocação observada: {evidence.get('size_bytes', 'não verificável')} bytes")
+        if summary.reason:
+            lines += wrap_text(summary.reason, width=WIDTH - 4, indent="    ")
         for paragraph in (summary.summary or "").split("\n"):
             lines += wrap_text(paragraph, width=WIDTH - 4, indent="    ")
         if summary.topics:
@@ -484,7 +584,7 @@ def _section_structure(result: JobResult) -> list[str]:
             lines += ["", "  Citações"]
             lines += [f"    - {quote}" for quote in summary.quotes]
     else:
-        lines += _unavailable("Resumo com LLM local", summary.reason or "bloco desativado.")
+        lines += _unavailable("Resumo com LLM", summary.reason or "bloco desativado.")
     return lines
 
 
@@ -516,6 +616,21 @@ def _section_visual(result: JobResult) -> list[str]:
     return lines
 
 
+def _visible_output_folder(result: JobResult) -> str:
+    if result.outputs.get("zip"):
+        return str(Path(result.outputs["zip"]).parent)
+    for key, value in result.outputs.items():
+        if key not in ("data.json", "original") and value:
+            return str(Path(value).parent)
+    data_path = result.outputs.get("data.json")
+    if data_path:
+        parent = Path(data_path).parent
+        if parent.name in (".lauda", ".arquivos"):
+            return str(parent.parent)
+        return str(parent)
+    return "."
+
+
 def _section_footer(result: JobResult) -> list[str]:
     lines = _section(9, "Rodapé")
     lines.append("  Arquivos gerados")
@@ -540,9 +655,7 @@ def _section_footer(result: JobResult) -> list[str]:
 
     lines += [
         "",
-        _kv("Pasta de saída", str(Path(
-            result.outputs.get("zip") or next(iter(result.outputs.values()), ".")
-        ).parent)),
+        _kv("Pasta de saída", _visible_output_folder(result)),
         _kv("Modelos", result.processing.model_path or "—"),
         "",
         "  Erros parciais",
@@ -581,9 +694,9 @@ def render_report(result: JobResult) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_plain_transcript(result: JobResult) -> str:
+def render_plain_transcript(result: JobResult, *, prefix_speaker: bool = False) -> str:
     """Texto corrido puro, sem cabeçalhos — o `.transcript.txt`."""
-    paragraphs = _paragraphs(result.segments)
+    paragraphs = _paragraphs(result.segments, prefix_speaker=prefix_speaker)
     if not paragraphs:
         return ""
     blocks = ["\n".join(wrap_text(paragraph, width=WIDTH)) for paragraph in paragraphs]

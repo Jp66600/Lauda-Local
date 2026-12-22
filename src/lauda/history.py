@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import json_store
 from .types import JobResult, SegmentInfo
 
 log = logging.getLogger("lauda.history")
@@ -29,8 +30,22 @@ log = logging.getLogger("lauda.history")
 #: Onde o histórico mora. Os testes trocam este valor (fixture do conftest).
 HISTORY_PATH = Path.home() / ".lauda" / "history.json"
 
-#: Quantos trabalhos ficam guardados. Passou disso, o mais antigo sai.
+#: Quantos trabalhos ficam guardados por padrão. Passou disso, o mais antigo sai.
 MAX_ENTRIES = 60
+RETENTION_MIN = 1
+RETENTION_MAX = 5000
+EXPORT_FORMAT = "lauda-history"
+EXPORT_VERSION = 1
+
+_KNOWN_ENTRY_FIELDS = frozenset({
+    "finished_at", "file_name", "subject", "input_path", "output_dir",
+    "report_path", "transcript_path", "data_path", "status", "detail", "duration",
+    "model", "device", "realtime_factor", "coverage", "gaps",
+    "gap_seconds", "failures", "summarized", "confidence",
+    "project_id", "project_name",
+    # Aliases que podem vir de exportações/objetos do Electron
+    "name", "path", "processed_at", "duration_seconds",
+})
 
 #: Acima deste `avg_logprob` médio a transcrição é considerada confiável.
 CONFIDENCE_HIGH = -0.35
@@ -50,6 +65,7 @@ class HistoryEntry:
     report_path: str = ""
     #: O texto corrido. E o que a pagina Transcricao abre ao trocar de arquivo.
     transcript_path: str = ""
+    data_path: str = ""
     status: str = "ok"            # ok | erro
     detail: str = ""              # motivo, quando status == "erro"
     duration: float | None = None
@@ -60,8 +76,12 @@ class HistoryEntry:
     gaps: int = 0
     gap_seconds: float = 0.0
     failures: int = 0
+    #: ok | warnings | transcription_failed (vazio em registros antigos).
+    outcome: str = ""
     summarized: bool = False
     confidence: float | None = None   # média de avg_logprob; None = desconhecida
+    project_id: str = ""
+    project_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -100,29 +120,43 @@ def confidence_label(value: float | None) -> str:
     return f"baixa {value:.2f}"
 
 
-def _subject_of(zip_path: str) -> str:
-    """O assunto vem do nome da pasta do trabalho, onde o zip mora."""
-    if not zip_path:
-        return ""
+def _subject_of(result: JobResult) -> str:
+    """O assunto vem do resultado, da pasta do zip ou da pasta `.lauda`."""
+    if result.subject:
+        return result.subject
+    from .config import LAUDA_META_DIRNAME
     from .organize import JOB_ROOT_DIRNAME, subject_from_job_name
 
-    pasta = Path(zip_path).parent
-    if pasta.parent.name != JOB_ROOT_DIRNAME:
-        return ""
-    return subject_from_job_name(pasta.name)
+    zip_path = result.outputs.get("zip", "")
+    if zip_path:
+        pasta = Path(zip_path).parent
+        if pasta.parent.name == JOB_ROOT_DIRNAME:
+            return subject_from_job_name(pasta.name)
+    data_path = result.outputs.get("data.json", "")
+    if data_path:
+        meta = Path(data_path).parent
+        if meta.name == LAUDA_META_DIRNAME and meta.parent.parent.name == JOB_ROOT_DIRNAME:
+            return subject_from_job_name(meta.parent.name)
+    return ""
 
 
 def entry_from_result(result: JobResult, output_dir: Path | str = "") -> HistoryEntry:
     """Extrai do resultado só o que a página "Arquivos" mostra."""
+    from .outcome import failure_message, outcome_of, transcription_failure
+
+    failure = transcription_failure(result)
     return HistoryEntry(
         finished_at=datetime.now().isoformat(timespec="seconds"),
         file_name=Path(result.source.path).name if result.source.path else "",
-        subject=_subject_of(result.outputs.get("zip", "")),
+        subject=_subject_of(result),
         input_path=str(result.source.path or ""),
         output_dir=str(output_dir),
         report_path=result.outputs.get("report.txt", ""),
-        transcript_path=result.outputs.get("transcript.txt", ""),
-        status="ok",
+        transcript_path=result.outputs.get("transcript.txt") or result.outputs.get("speech.txt") or "",
+        data_path=result.outputs.get("data.json", ""),
+        status="ok" if failure is None else "erro",
+        detail="" if failure is None else failure_message(failure),
+        outcome=outcome_of(result),
         duration=result.probe.duration,
         model=result.processing.model,
         device=result.processing.device,
@@ -133,6 +167,8 @@ def entry_from_result(result: JobResult, output_dir: Path | str = "") -> History
         failures=len(result.partial_failures),
         summarized=result.summary.available,
         confidence=mean_confidence(result.segments),
+        project_id=str((result.project or {}).get("id") or ""),
+        project_name=str((result.project or {}).get("name") or ""),
     )
 
 
@@ -148,16 +184,10 @@ def entry_from_failure(path: Path | str, detail: str) -> HistoryEntry:
 
 
 def load() -> list[HistoryEntry]:
-    """Lê o histórico. Arquivo ausente, vazio ou corrompido devolve lista vazia."""
-    try:
-        bruto = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
-    except (OSError, json.JSONDecodeError) as exc:
-        log.warning("Histórico ilegível (%s); começando um novo.", exc)
-        return []
+    """Lê o histórico; somente arquivo ausente representa histórico vazio."""
+    bruto = json_store.read(HISTORY_PATH, [])
     if not isinstance(bruto, list):
-        return []
+        raise ValueError(f"Histórico inválido: {HISTORY_PATH}")
     entradas: list[HistoryEntry] = []
     for item in bruto:
         if isinstance(item, dict):
@@ -168,36 +198,243 @@ def load() -> list[HistoryEntry]:
     return entradas
 
 
-def save(entries: list[HistoryEntry]) -> None:
-    """Grava o histórico. Falha de escrita não pode derrubar o trabalho."""
-    try:
-        HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        HISTORY_PATH.write_text(
-            json.dumps([e.to_dict() for e in entries], ensure_ascii=False, indent=2),
-            encoding="utf-8",
+def validate_retention_limit(value: Any) -> int:
+    """Valida a política de retenção: 0 = sem limite ou inteiro entre 1 e 5000."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("Limite de retenção deve ser um número inteiro.")
+    if value != 0 and not (RETENTION_MIN <= value <= RETENTION_MAX):
+        raise ValueError(
+            f"Limite de retenção inválido ({value}): use 0 (sem limite) "
+            f"ou entre {RETENTION_MIN} e {RETENTION_MAX}."
         )
-    except OSError as exc:
-        log.warning("Não consegui gravar o histórico em %s: %s", HISTORY_PATH, exc)
+    return value
+
+
+def retention_limit() -> int:
+    """Retorna o limite de retenção salvo em `ui.json`, ou `MAX_ENTRIES` por padrão."""
+    from . import theme
+
+    raw = theme.load_value("history_max_entries", MAX_ENTRIES)
+    if raw is None:
+        return MAX_ENTRIES
+    try:
+        return validate_retention_limit(raw)
+    except ValueError:
+        log.warning("Limite de retenção inválido em ui.json (%r); usando padrão %d.", raw, MAX_ENTRIES)
+        return MAX_ENTRIES
+
+
+def apply_retention(entries: list[Any], limit: int) -> list[Any]:
+    """Aplica o limite de retenção mantendo os registros mais recentes."""
+    valid = validate_retention_limit(limit)
+    if valid == 0:
+        return list(entries)
+    return list(entries)[-valid:]
+
+
+def save(entries: list[HistoryEntry]) -> None:
+    """Substitui o histórico explicitamente; falhas chegam ao chamador."""
+    json_store.write(HISTORY_PATH, [e.to_dict() for e in entries])
 
 
 def record(entry: HistoryEntry) -> list[HistoryEntry]:
     """Acrescenta uma linha e devolve o histórico já cortado no limite."""
-    entradas = load()
-    entradas.append(entry)
-    if len(entradas) > MAX_ENTRIES:
-        entradas = entradas[-MAX_ENTRIES:]
-    save(entradas)
-    return entradas
+    limit = retention_limit()
+
+    def append(raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, list):
+            raise ValueError("Histórico inválido")
+        return apply_retention([*raw, entry.to_dict()], limit)
+
+    raw = json_store.update(HISTORY_PATH, [], append)
+    return [HistoryEntry.from_dict(item) for item in raw]
+
+
+def trim_to_retention(limit: int | None = None) -> tuple[list[HistoryEntry], int]:
+    """Aplica o limite de retenção ao histórico salvo sem tocar em arquivos de saída."""
+    effective = retention_limit() if limit is None else validate_retention_limit(limit)
+    removed = 0
+
+    def trim(raw: Any) -> list[Any]:
+        nonlocal removed
+        if not isinstance(raw, list):
+            raise ValueError("Histórico inválido")
+        kept = apply_retention(raw, effective)
+        removed = max(0, len(raw) - len(kept))
+        return kept
+
+    updated = json_store.update(HISTORY_PATH, [], trim)
+    return [HistoryEntry.from_dict(item) for item in updated if isinstance(item, dict)], removed
+
+
+def set_retention_limit(limit: int, *, apply_now: bool = False) -> tuple[int, int]:
+    """Salva o limite de retenção em `ui.json` e opcionalmente aplica ao histórico atual."""
+    from . import theme
+
+    valid = validate_retention_limit(limit)
+    theme.save_value("history_max_entries", valid)
+    removed = 0
+    if apply_now:
+        _, removed = trim_to_retention(valid)
+    return valid, removed
+
+
+def _raw_entries() -> list[dict[str, Any]]:
+    raw = json_store.read(HISTORY_PATH, [])
+    if not isinstance(raw, list):
+        raise ValueError(f"Histórico inválido: {HISTORY_PATH}")
+    return [dict(item) for item in raw if isinstance(item, dict)]
+
+
+def _normalize_imported_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    if not any(key in _KNOWN_ENTRY_FIELDS for key in raw):
+        raise ValueError("Entrada do histórico sem campos reconhecíveis.")
+    entry = dict(raw)
+    if not entry.get("file_name") and isinstance(entry.get("name"), str):
+        entry["file_name"] = entry["name"]
+    if not entry.get("input_path") and isinstance(entry.get("path"), str):
+        entry["input_path"] = entry["path"]
+    if not entry.get("finished_at") and isinstance(entry.get("processed_at"), str):
+        entry["finished_at"] = entry["processed_at"]
+    if entry.get("duration") is None and isinstance(entry.get("duration_seconds"), (int, float)):
+        entry["duration"] = entry["duration_seconds"]
+    # Valida que cria HistoryEntry sem erro de tipo em campos conhecidos.
+    HistoryEntry.from_dict(entry)
+    return entry
+
+
+def _entry_identity(entry: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    return (
+        str(entry.get("finished_at") or entry.get("processed_at") or ""),
+        str(entry.get("file_name") or entry.get("name") or ""),
+        str(entry.get("input_path") or entry.get("path") or ""),
+        str(entry.get("status") or ""),
+        str(entry.get("detail") or ""),
+    )
+
+
+def export_payload(
+    raw_entries: list[dict[str, Any]] | None = None,
+    *,
+    retention: int | None = None,
+) -> dict[str, Any]:
+    """Monta o pacote JSON de exportação preservando todas as informações das entradas."""
+    entries = _raw_entries() if raw_entries is None else [dict(item) for item in raw_entries]
+    effective_retention = retention_limit() if retention is None else validate_retention_limit(retention)
+    return {
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_VERSION,
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "retention_limit": effective_retention,
+        "entries": entries,
+    }
+
+
+def export_file(destination: Path | str) -> dict[str, Any]:
+    """Exporta o histórico atual para um arquivo JSON de forma atômica."""
+    target = Path(destination).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = export_payload()
+    json_store._atomic(target, payload)
+    return {"path": str(target), "count": len(payload["entries"]), "retention_limit": payload["retention_limit"]}
+
+
+def parse_import_payload(raw: Any) -> dict[str, Any]:
+    """Valida um JSON exportado (pacote v1 ou lista direta de `history.json`)."""
+    if isinstance(raw, list):
+        source_format = "raw-array"
+        exported_at = None
+        source_retention = None
+        raw_entries = raw
+    elif isinstance(raw, dict):
+        if raw.get("format") not in (None, EXPORT_FORMAT):
+            raise ValueError(f"Formato de exportação não suportado: {raw.get('format')!r}")
+        if raw.get("format") == EXPORT_FORMAT and raw.get("version") != EXPORT_VERSION:
+            raise ValueError(f"Versão de exportação não suportada: {raw.get('version')!r}")
+        if not isinstance(raw.get("entries"), list):
+            raise ValueError("Arquivo de histórico sem lista 'entries'.")
+        source_format = f"{EXPORT_FORMAT}-v{EXPORT_VERSION}"
+        exported_at = raw.get("exported_at") if isinstance(raw.get("exported_at"), str) else None
+        raw_ret = raw.get("retention_limit")
+        source_retention = raw_ret if isinstance(raw_ret, int) and not isinstance(raw_ret, bool) else None
+        raw_entries = raw["entries"]
+    else:
+        raise ValueError("Arquivo de histórico inválido: esperado objeto ou lista JSON.")
+
+    normalized: list[dict[str, Any]] = []
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            raise ValueError("Entrada inválida no arquivo de histórico.")
+        normalized.append(_normalize_imported_entry(item))
+
+    return {
+        "format": source_format,
+        "exported_at": exported_at,
+        "retention_limit": source_retention,
+        "entries": normalized,
+    }
+
+
+def import_file(
+    source: Path | str,
+    *,
+    mode: str = "merge",
+    apply_retention_limit: bool = True,
+) -> dict[str, Any]:
+    """Importa um arquivo JSON de histórico mesclando ou substituindo sem afetar mídias/saídas."""
+    if mode not in ("merge", "replace"):
+        raise ValueError(f"Modo de importação inválido: {mode!r}")
+    src = Path(source).expanduser().resolve()
+    parsed = parse_import_payload(json.loads(src.read_text(encoding="utf-8")))
+    incoming: list[dict[str, Any]] = parsed["entries"]
+    limit = retention_limit() if apply_retention_limit else 0
+    added = 0
+    duplicates = 0
+    trimmed = 0
+
+    def apply(raw: Any) -> list[dict[str, Any]]:
+        nonlocal added, duplicates, trimmed
+        if not isinstance(raw, list):
+            raise ValueError("Histórico inválido")
+        current = [dict(item) for item in raw if isinstance(item, dict)]
+        if mode == "replace":
+            combined = list(incoming)
+            added = len(incoming)
+            duplicates = 0
+        else:
+            seen = {_entry_identity(item) for item in current}
+            combined = list(current)
+            added = 0
+            duplicates = 0
+            for item in incoming:
+                key = _entry_identity(item)
+                if key in seen:
+                    duplicates += 1
+                else:
+                    seen.add(key)
+                    combined.append(item)
+                    added += 1
+            combined.sort(key=lambda item: str(item.get("finished_at") or item.get("processed_at") or ""))
+        kept = apply_retention(combined, limit)
+        trimmed = max(0, len(combined) - len(kept))
+        return kept
+
+    final_raw = json_store.update(HISTORY_PATH, [], apply)
+    return {
+        "mode": mode,
+        "total_in_file": len(incoming),
+        "added": added,
+        "duplicates": duplicates,
+        "trimmed": trimmed,
+        "total": len(final_raw),
+        "retention_limit": limit,
+    }
+
 
 
 def clear() -> None:
     """Apaga o histórico inteiro (botão da página "Arquivos")."""
-    try:
-        HISTORY_PATH.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError as exc:  # pragma: no cover - arquivo travado
-        log.warning("Não consegui apagar o histórico: %s", exc)
+    json_store.write(HISTORY_PATH, [])
 
 
 # --------------------------------------------------------------------------- #

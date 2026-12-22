@@ -1,15 +1,42 @@
-# MediaIntel Local - dependencias fixas (reprodutivel)
+# Lauda Local - dependencias fixas do nucleo CPU (reprodutivel)
 # Python 3.12 recomendado (3.11-3.13 suportado). Nao use 3.14: sem wheels de ctranslate2.
+# Ferramentas de desenvolvimento/testes ficam em requirements-dev.txt (-c requirements.txt).
+
+# --- dependencias diretas validadas (RUN-01 a RUN-19) ---
 faster-whisper==1.2.1
 ctranslate2==4.8.2
 # PyAV 19 removeu o argumento metadata_errors que o faster-whisper 1.2.1 passa
 # em decode_audio: sem esta trava a transcricao falha ao iniciar em toda
-# instalacao nova. Remover quando o faster-whisper deixar de usar o argumento.
-av==18.1.0
-huggingface-hub>=0.34,<2
+# instalacao nova (18.1.0 foi retirada do PyPI). Manter <19 ate validar compatibilidade.
+av==18.1.1
+huggingface-hub==1.33.0
 typer==0.27.2
 rich==15.0.0
 python-dotenv==1.2.3
 
-# --- dev / testes ---
-pytest==9.1.1
+# --- dependencias transitivas travadas da combinacao validada ---
+annotated-doc==0.0.5
+anyio==4.16.0
+certifi==2026.10.23
+click==8.5.0
+colorama==0.4.6; platform_system == "Windows"
+filelock==4.2.9
+flatbuffers==25.12.19
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.0; platform_machine == "x86_64" or platform_machine == "amd64" or platform_machine == "AMD64" or platform_machine == "arm64" or platform_machine == "aarch64"
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.20
+markdown-it-py==4.2.0
+mdurl==0.1.2
+numpy==2.5.4
+onnxruntime==1.31.1
+packaging==26.3
+protobuf==7.36.2
+Pygments==2.21.0
+PyYAML==6.0.3
+shellingham==1.5.4
+tokenizers==0.23.3
+tqdm==4.70.1
+typing_extensions==4.16.0

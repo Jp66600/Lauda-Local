@@ -48,8 +48,7 @@ Bibliotecas
 -----------
 faster-whisper (MIT), CTranslate2 (MIT), PyTorch (BSD-3), torchaudio (BSD-2),
 SpeechBrain (Apache 2.0), ONNX Runtime (MIT), PyAV (BSD-3), NumPy (BSD-3),
-SciPy (BSD-3), Pillow (MIT-CMU), tkinterdnd2 (MIT), tkdnd (BSD),
-huggingface-hub (Apache 2.0), Typer (MIT), Rich (MIT), python-dotenv (BSD-3).
+SciPy (BSD-3), huggingface-hub (Apache 2.0), Typer (MIT), Rich (MIT), python-dotenv (BSD-3).
 
 Cada uma mantém a sua própria licença; os textos completos acompanham os
 respectivos pacotes dentro da pasta `_internal`.

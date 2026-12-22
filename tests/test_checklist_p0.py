@@ -12,7 +12,8 @@ O que continua fora daqui, de propósito:
   duração, e denuncia o miolo perdido.
 * **Ollama ligado sem o modelo** — a parte de rede está em `test_summarize.py`
   com um servidor de mentira (inclusive a queda para um modelo menor e o
-  download com porcentagem), e a tela dele em `test_desktop.py`.
+  download com porcentagem), e a tela dele nos testes do Electron (`npm test` /
+  `npm run test:desktop`).
 """
 
 from __future__ import annotations

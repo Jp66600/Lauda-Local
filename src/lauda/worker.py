@@ -71,8 +71,23 @@ def main(argv: list[str] | None = None) -> int:
     checkpoint_root = Path(job["checkpoint_root"]) if job.get("checkpoint_root") else None
     result_path = Path(job["result_path"])
 
-    def report(stage: str, fraction: float, message: str) -> None:
-        emit({"t": EVENT_PROGRESS, "stage": stage, "fraction": fraction, "message": message})
+    class _WorkerProgress:
+        def __call__(self, stage: str, fraction: float, message: str) -> None:
+            self.emit_dict(stage, fraction, message)
+
+        def emit_dict(self, stage: str, fraction: float, message: str, **meta: object) -> None:
+            payload: dict[str, object] = {
+                "t": EVENT_PROGRESS,
+                "stage": stage,
+                "fraction": fraction,
+                "message": message,
+            }
+            for key, value in meta.items():
+                if value is not None:
+                    payload[key] = value
+            emit(payload)
+
+    report = _WorkerProgress()
 
     try:
         result = process_media(
@@ -81,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
             resume=bool(job.get("resume", True)),
             checkpoint_root=checkpoint_root,
             known_sha256=job.get("sha256"),
+            on_outputs=lambda outputs, deliveries: emit(
+                {"t": "outputs", "result": outputs, "deliveries": deliveries}
+            ),
         )
     except LaudaError as exc:
         emit({"t": EVENT_ERROR, "message": str(exc), "kind": type(exc).__name__})
