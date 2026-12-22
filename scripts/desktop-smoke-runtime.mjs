@@ -16,7 +16,9 @@ export async function runDesktopHarness(command, args, { cwd, env = process.env,
   try {
     if (signal?.aborted) throw new Error('Harness interrompido.');
     child = spawn(command, args, {
-      cwd, env: { ...env, LAUDA_SMOKE_ROOT: temporary }, windowsHide: true,
+      cwd,
+      env: { ...env, LAUDA_SMOKE_ROOT: temporary, LAUDA_SMOKE_DEADLINE_MS: String(Math.max(5000, timeoutMs - 15000)) },
+      windowsHide: true,
       detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     child.on('message', message => {

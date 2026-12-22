@@ -91,7 +91,11 @@ const QUEUE_PATH = path.join(USER_DIR, 'electron-queue.json');
 const HISTORY_PATH = path.join(USER_DIR, 'history.json');
 const CHECKPOINTS_DIR = path.join(USER_DIR, 'checkpoints');
 const MAIN_LOG_PATH = path.join(USER_DIR, 'logs', 'electron-main.log');
-const OUTPUT_DIR = path.join(app.getPath('documents'), 'Lauda-Transcrições');
+function defaultDocumentsDir(): string {
+  try { return app.getPath('documents'); }
+  catch { return path.join(os.homedir(), 'Documents'); }
+}
+const OUTPUT_DIR = path.join(defaultDocumentsDir(), 'Lauda-Transcrições');
 const DEV_URL = !app.isPackaged && process.argv.includes('--dev') ? 'http://localhost:5173' : undefined;
 if (process.env.LAUDA_TEST_APP_DATA) app.setPath('appData', process.env.LAUDA_TEST_APP_DATA);
 app.setPath('userData', resolveProfileUserDataDir(app.getPath('appData'), USER_DIR, process.env.LAUDA_TEST_USER_DATA));
@@ -1073,7 +1077,7 @@ handle('export-history', async rawPath => {
     const defaultName = `lauda-historico-${new Date().toISOString().slice(0, 10)}.json`;
     const result = await dialog.showSaveDialog(mainWindow!, {
       title: 'Exportar histórico de trabalhos',
-      defaultPath: path.join(app.getPath('documents'), defaultName),
+      defaultPath: path.join(defaultDocumentsDir(), defaultName),
       filters: [{ name: 'Arquivo JSON', extensions: ['json'] }],
     });
     if (result.canceled || !result.filePath) return { canceled: true };
@@ -1447,7 +1451,7 @@ handle('export-project-dossier', async rawRequest => {
     if (check?.empty) return { ok: true, empty: true, workCount: 0 };
     const saveOpts = {
       title: 'Exportar Dossiê do Projeto',
-      defaultPath: path.join(app.getPath('documents'), defaultName),
+      defaultPath: path.join(defaultDocumentsDir(), defaultName),
       filters: [filterByFmt[request.format]],
     };
     const dialogResult = mainWindow ? await dialog.showSaveDialog(mainWindow, saveOpts) : await dialog.showSaveDialog(saveOpts);

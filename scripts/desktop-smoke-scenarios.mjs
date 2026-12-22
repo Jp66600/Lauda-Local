@@ -125,7 +125,7 @@ const run42 = process.argv.includes('--run42');
 const run52 = process.argv.includes('--run52');
 let diagnosticServer;
 const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52 || process.argv.includes('--run59') || process.argv.includes('--run60') || process.argv.includes('--run61') || process.argv.includes('--run62') || process.argv.includes('--run63') || process.argv.includes('--run64') || process.argv.includes('--run65') || process.argv.includes('--run67') || process.argv.includes('--run69') || process.argv.includes('--run70') || process.argv.includes('--run71') || process.argv.includes('--run73') || process.argv.includes('--run74') || process.argv.includes('--run75') || process.argv.includes('--run76') || process.argv.includes('--run77');
-const deadline = Date.now() + (process.argv.includes('--run53') ? 360000 : run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
+const deadline = Date.now() + (Number(process.env.LAUDA_SMOKE_DEADLINE_MS) || (process.argv.includes('--run53') ? 360000 : run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
   while (Date.now() < deadline) { const value = await fn(); if (value) return value; await sleep(100); }
@@ -133,14 +133,28 @@ async function until(fn, label = '') {
   throw new Error(`Timeout de 120s do harness Electron/Python${detail ? ': ' + detail : '.'}`);
 }
 function launch(profile, extra = [], extraEnv = {}) {
-  const env = {...process.env, LAUDA_PYTHON:python, LAUDA_PROFILE_DIR:profile, LAUDA_TEST_APP_DATA:appData, LAUDA_TEST_HIDE:'1', LAUDA_OFFLINE:'1', HF_HUB_OFFLINE:'1', PYTHONUTF8:'1', ...extraEnv};
+  const profileUserData = userData(profile);
+  fs.mkdirSync(profileUserData, { recursive: true });
+  const useLinuxCiFlags = process.platform === 'linux' && (process.env.CI || process.env.LAUDA_TEST_NO_SANDBOX === '1');
+  const env = {
+    ...process.env,
+    LAUDA_PYTHON: python,
+    LAUDA_PROFILE_DIR: profile,
+    LAUDA_TEST_APP_DATA: appData,
+    LAUDA_TEST_HIDE: '1',
+    LAUDA_OFFLINE: '1',
+    HF_HUB_OFFLINE: '1',
+    PYTHONUTF8: '1',
+    ...(useLinuxCiFlags ? { ELECTRON_DISABLE_SANDBOX: '1' } : {}),
+    ...extraEnv,
+  };
   delete env.LAUDA_TEST_USER_DATA;
   env.LAUDA_MODELS_DIR = path.join(temporary, 'models');
   delete env.ELECTRON_RUN_AS_NODE;
-  const linuxCiFlags = process.platform === 'linux' && (process.env.CI || process.env.LAUDA_TEST_NO_SANDBOX === '1')
-    ? ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+  const linuxCiFlags = useLinuxCiFlags
+    ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-gpu-sandbox', '--ozone-platform=x11']
     : [];
-  const child = spawn(electron, [root, '--remote-debugging-port=0',...linuxCiFlags,...(inspect ? ['--inspect=0'] : []),...extra], {cwd:root,env,windowsHide:true,detached:process.platform !== 'win32',stdio:['ignore','pipe','pipe']});
+  const child = spawn(electron, [root, '--remote-debugging-port=0', `--user-data-dir=${profileUserData}`, ...linuxCiFlags, ...(inspect ? ['--inspect=0'] : []), ...extra], {cwd:root,env,windowsHide:true,detached:process.platform !== 'win32',stdio:['ignore','pipe','pipe']});
   child.stdout.resume();
   if (child.pid) process.send?.({type: 'group-start', pid: child.pid});
   child.once('exit', () => { if (process.connected) process.send?.({type: 'group-exit', pid: child.pid}); });
@@ -153,14 +167,14 @@ async function connect(profile, child) {
   const port = await until(() => {
     checkAlive();
     try { return Number(fs.readFileSync(path.join(userData(profile),'DevToolsActivePort'),'utf8').split('\n')[0]); } catch { return null; }
-  }, 'DevToolsActivePort');
+  }, () => `DevToolsActivePort (${child.logs || 'no stderr'})`);
   const target = await until(async () => {
     checkAlive();
     try { return (await (await fetch(`http://127.0.0.1:${port}/json`, {signal: AbortSignal.timeout(5000)})).json()).find(t => t.type === 'page' && t.url.startsWith('file:')); }
     catch { return null; }
   }, () => `CDP page target (${child.logs || 'no stderr'})`);
   const evaluate = await connectSocket(target.webSocketDebuggerUrl);
-  await until(() => { checkAlive(); return evaluate('Boolean(window.laudaAPI && document.querySelector("button"))'); }, 'laudaAPI ready');
+  await until(() => { checkAlive(); return evaluate('Boolean(window.laudaAPI && document.querySelector("button"))'); }, () => `laudaAPI ready (${child.logs || 'no stderr'})`);
   return evaluate;
 }
 async function connectSocket(url) {

@@ -10,7 +10,7 @@ import { JobQueue } from '../dist/electron/jobs.js';
 import { migrateStore, parseWatchFolderRequest } from '../dist/electron/validation.js';
 
 function fixture(t, extra = {}) {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'lauda-watch-'));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'lauda-watch-'));
   const input = path.join(root, 'entrada'); const output = path.join(root, 'saida');
   fs.mkdirSync(input); fs.mkdirSync(output);
   const file = path.join(root, 'watch-folders.json');

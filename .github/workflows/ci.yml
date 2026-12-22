@@ -151,7 +151,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb
+          sudo apt-get install -y ffmpeg xvfb dbus-x11 libnss3 libgbm1 libasound2t64
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
@@ -163,7 +163,7 @@ jobs:
       # pretest:desktop instala o binário Electron e faz o build uma única vez.
       - name: Electron/Python isolado (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:desktop
+        run: dbus-run-session -- xvfb-run -a npm run test:desktop
       - name: Electron/Python isolado (Windows)
         if: runner.os == 'Windows'
         run: npm run test:desktop
