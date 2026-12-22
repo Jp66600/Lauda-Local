@@ -162,8 +162,9 @@ function launch(profile, extra = [], extraEnv = {}) {
   child.stderr.on('data', chunk => { child.logs = ((child.logs || '') + chunk).slice(-8000); child.inspector ||= child.logs.match(/Debugger listening on (ws:\/\/\S+)/)?.[1]; });
   children.push(child); return child;
 }
+const hasExited = proc => proc.exitCode !== null || proc.signalCode !== null;
 async function connect(profile, child) {
-  const checkAlive = () => { if (child.failure || child.exitCode !== null) throw new Error(String(child.failure || child.logs || child.exitCode)); };
+  const checkAlive = () => { if (child.failure || hasExited(child)) throw new Error(String(child.failure || child.logs || child.signalCode || child.exitCode)); };
   const port = await until(() => {
     checkAlive();
     try { return Number(fs.readFileSync(path.join(userData(profile),'DevToolsActivePort'),'utf8').split('\n')[0]); } catch { return null; }
@@ -268,7 +269,7 @@ try {
   if (fs.readFileSync(path.join(gate, 'entered.jsonl'), 'utf8').trim().split('\n').length !== 1) throw new Error('Retomada reiniciou o worker.');
   for (const item of state.items.filter(item => item.status === 'done')) if (!item.outputs?.['data.json'] || !fs.existsSync(item.outputs['data.json'])) throw new Error('JSON ausente.');
   if (run11) await a(`window.laudaAPI.savePrefs({ollama_think:'medium',options:{ollama_allow_fallback:false,ollama_num_ctx:4096}})`);
-  const profileChild = children[0]; await terminateTree(profileChild); await until(() => profileChild.exitCode !== null);
+  const profileChild = children[0]; await terminateTree(profileChild); await until(() => hasExited(profileChild), 'encerrar profileChild');
   fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
   const reopenedChild = launch(profile);
   const reopened = await connect(profile,reopenedChild);
@@ -528,7 +529,7 @@ if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporar
     const pending = (await reopened('window.laudaAPI.getQueue()')).items.find(item => item.status === 'pending');
     if (pending?.options.asr_chunk_seconds !== 30) throw new Error('Fila perdeu janela salva.');
     await reopened('window.laudaAPI.savePrefs({options:{asr_chunk_seconds:60}})');
-    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    await terminateTree(reopenedChild); await until(() => hasExited(reopenedChild));
     fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
     const windowed = await connect(profile,launch(profile));
     if ((await windowed('window.laudaAPI.getPrefs()')).options.asr_chunk_seconds !== 60) throw new Error('Reabertura perdeu preferência.');
@@ -588,7 +589,7 @@ if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporar
     const cancelMs = Date.now() - cancelStarted;
     const savedWindows = JSON.parse(fs.readFileSync(snapshotPath,'utf8')).windows.length;
     if (Math.max(pauseMs,resumeMs,cancelMs) >= 5000) throw new Error('RUN-14 controle excedeu limite prévio de 5s.');
-    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    await terminateTree(reopenedChild); await until(() => hasExited(reopenedChild));
     fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
     const afterRestart = await connect(profile,launch(profile));
     const restored = await afterRestart('window.laudaAPI.getQueue()');
@@ -710,7 +711,7 @@ if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporar
     await reopened(`window.laudaAPI.enqueueJobs(${JSON.stringify(inputs.map(input_path => ({...options[0],input_path,model:asrModel,summarize:real,auto_title:real})))})`);
     const captured = (await reopened('window.laudaAPI.getQueue()')).items.filter(item => item.status === 'pending');
     await reopened('window.laudaAPI.savePrefs({options:{ollama_num_ctx:4096}})');
-    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    await terminateTree(reopenedChild); await until(() => hasExited(reopenedChild));
     fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
     const worker = await connect(profile,launch(profile));
     const queue = await worker('window.laudaAPI.getQueue()');
@@ -737,7 +738,7 @@ if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporar
   if (run10) {
     await reopened(`window.laudaAPI.savePrefs({options:{processing_profile:'auto',device:'cuda',ollama_device:'auto',cpu_threads:2}})`);
     // App navigation is blocked in production; reopen to hydrate saved prefs.
-    await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+    await terminateTree(reopenedChild); await until(() => hasExited(reopenedChild));
     fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
     const settingsChild = launch(profile);
     const settings = await connect(profile,settingsChild);
@@ -754,7 +755,7 @@ if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporar
     const confirmed = (await settings('window.laudaAPI.getQueue()')).items.filter(item => item.id !== captured.id);
     if (JSON.stringify(confirmed) !== JSON.stringify(state.items)) throw new Error('Preferências alteraram jobs anteriores.');
     await settings('window.laudaAPI.savePrefs({options:{cpu_threads:4}})');
-    await terminateTree(settingsChild); await until(() => settingsChild.exitCode !== null);
+    await terminateTree(settingsChild); await until(() => hasExited(settingsChild));
     fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
     const cpuChild = launch(profile);
     const cpu = await connect(profile,cpuChild);
@@ -836,7 +837,7 @@ if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporar
       if (ollamaModel) {
         await runSpeechQueue(cpu, true);
       }
-      await terminateTree(cpuChild); await until(() => cpuChild.exitCode !== null);
+      await terminateTree(cpuChild); await until(() => hasExited(cpuChild));
       fs.rmSync(path.join(userData(profile),'DevToolsActivePort'),{force:true});
       const secondCpu = await connect(profile,launch(profile));
       if (ollamaModel) {
@@ -1014,7 +1015,7 @@ if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporar
       await reopened(`window.laudaAPI.enqueueJobs([${JSON.stringify(options[0])}])`);
       const finalSchedule = (await reopened(`window.laudaAPI.scheduleQueue({startsAt:${JSON.stringify(new Date(Date.now() + 10800000).toISOString())},launchWhenClosed:${isWin},wakeComputer:false})`)).schedule;
       if (!finalSchedule?.id) throw new Error('Agendamento final não foi confirmado.');
-      await terminateTree(reopenedChild); await until(() => reopenedChild.exitCode !== null);
+      await terminateTree(reopenedChild); await until(() => hasExited(reopenedChild));
       fs.rmSync(path.join(userData(profile), 'DevToolsActivePort'), { force: true });
       const third = await connect(profile, launch(profile));
       const restoredState = await third('window.laudaAPI.getQueue()');
