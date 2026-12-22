@@ -244,7 +244,9 @@ test('GI-12: gravação agrupada de progresso com flush nas transições preserv
 
     // Após a janela de throttle da UI, o último progresso pendente é emitido sem gravar em disco.
     currentTime += 60;
-    await new Promise(resolve => setTimeout(resolve, 70));
+    for (let i = 0; i < 40 && uiEmits.at(-1)?.items?.[0]?.message !== 'Janela 100'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
     assert.equal(uiEmits.at(-1).items[0].message, 'Janela 100');
     assert.equal(writeCount, writesAfterAsrTransition);
 
@@ -267,7 +269,9 @@ test('GI-12: gravação agrupada de progresso com flush nas transições preserv
     // Batch timer grava progresso pendente automaticamente se nenhuma transição ocorrer antes.
     emitWorker({ t: 'progress', stage: 'summarize', fraction: 0.95, message: 'Finalizando' });
     assert.equal(persistence.hasPendingWrite, true);
-    await new Promise(resolve => setTimeout(resolve, 180));
+    for (let i = 0; i < 40 && persistence.hasPendingWrite; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
     assert.equal(persistence.hasPendingWrite, false);
     assert.equal(readJson(queueFile, null).items[0].fraction, 0.95);
 

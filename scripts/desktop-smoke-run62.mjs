@@ -211,7 +211,7 @@ write_json(data,r)`, [original, data]);
     await input('#voice-person-cps','16');
     await wait(`[...document.querySelectorAll('button')].some(b=>b.textContent==='Salvar pessoa' && !b.disabled)`, 'cadastro pronto para salvar');
     await click('Salvar pessoa');
-    await wait(`document.querySelector('[aria-label="Pessoa para editar"]')?.options.length===2`, 'pessoa salva com preferência');
+    await wait(`Boolean(document.querySelector('button[aria-label="Editar pessoa Ana"]'))`, 'pessoa salva com preferência');
     const people=await ui('window.laudaAPI.getVoiceProfiles()');
     assert.deepEqual(people.people[0].subtitle_preferences,{max_words:3,target_cps:16});
     await click('Editor de vídeo');

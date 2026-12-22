@@ -19,7 +19,7 @@ export function resolveProfileDir(argv: readonly string[], env: NodeJS.ProcessEn
 }
 
 export function profileKey(profileDir: string, platform: NodeJS.Platform = process.platform): string {
-  const resolved = path.resolve(profileDir);
+  const resolved = (platform === 'win32' ? path.win32 : path.posix).resolve(profileDir);
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 

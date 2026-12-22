@@ -178,7 +178,8 @@ export async function checkRun43({ temporary, launch, connect, terminateTree, un
     // Altera o projeto em Configurações e confirma que o snapshot na fila permanece imutável.
     await click('Configurações');
     await click('Projetos e Glossário', '[role="tab"]');
-    await setByAria('Projeto para editar', createdProjectId, 'HTMLSelectElement');
+    await click('Editar projeto Lybber');
+    await wait(`document.querySelector('[aria-label="Nome do projeto"]')?.value === 'Lybber'`, 'projeto aberto para edição');
     await setByAria('Keywords e nomes próprios (glossário)', 'Lybber, Dashfull, KPI, NovoTermo', 'HTMLTextAreaElement');
     await click('Salvar projeto');
     await until(() => {

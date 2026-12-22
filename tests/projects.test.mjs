@@ -13,6 +13,7 @@ import {
   parseInfoResult,
   parseOptions,
   parsePreferences,
+  parseProjectDossierExportRequest,
   parseTaskEvent,
   parseTaskPayload,
 } from '../dist/electron/validation.js';
@@ -27,6 +28,7 @@ const compiledDir = mkdtempSync(path.join(root, 'build', 'projects-ui-test-'));
 await esbuild.build({
   entryPoints: [
     'src/components/ProjectsPanel.tsx',
+    'src/components/ProjectDossierExporter.tsx',
     'src/components/TranscriptEditor.tsx',
     'src/components/transcriptEditorModel.ts',
     'src/desktop.tsx',
@@ -44,6 +46,7 @@ await esbuild.build({
 
 const load = file => import(pathToFileURL(path.join(compiledDir, file)).href);
 const { ProjectsPanel } = await load('components/ProjectsPanel.mjs');
+const { ProjectDossierExporter } = await load('components/ProjectDossierExporter.mjs');
 const { TranscriptEditor } = await load('components/TranscriptEditor.mjs');
 const editorModel = await load('components/transcriptEditorModel.mjs');
 const { Desktop, defaults } = await load('desktop.mjs');
@@ -247,7 +250,8 @@ test('GI-47: transcriptEditorModel executa busca, substituição e prévia/aplic
 test('GI-47: ProjectsPanel e TranscriptEditor renderizam controles acessíveis e botão de glossário', () => {
   const panelHtml = render(React.createElement(ProjectsPanel));
   for (const label of [
-    'Projeto para editar',
+    'Novo projeto',
+    'Carregando…',
     'Nome do projeto',
     'Descrição do projeto',
     'Preset de reunião vinculado (opcional)',
@@ -256,6 +260,7 @@ test('GI-47: ProjectsPanel e TranscriptEditor renderizam controles acessíveis e
     assert.ok(panelHtml.includes(label), `Esperado rótulo ${label}`);
   }
   assert.ok(panelHtml.includes('Confirmar exclusão'));
+  assert.ok(!panelHtml.includes('Projeto para editar'), 'projetos não podem ficar escondidos em dropdown');
 
   const segments = [{ id: 0, start: 0, end: 2, text: 'A Líber confirmou.', speaker: 'Ana' }];
   const drafts = editorModel.createDraftSegments(segments);
@@ -279,4 +284,50 @@ test('GI-47: ProjectsPanel e TranscriptEditor renderizam controles acessíveis e
   assert.ok(editorHtml.includes('Localizar / Substituir (Ctrl+H)'));
   assert.ok(editorHtml.includes('Aplicar correções do Glossário do Projeto'));
   assert.ok(editorHtml.includes('Prévia: 1 alteração(ões) em 1 trecho(s)'));
+});
+
+test('GI-79: validação IPC e renderização acessível do Dossiê do Projeto', () => {
+  const valid = parseProjectDossierExportRequest({
+    projectId: 'proj-lybber',
+    format: 'pdf',
+    dateFrom: '2026-12-01',
+    dateTo: '2026-12-31',
+    outputDir: path.resolve('saida'),
+  });
+  assert.equal(valid.projectId, 'proj-lybber');
+  assert.equal(valid.format, 'pdf');
+  assert.equal(valid.dateFrom, '2026-12-01');
+  assert.equal(valid.dateTo, '2026-12-31');
+
+  assert.throws(() => parseProjectDossierExportRequest({ projectId: ' ', format: 'pdf' }), /obrigatório|inválid/i);
+  assert.throws(() => parseProjectDossierExportRequest({ projectId: 'p1', format: 'txt' }), /Formato/);
+  assert.throws(() => parseProjectDossierExportRequest({ projectId: 'p1', format: 'md', dateFrom: '2026-02-30' }), /Data inválida/);
+  assert.throws(() => parseProjectDossierExportRequest({ projectId: 'p1', format: 'docx', dateFrom: '2026-12-20', dateTo: '2026-12-01' }), /posterior/);
+  assert.throws(() => parseProjectDossierExportRequest({ projectId: 'p1', format: 'md', filePath: 'relativo.md' }), /Caminho completo/);
+  assert.throws(() => parseProjectDossierExportRequest({ projectId: 'p1', format: 'md', extra: 1 }), /Campo desconhecido/);
+
+  const exporterHtml = render(
+    React.createElement(ProjectDossierExporter, {
+      projectId: 'proj-lybber',
+      projectName: 'Lybber',
+      projects: [{ id: 'proj-lybber', name: 'Lybber' }],
+      onSelectProject() {},
+    }),
+  );
+  for (const label of [
+    'Dossiê do Projeto',
+    'Projeto para exportar dossiê',
+    'Data inicial do dossiê',
+    'Data final do dossiê',
+    'Exportar Markdown (.md)',
+    'Exportar DOCX (.docx)',
+    'Exportar PDF (.pdf)',
+  ]) {
+    assert.ok(exporterHtml.includes(label), `Esperado rótulo ${label}`);
+  }
+  assert.ok(exporterHtml.includes('Processado de') && exporterHtml.includes('Processado até'), 'o período diz qual data usa');
+  assert.ok(!exporterHtml.includes('aria-expanded'));
+
+  const collapsed = render(React.createElement(ProjectDossierExporter, { projectId: 'proj-lybber', projectName: 'Lybber', collapsible: true }));
+  assert.match(collapsed, /aria-expanded="false" aria-controls="([^"]+)"[\s\S]*Exportar dossiê do projeto<\/button><div id="\1" hidden=""/);
 });

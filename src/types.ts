@@ -2,7 +2,7 @@ import type { LaudaAPI } from '../electron/contracts';
 export type { OllamaServiceState } from '../electron/contracts';
 export type { TranscriptChatMessage, TranscriptAnswer, TranscriptChatTurn } from '../electron/contracts';
 export type { VoicePerson, VoiceLibrary, MeetingPreset, VoiceMatch } from '../electron/contracts';
-export type { ProjectReplacement, ProjectEntry, ProjectSnapshot, ProjectLibrary, ProjectMentionOccurrence, ProjectKeywordMention } from '../electron/contracts';
+export type { ProjectReplacement, ProjectEntry, ProjectSnapshot, ProjectLibrary, ProjectMentionOccurrence, ProjectKeywordMention, ProjectDossierFormat, ProjectDossierExportRequest, ProjectDossierExportResult } from '../electron/contracts';
 export type { EnvironmentCheck, EnvironmentReport } from '../electron/contracts';
 export type { AsrModelCompatibility, AsrCompatibilityReport, OllamaCatalogEntry, OllamaRecommendations } from '../electron/contracts';
 export type { DownloadLimitsConfig, ModelKind, AsrModelVariant, AsrCatalogEntry, DiarizationCatalogEntry, OllamaInstalledModel, ModelCatalogResponse } from '../electron/contracts';

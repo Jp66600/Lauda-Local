@@ -851,6 +851,8 @@ def render_ass_script(comp: CompositionResult, style_id: str = "") -> str:
         "ScriptType: v4.00+",
         f"PlayResX: {dw}",
         f"PlayResY: {dh}",
+        f"LayoutResX: {dw}",
+        f"LayoutResY: {dh}",
         "ScaledBorderAndShadow: yes",
         "WrapStyle: 2",
         "",

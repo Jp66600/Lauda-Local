@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -204,9 +205,11 @@ def test_varias_saidas_falha_parcial_e_repeticao_sem_retranscrever(tone_wav: Pat
         raise OSError("exportador VTT indisponível")
 
     monkeypatch.setattr(subtitles, "write_vtt", quebra_vtt)
+    local_wav = tmp_path / "tone.wav"
+    shutil.copy2(tone_wav, local_wav)
     vistos: list = []
     result = pipeline.process_media(
-        JobOptions(input_path=tone_wav, output_dir=tmp_path / "saida", output_plan=plano, create_zip=True),
+        JobOptions(input_path=local_wav, output_dir=tmp_path / "saida", output_plan=plano, create_zip=True),
         checkpoint_root=tmp_path / "cp",
         on_outputs=lambda outputs, deliveries: vistos.append(deliveries),
     )
@@ -229,18 +232,18 @@ def test_varias_saidas_falha_parcial_e_repeticao_sem_retranscrever(tone_wav: Pat
     monkeypatch.setattr(subtitles, "write_vtt", original_vtt)
     srt_antes = Path(result.outputs["srt"]).stat().st_mtime_ns
     tone_moved = tmp_path / "longe.wav"
-    tone_wav.replace(tone_moved)
+    local_wav.replace(tone_moved)
     try:
         regravadas: list = []
         again = pipeline.process_media(
             JobOptions(
-                input_path=tone_wav, output_dir=tmp_path / "saida", output_plan=plano,
+                input_path=local_wav, output_dir=tmp_path / "saida", output_plan=plano,
                 postprocess_from=result.outputs["data.json"], retry_outputs=True,
             ),
             on_outputs=lambda outputs, deliveries: regravadas.append(deliveries),
         )
     finally:
-        tone_moved.replace(tone_wav)
+        tone_moved.replace(local_wav)
     assert calls == [1]
     assert {d["id"]: d["status"] for d in again.deliveries}["subtitles.vtt"] == "done"
     assert Path(again.outputs["vtt"]).read_text(encoding="utf-8").startswith("WEBVTT")

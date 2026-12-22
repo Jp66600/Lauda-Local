@@ -150,6 +150,16 @@ def _pdf_streams_text(blob: bytes) -> str:
     return "\n".join(chunks)
 
 
+def _fontset_supports_codepoint(codepoint: int) -> bool:
+    from lauda.pdf_writer import _FontSet
+
+    fonts = _FontSet()
+    if fonts.regular is not None and fonts.regular.glyph_id(codepoint) is not None:
+        return True
+    sym = fonts._ensure_symbol()
+    return sym is not None and sym.glyph_id(codepoint) is not None
+
+
 def test_pdf_valido_multipagina_unicode_e_opcoes():
     data = build_turns(_result())
     # Adiciona turnos extras + URL longa sem espaços para forçar paginação e quebra por glifo.
@@ -169,7 +179,9 @@ def test_pdf_valido_multipagina_unicode_e_opcoes():
     assert blob.count(b"/Type /Page ") >= 2
     decompressed = _pdf_streams_text(blob)
     assert "/CIDInit /ProcSet findresource" in decompressed
-    assert "D83CDF99" in decompressed  # emoji 🎙 preservado no ToUnicode CMap
+    assert "2014" in decompressed  # travessão '—' preservado no ToUnicode CMap em qualquer fonte TTF
+    if _fontset_supports_codepoint(0x1F399):
+        assert "D83CDF99" in decompressed  # emoji 🎙 preservado quando fonte de símbolos cobre U+1F399
 
     no_times = render_pdf(build_turns(_result()), times=False, speakers=True)
     assert no_times.startswith(b"%PDF-1.4")
@@ -281,7 +293,9 @@ def test_agrupamento_de_turnos_e_resumo_executivo_no_topo_de_docx_pdf_md():
     assert pdf_blob.startswith(b"%PDF-1.4") and pdf_blob.rstrip().endswith(b"%%EOF")
     streams = _pdf_streams_text(pdf_blob)
     assert "/ToUnicode" in pdf_blob.decode("latin-1", errors="ignore")
-    assert "D83CDF99" in streams  # emoji 🎙 preservado
+    assert "2014" in streams  # travessão '—' preservado
+    if _fontset_supports_codepoint(0x1F399):
+        assert "D83CDF99" in streams  # emoji 🎙 preservado quando fonte de símbolos cobre U+1F399
     # Granularidade exata preservada no JSON e CSV mesmo quando humano agrupa:
     assert len(data["turns"]) == 4
     assert len(list(csv.reader(io.StringIO(render_csv(data).lstrip("﻿"), newline="")))) == 5

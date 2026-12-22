@@ -818,7 +818,7 @@ sobreposta vira um falante só, e vozes parecidas podem ser fundidas.
 
 ### Pessoas, presets de reunião e perfis de voz
 
-Em **Configurações → Pessoas e presets de reunião** cadastre pessoas e monte
+Em **Configurações → Pessoas e Vozes** cadastre pessoas e monte
 presets com os participantes esperados. O banco fica em `voice_profiles.json`
 no perfil local e guarda só vetores ECAPA normalizados (192 valores) e
 metadados — nunca cópia do áudio. Excluir uma pessoa remove o vetor e as
@@ -839,7 +839,8 @@ mostra escore e situação por falante, com **Aceitar sugestão** e **Corrigir
 identificação** (registrados como `review_status` no JSON). Depois de salvar,
 selecione até 20 trechos de um único falante (0,6 a 30 s cada, até 60 s),
 confirme que ouviu uma voz limpa e use `Associar voz ao perfil de <Pessoa>`.
-Também é possível importar uma amostra curta em Configurações. O aprendizado
+Também é possível usar **Importar amostra** na linha da pessoa, em Configurações,
+e ouvir os primeiros 30 segundos antes de confirmar. O aprendizado
 exige os pesos ECAPA já instalados em `models/speechbrain/spkrec-ecapa-voxceleb`
 (nada é baixado) e só vale para novos itens da fila.
 

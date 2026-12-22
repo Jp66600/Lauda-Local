@@ -134,3 +134,18 @@ def test_diarizacao_integra_rotulos_estatisticas_e_fallback(bank, tmp_path, monk
     info = diarize.diarize(options.input_path, options, segments=segments)
     assert info.available and "indisponível" in info.reason
     assert all(s.speaker.startswith("Convidado") for s in segments)
+
+
+def test_matching_funciona_sem_scipy_com_hungarian_puro(bank, monkeypatch):
+    import sys
+
+    _, _, preset = bank
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    monkeypatch.setitem(sys.modules, "scipy.optimize", None)
+    matches = voices.match({"S0": vector(0), "S1": vector(1), "S2": vector(2)}, preset)
+    assert [m["status"] for m in matches] == ["confirmed", "confirmed", "guest"]
+    assert [m["name"] for m in matches] == ["Ana", "Bia", None]
+    # Empate 1:1 com vetor idêntico mantém a mesma política conservadora sem scipy.
+    tied = voices.match({"S0": vector(0), "S1": vector(0)}, preset)
+    assert sum(1 for m in tied if m["person_id"]) == 1
+    assert all(m["status"] != "confirmed" for m in tied)

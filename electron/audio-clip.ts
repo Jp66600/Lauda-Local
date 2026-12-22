@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { AudioClipResult } from './contracts.js';
+import { VOICE_SAMPLE_SECONDS } from './voice-sample.js';
 
 export const MAX_AUDIO_CLIP_SECONDS = 300;
 const MAX_CLIP_BYTES = 32 * 1024 * 1024;
@@ -244,12 +245,22 @@ export async function extractAudioClip(
     throw new Error('Intervalo de tempo inválido para reprodução.');
   }
   const duration = Math.min(MAX_AUDIO_CLIP_SECONDS, end - start);
-  const clampedEnd = start + duration;
   const mediaPath = await resolveMediaSourceForData(dataPath);
   if (!mediaPath) {
     throw new Error('Arquivo de mídia original não encontrado no disco.');
   }
+  return clipFromMedia(mediaPath, start, duration, options);
+}
 
+/** Prévia da amostra de voz: só o trecho inicial que o aprendizado usa, sem gravar nada em disco. */
+export async function extractVoiceSample(sourcePath: string, options: LocateFfmpegOptions = {}): Promise<AudioClipResult> {
+  const stat = await fs.promises.lstat(sourcePath).catch(() => null);
+  if (!stat?.isFile()) throw new Error('Arquivo da amostra não encontrado.');
+  return clipFromMedia(path.resolve(sourcePath), 0, VOICE_SAMPLE_SECONDS, options);
+}
+
+async function clipFromMedia(mediaPath: string, start: number, duration: number, options: LocateFfmpegOptions): Promise<AudioClipResult> {
+  const clampedEnd = start + duration;
   const ffmpegBin = locateFfmpeg(options);
   let wavBuffer: Buffer | null = null;
   if (ffmpegBin) {

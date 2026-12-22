@@ -786,6 +786,30 @@ export interface TopicMapResponse {
   topics_count: number;
   topics: TopicGroup[];
 }
+export type ProjectDossierFormat = 'md' | 'docx' | 'pdf';
+export interface ProjectDossierExportRequest {
+  projectId: string;
+  format: ProjectDossierFormat;
+  dateFrom?: string;
+  dateTo?: string;
+  outputDir?: string;
+  filePath?: string;
+}
+export interface ProjectDossierExportResult {
+  ok: boolean;
+  canceled?: boolean;
+  /** Nenhum trabalho no projeto ou no período: nada foi gravado. */
+  empty?: boolean;
+  filePath?: string;
+  format?: ProjectDossierFormat;
+  projectId?: string;
+  projectName?: string;
+  workCount?: number;
+  actionCount?: number;
+  mentionCount?: number;
+  message?: string;
+  error?: string;
+}
 export interface TaskProgress {
   action: TaskAction;
   fraction: number | null;
@@ -798,6 +822,7 @@ export interface TaskProgress {
 }
 export interface TaskResult { ok: boolean; error?: string; [key: string]: unknown }
 export interface MediaInputInfo { path: string; kind: 'Áudio' | 'Vídeo'; sizeBytes: number | null }
+export interface MediaFromPathsOptions { requireMediaExtension?: boolean }
 export interface LaudaAPI {
   openOllamaDownload(): Promise<void>;
   getWatchFolders(): Promise<WatchFolderStatus>;
@@ -813,7 +838,7 @@ export interface LaudaAPI {
   videoAction(payload: Record<string, unknown>): Promise<Record<string, any>>;
   getPathForFile(file: File): string;
   selectFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
-  selectFiles(): Promise<string[]>; selectFolder(): Promise<string | null>; mediaFromPaths(paths: string[]): Promise<string[]>;
+  selectFiles(): Promise<string[]>; selectFolder(): Promise<string | null>; mediaFromPaths(paths: string[], options?: MediaFromPathsOptions): Promise<string[]>;
   getHardwareInfo(options?: Partial<JobOptions>): Promise<HardwareInfo>; getPrefs(): Promise<Preferences>; savePrefs(prefs: Partial<Preferences>): Promise<boolean>;
   getHistory(): Promise<HistoryItem[]>; clearHistory(): Promise<boolean>;
   setHistoryRetention(limit: number, applyNow?: boolean): Promise<HistoryRetentionResult>;
@@ -828,6 +853,8 @@ export interface LaudaAPI {
   cancelOutputFiles?(scanKey?: string): Promise<void>;
   readOutputSummary?(dataPath: string, options?: { includeWords?: boolean; editor?: boolean }): Promise<OutputDataSummary | null>;
   readAudioClip?(dataPath: string, start: number, end: number): Promise<AudioClipResult>;
+  /** null: a amostra não pôde ser lida; o detalhe fica no log. */
+  readVoiceSample?(sourcePath: string): Promise<AudioClipResult | null>;
   openMediaStream?(target: string | OpenMediaStreamRequest): Promise<MediaStreamResult>;
   previewDeleteWork?(request: WorkDeleteRequest): Promise<WorkDeletePreview>;
   deleteWork?(request: WorkDeleteRequest): Promise<WorkDeleteResult>;
@@ -863,4 +890,5 @@ export interface LaudaAPI {
   listModelCatalog(options?: Partial<JobOptions>): Promise<ModelCatalogResponse>;
   globalSearch?(req?: GlobalSearchRequest): Promise<GlobalSearchResponse>;
   getTopicMap?(filter?: { project_id?: string; query?: string }): Promise<TopicMapResponse>;
+  exportProjectDossier?(request: ProjectDossierExportRequest): Promise<ProjectDossierExportResult>;
 }

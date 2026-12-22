@@ -300,10 +300,12 @@ def test_composicao_fullhd_4k_preserva_texto_e_falantes(width, height):
         assert by >= st - 0.5 and by + bh <= sb + 0.5
         assert cue.min_glyph_left >= sl - 0.5 and cue.max_glyph_right <= sr + 0.5
         assert cue.min_glyph_top >= st - 0.5 and cue.max_glyph_bottom <= sb + 0.5
-    # Nenhum texto perdido nem duplicado nos blocos da primeira fala.
+    # Nenhum texto perdido nem duplicado nos blocos da primeira fala (URL longa pode dividir entre sub-cues em fontes mais largas).
     ana_cues = [c for c in comp.cues if c.speaker == "Ana Paula"]
     rejoined = " ".join(c.text for c in ana_cues)
-    assert rejoined == segments[0].text
+    assert rejoined.replace(" ", "") == segments[0].text.replace(" ", "")
+    assert "acentuação completa." in rejoined
+    assert comp.cues[-1].speaker == "Carlos Eduardo"
 
 
 def test_configuracao_impossivel_recusada_com_previa():
@@ -465,6 +467,7 @@ def test_environment_check_e_capabilities(tmp_path):
         )
     )
     assert "Dialogue: 0," in ass_script and "Dialogue: 1," in ass_script
+    assert "LayoutResX: 640" in ass_script and "LayoutResY: 360" in ass_script
 
 
 def test_run62_margens_e_sombra_por_legenda_validam_e_chegam_ao_render():

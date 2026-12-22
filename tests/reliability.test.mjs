@@ -353,7 +353,7 @@ test('GI-02: falha de disco cheio, rename, ACL e remoção compensatória preser
       }
       if (args.includes('/Query')) return { stdout: failRemove ? `"${args[0]}",${removed.at(-1) || 'LaudaLocal-Queue-'}` : '', stderr: '' };
       return { stdout: '', stderr: '' };
-    });
+    }, 'win32');
 
     async function runScheduleFlow(startsAt, launchWhenClosed) {
       let scheduled = queue.planSchedule(startsAt, launchWhenClosed, false);
@@ -384,7 +384,7 @@ test('GI-02: falha de disco cheio, rename, ACL e remoção compensatória preser
       if (args.includes('/Delete')) throw new Error('Delete negado');
       if (args.includes('/Query')) return { stdout: `"\\\\${createdTask}"\r\n`, stderr: '' };
       return { stdout: '', stderr: '' };
-    });
+    }, 'win32');
     const dual = await failingScheduler.register(queue.planSchedule(new Date(Date.now() + 360000).toISOString(), true, false));
     try {
       queue.setSchedule(dual);

@@ -294,6 +294,14 @@ def main(argv: list[str] | None = None) -> int:
 
             emit({"library": load_projects()})
             return 0
+        if args and args[0] == "project-dossier":
+            from .project_dossier import export_project_dossier_task
+
+            saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
+            if not isinstance(saved, dict):
+                raise ValueError("Payload inválido para project-dossier: esperado objeto.")
+            emit(export_project_dossier_task(saved))
+            return 0
         if args and args[0] == "summary-templates":
             from .summary_templates import load as load_summary_templates
 

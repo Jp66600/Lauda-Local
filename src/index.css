@@ -11,6 +11,9 @@ html, body, #root {
   overflow: clip;
 }
 
+/* A barra de abas é fixa: sem esta folga, o campo que recebe o foco fica atrás dela. */
+.settings-body :is(input, select, textarea) { scroll-margin-top: 9rem; }
+
 /* The editor owns its available height; only dock contents may scroll. */
 .video-editor-main { display: flex; flex-direction: column; gap: 4px; padding: 6px; overflow: clip; }
 .video-editor-main > section { overflow: auto; }
@@ -97,6 +100,7 @@ html, body, #root {
 }
 
 :root {
+  color-scheme: light;
   /* Light Theme Defaults (matching theme.py LIGHT) */
   --lauda-canvas: #F4F6FA;
   --lauda-paper: #FFFFFF;
@@ -123,6 +127,7 @@ html, body, #root {
 }
 
 .dark {
+  color-scheme: dark; /* player, calendário e listas nativas seguem o tema */
   /* Dark Theme Overrides (matching theme.py DARK) */
   --lauda-canvas: #0F1218;
   --lauda-paper: #171B23;
@@ -163,6 +168,8 @@ html, body, #root {
 }
 
 dialog:modal {
+  /* O space-y do cartão que contém o diálogo zera a margem e o prende ao topo. */
+  margin: auto !important;
   overscroll-behavior: contain;
 }
 

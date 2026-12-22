@@ -1,9 +1,10 @@
 import React, { Suspense, lazy, useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { FileAudio, Loader2 } from 'lucide-react';
 import type { CloseConfirmationRequest, OpenJobResultTarget, PageKey, Preferences, QueueItem, QueueState, ScheduleReconcileAction, ScheduleReconciliation, TaskProgress, TaskAction, TaskResult } from './types';
 import { Desktop, defaults, api, buttonClass, cardClass, iconButtonClass, primaryClass } from './desktop';
 import { syncModalDialog } from './accessibility';
 import { pickResultTarget } from '../electron/taskbar-progress';
+import { countIgnoredDroppedEntries, extractDroppedFilePaths, hasOpenModalDialog, isExternalFileDrag, mergeIncomingMediaPaths } from './globalDragDrop';
 import { Sidebar } from './components/Sidebar';
 import { UiModeSelector } from './components/UiModeSelector';
 import { Header } from './components/Header';
@@ -19,6 +20,7 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ defa
 const HelpPage = lazy(() => import('./pages/HelpPage').then(m => ({ default: m.HelpPage })));
 const GlobalSearchModal = lazy(() => import('./components/GlobalSearchModal').then(m => ({ default: m.GlobalSearchModal })));
 
+const DROP_WITHOUT_MEDIA = 'Nenhum arquivo de áudio ou vídeo suportado foi encontrado.';
 const LEGACY_RESULT_PAGES = new Set<PageKey>(['report', 'transcript', 'subtitles']);
 const titles: Record<PageKey, string> = { results: 'Resultados', video: 'Editor de vídeo', job: 'Novo trabalho', report: 'Resultados', log: 'Logs', transcript: 'Resultados', subtitles: 'Resultados', files: 'Arquivos', limits: 'Desempenho', settings: 'Configurações', help: 'Ajuda' };
 
@@ -71,6 +73,8 @@ export const App: React.FC = () => {
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchMounted, setGlobalSearchMounted] = useState(false);
   const [globalSearchTab, setGlobalSearchTab] = useState<'search' | 'topics'>('search');
+  const [globalDropActive, setGlobalDropActive] = useState(false);
+  const dragDepthRef = useRef(0);
   const [focusQueueToken, setFocusQueueToken] = useState(0);
   const prevQueueRef = useRef<QueueState | null>(null);
   const closeDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -78,7 +82,8 @@ export const App: React.FC = () => {
   const editorDirty = useRef(false);
   const settingsDirty = useRef(false);
   const exitDialog = useRef<HTMLDialogElement>(null);
-  const [exitSource, setExitSource] = useState<'video' | 'settings' | null>(null);
+  const [exitSource, setExitSource] = useState<{ source: 'video' | 'settings'; token: number } | null>(null);
+  const exitToken = useRef(0);
   const deferredNavigation = useRef<(() => void) | null>(null);
   const onEditorDirty = useCallback((dirty: boolean) => {
     editorDirty.current = dirty;
@@ -88,7 +93,7 @@ export const App: React.FC = () => {
   const guardNavigation = useCallback((action: () => void) => {
     if (!editorDirty.current && !settingsDirty.current) { action(); return; }
     deferredNavigation.current = action;
-    setExitSource(editorDirty.current ? 'video' : 'settings');
+    setExitSource({ source: editorDirty.current ? 'video' : 'settings', token: ++exitToken.current });
   }, []);
   const navigate = useCallback((next: PageKey) => {
     const resolved: PageKey = LEGACY_RESULT_PAGES.has(next) ? 'results' : next;
@@ -139,14 +144,96 @@ export const App: React.FC = () => {
       setPage('job');
       setIncomingMedia(old => ({
         token: ++incomingMediaToken.current,
-        paths: old ? [...new Set([...old.paths, ...paths])] : [...paths],
+        paths: mergeIncomingMediaPaths(old?.paths ?? [], paths),
       }));
     });
   }, [guardNavigation]);
 
+  const handleDroppedPaths = useCallback(async (paths: string[]) => {
+    if (!paths.length) return;
+    try {
+      const found = await api().mediaFromPaths(paths, { requireMediaExtension: true });
+      if (!found.length) {
+        reportError(DROP_WITHOUT_MEDIA);
+        return;
+      }
+      // Só o aviso do arraste anterior: outros erros continuam até a pessoa fechar.
+      setError(old => (old === DROP_WITHOUT_MEDIA ? '' : old));
+      const ignored = countIgnoredDroppedEntries(paths, found);
+      if (ignored > 0) {
+        notify(`${ignored} ${ignored === 1 ? 'item ignorado' : 'itens ignorados'} por não conter áudio ou vídeo suportado.`);
+      }
+      handleIncomingMedia(found);
+    } catch (value) {
+      reportError(value);
+    }
+  }, [handleIncomingMedia, notify]);
+
   const clearIncomingMedia = useCallback((token: number) => {
     setIncomingMedia(old => (old && old.token === token ? null : old));
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setGlobalDropActive(false);
+    };
+    const onDragEnter = (event: DragEvent) => {
+      if (!isExternalFileDrag(event.dataTransfer)) return;
+      if (hasOpenModalDialog(document)) return;
+      dragDepthRef.current += 1;
+      setGlobalDropActive(true);
+    };
+    const onDragOver = (event: DragEvent) => {
+      if (!isExternalFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      if (hasOpenModalDialog(document)) {
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+        resetDrag();
+        return;
+      }
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      if (dragDepthRef.current === 0) dragDepthRef.current = 1;
+      setGlobalDropActive(true);
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (dragDepthRef.current === 0) return;
+      if (event.relatedTarget === null) {
+        resetDrag();
+        return;
+      }
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setGlobalDropActive(false);
+    };
+    const onDrop = (event: DragEvent) => {
+      const external = isExternalFileDrag(event.dataTransfer);
+      if (external) event.preventDefault();
+      resetDrag();
+      if (!external || hasOpenModalDialog(document)) return;
+      const fileCount = event.dataTransfer?.files?.length ?? 0;
+      const paths = extractDroppedFilePaths(event.dataTransfer, file => window.laudaAPI?.getPathForFile?.(file) || '');
+      if (!paths.length) {
+        if (fileCount > 0) reportError(DROP_WITHOUT_MEDIA);
+        return;
+      }
+      void handleDroppedPaths(paths);
+    };
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    window.addEventListener('dragend', resetDrag);
+    window.addEventListener('blur', resetDrag);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('dragend', resetDrag);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, [handleDroppedPaths]);
 
   const openGlobalSearch = useCallback((tab: 'search' | 'topics' = 'search') => {
     setGlobalSearchTab(tab);
@@ -344,17 +431,63 @@ export const App: React.FC = () => {
     <div role="status" aria-atomic="true" className={`pointer-events-none fixed right-4 z-40 max-w-[min(24rem,calc(100vw-2rem))] ${page === 'job' ? 'bottom-20' : 'bottom-4'}`}>
       {notice && <p key={notice.id} className="break-words rounded-lg border border-lauda-accent/50 bg-lauda-paper px-4 py-3 text-sm font-semibold text-lauda-ink shadow-lg">{notice.message}</p>}
     </div>
-    <dialog ref={exitDialog} aria-label={exitSource === 'settings' ? 'Alterações não salvas nas configurações' : 'Alterações não salvas no editor de vídeo'} className={`${cardClass} text-lauda-ink`} onClose={() => { deferredNavigation.current = null; setExitSource(null); }}>
-      <p>{exitSource === 'settings' ? 'Descartar as alterações feitas nas configurações?' : 'Há alterações não salvas nas legendas. Descartar e sair do editor?'}</p>
+    {globalDropActive && (
+      <div
+        data-testid="global-drop-overlay"
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-lauda-canvas/80 p-6 backdrop-blur-sm"
+      >
+        <div className="max-w-md rounded-2xl border-2 border-dashed border-lauda-accent bg-lauda-paper px-8 py-6 text-center shadow-2xl">
+          <FileAudio aria-hidden="true" className="mx-auto mb-3 text-lauda-accent" size={36} />
+          <p className="text-base font-bold text-lauda-ink">
+            Solte arquivos ou pastas para adicionar em Novo trabalho
+          </p>
+          <p className="mt-1.5 text-xs text-lauda-inkSoft">
+            Áudio e vídeo suportados serão adicionados à seleção atual.
+          </p>
+        </div>
+      </div>
+    )}
+    <dialog
+      ref={exitDialog}
+      aria-label={exitSource?.source === 'settings' ? 'Alterações não salvas nas configurações' : 'Alterações não salvas no editor de vídeo'}
+      className={`${cardClass} text-lauda-ink`}
+      onClose={() => {
+        if (exitDialog.current?.open) return;
+        deferredNavigation.current = null;
+        setExitSource(null);
+      }}
+    >
+      <p>{exitSource?.source === 'settings' ? 'Descartar as alterações feitas nas configurações?' : 'Há alterações não salvas nas legendas. Descartar e sair do editor?'}</p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" data-dialog-initial-focus className={buttonClass} onClick={() => exitDialog.current?.close()}>Continuar editando</button>
-        <button type="button" className={primaryClass} onClick={() => {
-          if (exitSource === 'settings') settingsDirty.current = false;
-          else editorDirty.current = false;
-          const next = deferredNavigation.current;
-          exitDialog.current?.close();
-          next?.();
-        }}>Descartar e continuar</button>
+        <button
+          type="button"
+          data-dialog-initial-focus
+          className={buttonClass}
+          onClick={() => {
+            deferredNavigation.current = null;
+            setExitSource(null);
+            exitDialog.current?.close();
+          }}
+        >
+          Continuar editando
+        </button>
+        <button
+          type="button"
+          className={primaryClass}
+          onClick={() => {
+            if (exitSource?.source === 'settings') settingsDirty.current = false;
+            else editorDirty.current = false;
+            const next = deferredNavigation.current;
+            deferredNavigation.current = null;
+            setExitSource(null);
+            exitDialog.current?.close();
+            next?.();
+          }}
+        >
+          Descartar e continuar
+        </button>
       </div>
     </dialog>
     <dialog

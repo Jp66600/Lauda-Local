@@ -26,6 +26,7 @@ import { describePending, describeTextModelReadiness, describeTranscriptionReadi
 import { ModelReadinessStatus } from '../components/ModelReadinessStatus';
 import { TextModelWeightNotice } from '../components/TextModelWeightNotice';
 import { formatGb } from '../format';
+import { mergeIncomingMediaPaths } from '../globalDragDrop';
 
 import { AdvancedOptionsNotice } from '../components/UiModeSelector';
 
@@ -45,7 +46,6 @@ export const JobPage: React.FC = () => {
   const [form, setForm] = useState<JobOptions>(() => { const initial: JobOptions = { ...defaults.options, input_path: '', output_dir: '', model: 'small', language: 'auto', device: 'auto', compute_type: 'auto', beam_size: 5, temperature: 0, diarize: false, summarize: false, visual: false, subtitle_density: 'equilibrada' }; return withPlan(initial, formPlan(initial)); });
   const [fileInfo, setFileInfo] = useState<Record<string, MediaInputInfo>>({});
   const queueRef = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState(false);
   const [adding, setAdding] = useState(false);
   const [videoCaps, setVideoCaps] = useState<VideoCapabilities | null>(null);
   const [videoPresets, setVideoPresets] = useState<VideoPreset[]>([]);
@@ -99,7 +99,7 @@ export const JobPage: React.FC = () => {
   useEffect(() => {
     const incoming = desktop.incomingMedia;
     if (!incoming?.paths.length) return;
-    setFiles(old => [...new Set([...old, ...incoming.paths])]);
+    setFiles(old => mergeIncomingMediaPaths(old, incoming.paths));
     desktop.clearIncomingMedia?.(incoming.token);
   }, [desktop.incomingMedia, desktop.clearIncomingMedia]);
   useEffect(() => {
@@ -255,7 +255,7 @@ export const JobPage: React.FC = () => {
   const disabled = Boolean(desktop.task) || adding || audioTranslationBlocked || (wantsVideo && !videoLayoutValid);
   return <div className="mx-auto max-w-6xl space-y-3">
     <AdvancedOptionsNotice options={form} />
-    <section aria-label="Selecionar arquivos para a fila" onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={event => { event.preventDefault(); setDrag(false); const paths = [...event.dataTransfer.files].map(file => api().getPathForFile(file)).filter(Boolean); void addPaths(paths); }} className={`rounded-xl border-2 border-dashed p-4 text-center ${drag ? 'border-lauda-accent bg-lauda-accent/10' : 'border-lauda-line bg-lauda-surface'}`}>
+    <section aria-label="Selecionar arquivos para a fila" className="rounded-xl border-2 border-dashed border-lauda-line bg-lauda-surface p-4 text-center">
       <FileAudio aria-hidden="true" className="mx-auto mb-1 text-lauda-accent" size={24} /><h2 className="font-bold">Arraste arquivos ou uma pasta de áudio e vídeo</h2><p className="mt-1 text-xs text-lauda-inkSoft">Áudio e vídeo, processados neste computador.</p>
       <div className="mt-2 flex flex-wrap justify-center gap-2"><button type="button" className={buttonClass} onClick={() => void selectFiles()}><Plus aria-hidden="true" size={14} />Selecionar arquivos</button><button type="button" className={buttonClass} onClick={() => void selectFolder()}><FolderOpen aria-hidden="true" size={14} />Adicionar pasta</button></div>
     </section>

@@ -171,14 +171,73 @@ def change(operation: str, payload: dict, *, path: Path | None = None) -> dict:
     return json_store.update(path or bank_path(), _empty(), mutate)
 
 
+def _hungarian_max(weights: list[list[float]]) -> dict[int, int]:
+    """Exact maximum-weight assignment fallback when scipy is not installed."""
+    n = len(weights)
+    if n == 0:
+        return {}
+    m = len(weights[0])
+    transposed = n > m
+    mat = [[-weights[j][i] for j in range(n)] for i in range(m)] if transposed else [[-w for w in row] for row in weights]
+    rows, cols = (m, n) if transposed else (n, m)
+    u = [0.0] * (rows + 1)
+    v = [0.0] * (cols + 1)
+    p = [0] * (cols + 1)
+    way = [0] * (cols + 1)
+    for i in range(1, rows + 1):
+        p[0] = i
+        j0 = 0
+        minv = [float("inf")] * (cols + 1)
+        used = [False] * (cols + 1)
+        while True:
+            used[j0] = True
+            i0 = p[j0]
+            delta = float("inf")
+            j1 = 0
+            for j in range(1, cols + 1):
+                if not used[j]:
+                    cur = mat[i0 - 1][j - 1] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j] = cur
+                        way[j] = j0
+                    if minv[j] < delta:
+                        delta = minv[j]
+                        j1 = j
+            for j in range(cols + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+    pairs = ((p[j] - 1, j - 1) for j in range(1, cols + 1) if p[j] > 0)
+    return {col: row for row, col in pairs} if transposed else dict(pairs)
+
+
+def _linear_sum_assignment_max(weights: list[list[float]]) -> dict[int, int]:
+    if not weights:
+        return {}
+    try:
+        from scipy.optimize import linear_sum_assignment
+    except ImportError:
+        return _hungarian_max(weights)
+    return dict(zip(*linear_sum_assignment(weights, maximize=True), strict=True))
+
+
 def match(centroids: dict[str, list[float]], preset: dict, *, confirmed: float = 0.80, suggested: float = 0.60, margin: float = 0.08, observed_rates: dict[str, float] | None = None) -> list[dict]:
     """Maximum-weight one-to-one assignment with private guest dummy columns.
 
     Similarity is a cosine score, never a calibrated probability of identity.
     Ambiguous candidates remain guests; suggestions do not rename the transcript.
     """
-    from scipy.optimize import linear_sum_assignment
-
     preset = validate_snapshot(preset)
     speakers = sorted(centroids)
     people = [p for p in preset["participants"] if p["embedding"] is not None]
@@ -188,7 +247,7 @@ def match(centroids: dict[str, list[float]], preset: dict, *, confirmed: float =
     # score/margin checks below. Unreviewed transcriptions never train this model.
     weights = [[score + .01 * rhythm_support(people[j], (observed_rates or {}).get(speakers[i])) if score >= suggested else -1.0
                 for j, score in enumerate(row)] + [suggested - 1e-6] * len(speakers) for i, row in enumerate(scores)]
-    assigned = dict(zip(*linear_sum_assignment(weights, maximize=True), strict=True)) if speakers else {}
+    assigned = _linear_sum_assignment_max(weights)
     result = []
     for index, speaker in enumerate(speakers):
         col = assigned[index]

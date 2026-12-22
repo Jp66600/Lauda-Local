@@ -14,6 +14,7 @@ import { TranslateSubtitlesPanel } from '../components/TranslateSubtitlesPanel';
 import { AskTranscriptPanel } from '../components/AskTranscriptPanel';
 import { describeWorkStatus, toneText } from '../jobOutcome';
 import { MediaFileName } from '../components/MediaFileName';
+import { ProjectDossierExporter } from '../components/ProjectDossierExporter';
 
 const TABS = ['Visão geral e Resumo', 'Transcrição', 'Legendas', 'Arquivos e Vídeo'] as const;
 const TRANSCRIPT = ['.transcript.txt', '.falas.txt'];
@@ -176,6 +177,10 @@ export const ResultsPage: React.FC = () => {
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, pages - 1);
   const busy = Boolean(desktop.task || desktop.queue.activeId || desktop.queue.running);
+  const selectedProjectFilter =
+    projectFilter !== 'all' && projectFilter !== '__none__'
+      ? projectFilterOptions.find(p => p.id === projectFilter)
+      : undefined;
 
   async function refresh() {
     if (!root) return;
@@ -386,6 +391,16 @@ export const ResultsPage: React.FC = () => {
   }
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-2"><input aria-label="Buscar trabalhos" placeholder="Buscar trabalhos..." className={`${fieldClass} min-w-40 flex-1`} value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Filtrar trabalhos por projeto" className={`${fieldClass} !w-auto`} value={projectFilter} onChange={e => setProjectFilter(e.target.value)}><option value="all">Todos os projetos</option><option value="__none__">Sem projeto</option>{projectFilterOptions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select><select aria-label="Filtrar trabalhos por status" className={`${fieldClass} !w-auto`} value={status} onChange={e => setStatus(e.target.value)}><option value="all">Todos os trabalhos</option><option value="available">Disponíveis</option><option value="error">Com erro</option></select><button type="button" className={buttonClass} onClick={() => desktop.openGlobalSearch?.('search')}><Search aria-hidden="true" size={14} />Busca global (Ctrl+K)</button><button type="button" className={buttonClass} onClick={() => desktop.openGlobalSearch?.('topics')}><Sparkles aria-hidden="true" size={14} />Mapa de assuntos</button><button className={buttonClass} disabled={loading || dirty} onClick={() => void refresh()}>Atualizar trabalhos</button></div>
+    {selectedProjectFilter && (
+      <ProjectDossierExporter
+        key={selectedProjectFilter.id}
+        projectId={selectedProjectFilter.id}
+        projectName={selectedProjectFilter.name}
+        outputDir={root}
+        compact
+        collapsible
+      />
+    )}
     {loading && <p role="status">Lendo trabalhos...</p>}
     <div className="grid items-start gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
       <section aria-label="Trabalhos disponíveis" className={`${cardClass} max-h-[70vh] overflow-auto`}>

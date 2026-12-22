@@ -3,6 +3,7 @@ import { WatchFoldersPanel } from '../components/WatchFoldersPanel';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { VoiceProfilesPanel } from '../components/VoiceProfilesPanel';
 import { ProjectsPanel } from '../components/ProjectsPanel';
+import { useDiscardGuard } from '../components/DiscardGuard';
 import { SummaryTemplatesPanel } from '../components/SummaryTemplatesPanel';
 import { ModelsManagerPanel } from '../components/ModelsManagerPanel';
 import { RefreshCw, Download, Save, Trash2 } from 'lucide-react';
@@ -106,10 +107,17 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void; initi
   const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== saved[key as keyof typeof saved]));
   const optionChanges = Object.fromEntries(Object.entries(optionDraft).filter(([key, value]) => value !== savedOptions[key as keyof JobOptions]));
   const dirty = Object.keys(changes).length > 0 || Object.keys(optionChanges).length > 0 || downloadLimitsDirty;
+  // Rascunho de pessoa, preset ou projeto: salvo no próprio formulário, mas perdido ao sair da aba.
+  const [formDirty, setFormDirty] = useState(false);
+  const { guard, dialog: discardDialog } = useDiscardGuard('O formulário desta aba ainda não foi salvo e será perdido ao sair dela.');
   useEffect(() => {
-    onDirtyChange(dirty);
+    onDirtyChange(dirty || formDirty);
     return () => onDirtyChange(false);
-  }, [dirty, onDirtyChange]);
+  }, [dirty, formDirty, onDirtyChange]);
+  const openTab = (next: number) => guard(formDirty && next !== activeTab, () => {
+    setActiveTab(next);
+    tabRefs.current[next]?.focus();
+  });
   useEffect(() => {
     syncModalDialog(ollamaDialogRef.current, Boolean(uninstallOllamaTarget));
   }, [uninstallOllamaTarget]);
@@ -188,15 +196,14 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void; initi
               aria-controls={`${tabId}-panel-${key}`} aria-selected={activeTab === index}
               tabIndex={activeTab === index ? 0 : -1}
               className={`${buttonClass} !px-2.5 ${activeTab === index ? '!border-lauda-accent !bg-lauda-accent/15 shadow-sm' : ''}`}
-              onClick={() => setActiveTab(index)}
+              onClick={() => openTab(index)}
               onKeyDown={event => {
                 const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
                   : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
                   : event.key === 'ArrowRight' ? (index + 1) % tabs.length : null;
                 if (next === null) return;
                 event.preventDefault();
-                setActiveTab(next);
-                tabRefs.current[next]?.focus();
+                openTab(next);
               }}
             >{label}</button>
           ))}
@@ -210,7 +217,7 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void; initi
         </div>}
       </div>
     </div>
-    <div className="mx-auto max-w-4xl space-y-4">
+    <div className="settings-body mx-auto max-w-4xl space-y-4">
     {activeTab !== 0 && <AdvancedOptionsNotice options={options} />}
     <div {...panelProps(0)}>
       <fieldset disabled={saving} className={cardClass}>
@@ -336,10 +343,10 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void; initi
       )}
     </div>
     <div {...panelProps(3)}>
-      {activeTab === 3 && <VoiceProfilesPanel />}
+      {activeTab === 3 && <VoiceProfilesPanel onDirtyChange={setFormDirty} />}
     </div>
     <div {...panelProps(4)}>
-      {activeTab === 4 && <ProjectsPanel />}
+      {activeTab === 4 && <ProjectsPanel onDirtyChange={setFormDirty} />}
     </div>
     <div {...panelProps(5)}>
       {activeTab === 5 && <div className="space-y-4">
@@ -381,5 +388,6 @@ export const SettingsPage: React.FC<{ onDirtyChange(dirty: boolean): void; initi
         </div>
       )}
     </dialog>
+    {discardDialog}
   </div>;
 };

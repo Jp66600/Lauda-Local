@@ -526,6 +526,11 @@ def render_speech_pdf(
 
         y -= 7.0
 
+    return _finalize_pdf_pages(fonts, pages_cmds, title)
+
+
+def _finalize_pdf_pages(fonts: _FontSet, pages_cmds: list[list[str]], footer_title: str) -> bytes:
+    """Adiciona rodapés, embute fontes usadas e serializa o documento PDF A4."""
     total_pages = len(pages_cmds)
     footer_y = 26.0
     for page_num, cmds in enumerate(pages_cmds, start=1):
@@ -533,7 +538,7 @@ def render_speech_pdf(
             f"q {COLOR_RULE[0]:.3f} {COLOR_RULE[1]:.3f} {COLOR_RULE[2]:.3f} RG 0.5 w "
             f"{MARGIN_X:.2f} {footer_y + 12:.2f} m {PAGE_WIDTH - MARGIN_X:.2f} {footer_y + 12:.2f} l S Q"
         )
-        cmds.append(_draw_runs_cmd(fonts, MARGIN_X, footer_y, [("regular", 8.0, COLOR_MUTED, f"Lauda Local — {title}"[:90])]))
+        cmds.append(_draw_runs_cmd(fonts, MARGIN_X, footer_y, [("regular", 8.0, COLOR_MUTED, f"Lauda Local — {footer_title}"[:90])]))
         page_label = f"Página {page_num} de {total_pages}"
         label_w = fonts.measure_text("regular", page_label, 8.0)
         cmds.append(_draw_runs_cmd(fonts, PAGE_WIDTH - MARGIN_X - label_w, footer_y, [("regular", 8.0, COLOR_MUTED, page_label)]))
@@ -578,6 +583,222 @@ def render_speech_pdf(
     pdf.set(pages_id, f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii"))
     catalog_id = pdf.add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode("ascii"))
     return pdf.build(catalog_id)
+
+
+def render_dossier_pdf(dossier: dict[str, Any]) -> bytes:
+    """Renderiza o Dossiê consolidado de um Projeto em PDF A4 paginado."""
+    fonts = _FontSet()
+    pages_cmds: list[list[str]] = [[]]
+    y = PAGE_HEIGHT - MARGIN_TOP
+
+    def new_page() -> None:
+        nonlocal y
+        pages_cmds.append([])
+        y = PAGE_HEIGHT - MARGIN_TOP
+
+    def ensure_space(height: float) -> None:
+        if y - height < MARGIN_BOTTOM:
+            new_page()
+
+    def draw_rule(width: float = 0.7) -> None:
+        r, g, b = COLOR_RULE
+        pages_cmds[-1].append(
+            f"q {r:.3f} {g:.3f} {b:.3f} RG {width:.2f} w {MARGIN_X:.2f} {y:.2f} m {PAGE_WIDTH - MARGIN_X:.2f} {y:.2f} l S Q"
+        )
+
+    def write_lines(
+        text: str,
+        *,
+        role: str = "regular",
+        size: float = 10.0,
+        leading: float = 14.0,
+        color: tuple[float, float, float] = COLOR_INK,
+        indent: float = 0.0,
+    ) -> None:
+        nonlocal y
+        for line in _wrap_text(fonts, role, text, size, CONTENT_WIDTH - indent):
+            ensure_space(leading + 1.0)
+            if line:
+                pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X + indent, y, [(role, size, color, line)]))
+            y -= leading
+
+    project = dossier.get("project") or {}
+    project_name = str(project.get("name") or "Projeto")
+    description = str(project.get("description") or "").strip()
+    keywords = [str(kw) for kw in (project.get("keywords") or []) if str(kw).strip()]
+    title = f"Dossiê do Projeto — {project_name}"
+
+    for line in _wrap_text(fonts, "bold", title, 16.0, CONTENT_WIDTH):
+        ensure_space(22.0)
+        pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 16.0, COLOR_INK, line)]))
+        y -= 20.0
+    y -= 2.0
+
+    if description:
+        write_lines(description, role="regular", size=10.0, leading=14.0, color=COLOR_MUTED)
+        y -= 2.0
+
+    total_works = int(dossier.get("total_works", 0))
+    total_dur = dossier.get("total_duration_seconds")
+    dur_label = _format_spoken_duration(float(total_dur)) if isinstance(total_dur, (int, float)) and total_dur > 0 else "Não registrada"
+    period_label = str(dossier.get("period_label") or "Todo o período")
+    generated_label = str(dossier.get("generated_at_display") or "").strip()
+
+    meta_parts = [
+        f"Período: {period_label}",
+        f"Gravações: {total_works}",
+        f"Duração acumulada: {dur_label}",
+    ]
+    if generated_label:
+        meta_parts.append(f"Gerado em: {generated_label}")
+    write_lines("  ·  ".join(meta_parts), role="regular", size=9.0, leading=13.0, color=COLOR_MUTED)
+
+    if keywords:
+        write_lines(f"Keywords do glossário: {', '.join(keywords)}", role="regular", size=9.0, leading=13.0, color=COLOR_MUTED)
+    else:
+        write_lines("Keywords do glossário: nenhuma keyword cadastrada.", role="regular", size=9.0, leading=13.0, color=COLOR_MUTED)
+
+    y -= 4.0
+    ensure_space(14.0)
+    draw_rule(0.8)
+    y -= 16.0
+
+    # 1. Síntese de itens de ação e decisões
+    ensure_space(28.0)
+    pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.5, COLOR_TEAL, "Síntese de itens de ação e decisões")]))
+    y -= 16.0
+    actions_groups = dossier.get("consolidated_actions") or []
+    if not actions_groups:
+        write_lines("Nenhum item de ação ou decisão registrado nos trabalhos deste período.", size=9.5, leading=13.5, color=COLOR_MUTED)
+    else:
+        for group in actions_groups:
+            header = str(group.get("work_title") or "Trabalho")
+            g_meta = [part for part in (group.get("date"), group.get("source_name")) if part]
+            if g_meta:
+                header = f"{header} ({' · '.join(str(p) for p in g_meta)})"
+            ensure_space(26.0)
+            write_lines(header, role="bold", size=10.0, leading=14.0, color=COLOR_INK)
+            for item in group.get("decisions") or []:
+                write_lines(f"•  [Decisão] {item}", size=9.5, leading=13.5, indent=8.0)
+            for item in group.get("action_items") or []:
+                write_lines(f"[ ]  {item}", size=9.5, leading=13.5, indent=8.0)
+            y -= 4.0
+
+    y -= 4.0
+    ensure_space(14.0)
+    draw_rule(0.6)
+    y -= 16.0
+
+    # 2. Mapa de menções de keywords
+    ensure_space(28.0)
+    pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.5, COLOR_TEAL, "Mapa de menções de keywords")]))
+    y -= 16.0
+    keyword_map = dossier.get("keyword_map") or []
+    mentioned = [entry for entry in keyword_map if int(entry.get("total_count", 0)) > 0]
+    unmentioned = [str(entry.get("keyword", "")) for entry in keyword_map if int(entry.get("total_count", 0)) == 0]
+    if not mentioned and not unmentioned:
+        write_lines("Nenhuma keyword ou menção registrada.", size=9.5, leading=13.5, color=COLOR_MUTED)
+    else:
+        if not mentioned:
+            write_lines("Nenhuma menção de keyword detectada nos trabalhos incluídos.", size=9.5, leading=13.5, color=COLOR_MUTED)
+        for entry in mentioned:
+            kw_title = f"{entry['keyword']} — {entry['total_count']} menção(ões) em {entry['work_count']} trabalho(s)"
+            ensure_space(24.0)
+            write_lines(kw_title, role="bold", size=10.0, leading=14.0, color=COLOR_INK)
+            for wref in entry.get("works") or []:
+                clocks = ", ".join(_clock_str(float(t)) for t in (wref.get("timestamps") or [])[:10])
+                extra_ts = "…" if len(wref.get("timestamps") or []) > 10 else ""
+                date_part = f" ({wref['date']})" if wref.get("date") else ""
+                line_txt = f"•  {wref['work_title']}{date_part}: {wref['count']}×"
+                if clocks:
+                    line_txt += f" [{clocks}{extra_ts}]"
+                write_lines(line_txt, size=9.0, leading=13.0, color=COLOR_INK, indent=8.0)
+            y -= 3.0
+        if unmentioned:
+            write_lines(f"Keywords sem menções no período: {', '.join(unmentioned)}", size=9.0, leading=13.0, color=COLOR_MUTED)
+
+    y -= 4.0
+    ensure_space(14.0)
+    draw_rule(0.6)
+    y -= 16.0
+
+    # 3. Trabalhos incluídos (ordem cronológica)
+    ensure_space(28.0)
+    pages_cmds[-1].append(_draw_runs_cmd(fonts, MARGIN_X, y, [("bold", 11.5, COLOR_TEAL, "Trabalhos incluídos (ordem cronológica)")]))
+    y -= 16.0
+    works = dossier.get("works") or []
+    if not works:
+        write_lines("Nenhum trabalho encontrado para este projeto no período selecionado.", size=9.5, leading=13.5, color=COLOR_MUTED)
+    else:
+        for idx, work in enumerate(works, start=1):
+            ensure_space(36.0)
+            w_title = f"{idx}. {work.get('title') or 'Trabalho'}"
+            write_lines(w_title, role="bold", size=11.0, leading=15.0, color=COLOR_INK)
+
+            w_meta: list[str] = []
+            if work.get("date_display"):
+                w_meta.append(f"Data: {work['date_display']}")
+            w_dur = work.get("duration_seconds")
+            if isinstance(w_dur, (int, float)) and w_dur > 0:
+                w_meta.append(f"Duração: {_format_spoken_duration(float(w_dur))}")
+            if work.get("language"):
+                w_meta.append(f"Idioma: {work['language']}")
+            if work.get("source_name"):
+                w_meta.append(f"Arquivo: {work['source_name']}")
+            if w_meta:
+                write_lines("  ·  ".join(w_meta), size=8.5, leading=12.5, color=COLOR_MUTED)
+
+            speakers_list = work.get("speakers") or []
+            if speakers_list:
+                spk_parts: list[str] = []
+                for spk in speakers_list:
+                    disp = str(spk.get("display", ""))
+                    secs = spk.get("seconds")
+                    ratio = spk.get("ratio")
+                    if isinstance(secs, (int, float)) and secs > 0:
+                        pct = f"{float(ratio or 0.0) * 100:.1f}%".replace(".", ",")
+                        spk_parts.append(f"{disp} ({_format_spoken_duration(float(secs))}, {pct})")
+                    else:
+                        spk_parts.append(disp)
+                write_lines(f"Participantes: {', '.join(spk_parts)}", size=9.0, leading=13.0, color=COLOR_INK)
+            else:
+                write_lines("Participantes: sem falantes atribuídos.", size=9.0, leading=13.0, color=COLOR_MUTED)
+
+            summary = work.get("summary")
+            if isinstance(summary, dict) and summary.get("available"):
+                heading_lbl = str(summary.get("template_name") or "Resumo")
+                write_lines(heading_lbl, role="bold", size=9.5, leading=13.5, color=COLOR_TEAL)
+                summary_text = str(summary.get("summary") or "").strip()
+                if summary_text:
+                    write_lines(summary_text, size=9.5, leading=13.5, color=COLOR_INK, indent=6.0)
+                for lbl, key, bullet in (
+                    ("Tópicos principais", "topics", "•"),
+                    ("Decisões", "decisions", "•"),
+                    ("Itens de ação", "action_items", "[ ]"),
+                    ("Destaques e citações", "quotes", "“"),
+                ):
+                    items = summary.get(key) or []
+                    if not items:
+                        continue
+                    write_lines(lbl, role="bold", size=9.0, leading=13.0, color=COLOR_INK, indent=6.0)
+                    for item in items:
+                        txt = f'“{item}”' if bullet == "“" else f"{bullet}  {item}"
+                        write_lines(txt, size=9.0, leading=13.0, color=COLOR_INK, indent=12.0)
+            else:
+                write_lines("Sem resumo disponível para este trabalho.", size=9.0, leading=13.0, color=COLOR_MUTED)
+
+            w_mentions = work.get("mentions") or []
+            if w_mentions:
+                m_str = ", ".join(f"{m['keyword']} ({m['count']}×)" for m in w_mentions)
+                write_lines(f"Keywords mencionadas: {m_str}", size=9.0, leading=13.0, color=COLOR_MUTED)
+
+            y -= 6.0
+            if idx < len(works):
+                ensure_space(12.0)
+                draw_rule(0.4)
+                y -= 12.0
+
+    return _finalize_pdf_pages(fonts, pages_cmds, f"Dossiê: {project_name}")
 
 
 def _clock_str(seconds: float) -> str:

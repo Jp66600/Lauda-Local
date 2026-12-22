@@ -8,6 +8,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const root = process.cwd();
+fs.mkdirSync(path.join(root, 'build'), { recursive: true });
 const dir = fs.mkdtempSync(path.join(root, 'build', 'ask-transcript-test-'));
 await esbuild.build({
   entryPoints: ['src/components/AskTranscriptPanel.tsx', 'src/desktop.tsx'],

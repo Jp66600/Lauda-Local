@@ -2,13 +2,14 @@ import { parseSubtitlePreferences } from './subtitle-preferences.js';
 import path from 'node:path';
 import { MAX_SPEAKER_HINTS, MAX_SPEAKER_HINT_LENGTH } from './speaker-hints.js';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
+import { VOICE_SAMPLE_EXTENSIONS } from './voice-sample.js';
 import { parseProjectLibrary, parseProjectSnapshot, parseProjectTask } from './projects.js';
 import { parseSummaryTemplate, parseSummaryTemplateLibrary, parseSummaryTemplateTask } from './summary-templates.js';
 import { parseSubtitleTranslation, parseTranslationTask } from './subtitle-translation.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
 import { JOB_OUTCOMES } from './job-outcome.js';
 import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
-import type { DownloadLimitsConfig, HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, ModelKind, OpenMediaStreamRequest, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkDeleteRequest, WorkerEvent } from './contracts.js';
+import type { DownloadLimitsConfig, HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, ModelKind, OpenMediaStreamRequest, OutputFilesQueryOptions, Preferences, ProgressMeta, ProjectDossierExportRequest, ProjectDossierFormat, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkDeleteRequest, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
 import { normalizeHistoryRetention } from './history-store.js';
 import { formatLocalTimeOfDay, MAX_IDLE_MINUTES, normalizeDaysOfWeek, parseTimeOfDay } from './schedule-rules.js';
@@ -947,6 +948,16 @@ export function parseAudioClipRequest(rawValue: unknown): { dataPath: string; st
   return { dataPath, start, end };
 }
 
+export function parseVoiceSampleRequest(rawValue: unknown): string {
+  const data = object(rawValue, 'Pedido de amostra inválido.');
+  assertKnownKeys(data, new Set(['sourcePath']), 'read-voice-sample');
+  const sourcePath = parseAbsolutePath(data.sourcePath, 'sourcePath');
+  if (!VOICE_SAMPLE_EXTENSIONS.includes(path.extname(sourcePath).slice(1).toLowerCase())) {
+    throw new Error('Escolha um arquivo de áudio ou vídeo para a amostra de voz.');
+  }
+  return sourcePath;
+}
+
 export function parseMediaStreamRequest(rawValue: unknown): string {
   const rawPath =
     rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue) && 'dataPath' in rawValue
@@ -1039,6 +1050,17 @@ export function parseOutputSummaryOptions(rawValue: unknown): { includeWords?: b
 export function parseMediaPaths(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > 10_000) throw new Error('Lista de caminhos inválida.');
   return value.map(entry => parseAbsolutePath(entry, 'paths[]'));
+}
+
+export function parseMediaFromPathsOptions(rawValue: unknown): { requireMediaExtension?: boolean } | undefined {
+  if (rawValue === undefined) return undefined;
+  const data = object(rawValue, 'Opções de leitura de mídia inválidas.');
+  assertKnownKeys(data, new Set(['requireMediaExtension']), 'opções de leitura de mídia');
+  const out: { requireMediaExtension?: boolean } = {};
+  if (data.requireMediaExtension !== undefined) {
+    out.requireMediaExtension = parseBoolean(data.requireMediaExtension, 'requireMediaExtension');
+  }
+  return out;
 }
 
 export function parseDialogFilters(value: unknown): { name: string; extensions: string[] }[] | undefined {
@@ -1286,5 +1308,42 @@ export function parseTopicMapFilter(raw: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (data.project_id !== undefined) out.project_id = string(data.project_id, 'project_id', 128, { singleLine: true });
   if (data.query !== undefined) out.query = string(data.query, 'query', 256, { singleLine: true });
+  return out;
+}
+
+function isValidCalendarDay(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
+export function parseProjectDossierExportRequest(raw: unknown): ProjectDossierExportRequest {
+  const data = object(raw, 'Pedido de exportação do dossiê inválido.');
+  assertKnownKeys(data, new Set(['projectId', 'format', 'dateFrom', 'dateTo', 'outputDir', 'filePath']), 'dossiê do projeto');
+  const projectId = string(data.projectId, 'projectId', 128, { nonEmpty: true, singleLine: true }).trim();
+  const format = string(data.format, 'format', 16, { nonEmpty: true, singleLine: true }) as ProjectDossierFormat;
+  if (!['md', 'docx', 'pdf'].includes(format)) {
+    throw new Error('Formato de dossiê inválido (use md, docx ou pdf).');
+  }
+  const out: ProjectDossierExportRequest = { projectId, format };
+  for (const key of ['dateFrom', 'dateTo'] as const) {
+    if (data[key] !== undefined && data[key] !== null && data[key] !== '') {
+      const clean = string(data[key], key, 32, { singleLine: true }).trim();
+      if (!isValidCalendarDay(clean)) {
+        throw new Error(`Data inválida em ${key} (use AAAA-MM-DD).`);
+      }
+      out[key] = clean;
+    }
+  }
+  if (out.dateFrom && out.dateTo && out.dateFrom > out.dateTo) {
+    throw new Error('A data inicial não pode ser posterior à data final.');
+  }
+  if (data.outputDir !== undefined && data.outputDir !== null && data.outputDir !== '') {
+    out.outputDir = parseAbsolutePath(data.outputDir, 'outputDir');
+  }
+  if (data.filePath !== undefined && data.filePath !== null && data.filePath !== '') {
+    out.filePath = parseAbsolutePath(data.filePath, 'filePath');
+  }
   return out;
 }

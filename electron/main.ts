@@ -9,7 +9,7 @@ import { readMediaInfo } from './media-info.js';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { groupOutputWorks, historyItems, hydrateWorkProjectsAsync, mergePrefs, outputFilesAsync, readOutputSummaryAsync } from './storage.js';
-import { extractAudioClip, resolveMediaSourceForData } from './audio-clip.js';
+import { extractAudioClip, extractVoiceSample, resolveMediaSourceForData } from './audio-clip.js';
 import { isKnownWorkArtifactPath, isKnownWorkDataPath, MediaStreamServer } from './media-stream.js';
 import { buildWorkDeletePlan, executeWorkDelete } from './work-delete.js';
 import { clearAskHistory, readAskHistory } from './ask-history.js';
@@ -48,6 +48,7 @@ import {
   parseJobId,
   parseLogCursor,
   parseLogExportRequest,
+  parseMediaFromPathsOptions,
   parseMediaPaths,
   parseMediaStreamRequest,
   parseOpenMediaStreamRequest,
@@ -55,6 +56,7 @@ import {
   parseOutputFilesOptions,
   parseOutputSummaryOptions,
   parsePreferences,
+  parseProjectDossierExportRequest,
   parseReorderIds,
   parseScanKey,
   parseScheduleReconcileAction,
@@ -65,6 +67,7 @@ import {
   parseGlobalSearchRequest,
   parseUpdateSpeakersPayload,
   parseVideoActionPayload,
+  parseVoiceSampleRequest,
   parseWorkDeleteRequest,
 } from './validation.js';
 import { buildCompletionNotificationPayload, pickResultTarget, resolveTaskbarProgress } from './taskbar-progress.js';
@@ -595,7 +598,7 @@ async function handleLaunchMedia(argv: readonly string[], workingDirectory?: str
 async function info(action: string, overrides: Record<string, any> = {}) {
   let value: any = null;
   const saved = prefs();
-  const payload = action === 'video' || action === 'search' || action === 'topic-map' || action === 'search-remove'
+  const payload = action === 'video' || action === 'search' || action === 'topic-map' || action === 'search-remove' || action === 'project-dossier'
     ? overrides
     : { ...saved.options, limits: saved.limits, ...(saved.ollama_model ? { ollama_model: saved.ollama_model } : {}), ...(saved.ollama_think ? { ollama_think: saved.ollama_think } : {}), ...overrides };
   const worker = startBackend(action, payload, event => { value = event; });
@@ -1016,7 +1019,7 @@ handle('select-files', async () => {
   return result.canceled ? [] : result.filePaths;
 });
 handle('select-folder', async () => { const result = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] }); return result.canceled ? null : result.filePaths[0]; });
-handle('media-from-paths', paths => collectMedia(paths));
+handle('media-from-paths', (paths, rawOptions) => collectMedia(paths, parseMediaFromPathsOptions(rawOptions)));
 handle('consume-launch-media', async () => {
   await initialLaunchMediaPromise;
   rendererMediaReady = true;
@@ -1181,6 +1184,15 @@ function collectSearchRoots(): string[] {
 handle('read-audio-clip', raw => {
   const req = parseAudioClipRequest(raw);
   return extractAudioClip(req.dataPath, req.start, req.end, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+});
+handle('read-voice-sample', async raw => {
+  const sourcePath = parseVoiceSampleRequest(raw);
+  try { return await extractVoiceSample(sourcePath, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }); }
+  catch (error) {
+    // Arquivo ilegível é esperado aqui: o diálogo explica e o texto do ffmpeg fica só no log.
+    logMainError(MAIN_LOG_PATH, 'Prévia da amostra de voz', error);
+    return null;
+  }
 });
 handle('open-media-stream', async raw => {
   const req = parseOpenMediaStreamRequest(raw);
@@ -1398,5 +1410,65 @@ handle('export-log', async rawRequest => {
   if (result.canceled || !result.filePath) return { canceled: true };
   await writeLogExportAsync(path.join(USER_DIR, 'logs'), result.filePath, request);
   return { canceled: false, filePath: result.filePath };
+});
+handle('export-project-dossier', async rawRequest => {
+  const request = parseProjectDossierExportRequest(rawRequest);
+  let projectName = request.projectId;
+  try {
+    const lib = parseProjectLibrary(readJson(path.join(USER_DIR, 'projects.json'), { version: 1, projects: [] }));
+    const found = lib.projects.find(p => p.id === request.projectId);
+    if (found?.name) projectName = found.name;
+  } catch { /* fallback to id if projects.json unreadable */ }
+  const safeSlug = projectName
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'projeto';
+  const defaultName = `dossie-${safeSlug}-${new Date().toISOString().slice(0, 10)}.${request.format}`;
+  const filterByFmt: Record<'md' | 'docx' | 'pdf', { name: string; extensions: string[] }> = {
+    md: { name: 'Documento Markdown', extensions: ['md'] },
+    docx: { name: 'Documento Word', extensions: ['docx'] },
+    pdf: { name: 'Documento PDF', extensions: ['pdf'] },
+  };
+  const extraRoot = request.outputDir ? [request.outputDir] : [];
+  const query = {
+    project_id: request.projectId,
+    format: request.format,
+    date_from: request.dateFrom || null,
+    date_to: request.dateTo || null,
+    roots: [...new Set([...collectSearchRoots(), ...extraRoot])],
+  };
+  let targetPath = request.filePath;
+  if (!targetPath) {
+    // Confere antes de pedir o destino, para não fazer escolher uma pasta à toa.
+    const check = await info('project-dossier', { ...query, check_only: true });
+    if (check?.empty) return { ok: true, empty: true, workCount: 0 };
+    const saveOpts = {
+      title: 'Exportar Dossiê do Projeto',
+      defaultPath: path.join(app.getPath('documents'), defaultName),
+      filters: [filterByFmt[request.format]],
+    };
+    const dialogResult = mainWindow ? await dialog.showSaveDialog(mainWindow, saveOpts) : await dialog.showSaveDialog(saveOpts);
+    if (dialogResult.canceled || !dialogResult.filePath) {
+      return { ok: true, canceled: true };
+    }
+    targetPath = dialogResult.filePath;
+  }
+  const res = await info('project-dossier', { ...query, target_path: targetPath });
+  if (res?.empty) return { ok: true, empty: true, workCount: 0 };
+  return {
+    ok: Boolean(res?.ok),
+    canceled: false,
+    filePath: typeof res?.file_path === 'string' ? res.file_path : targetPath,
+    format: request.format,
+    projectId: typeof res?.project_id === 'string' ? res.project_id : request.projectId,
+    projectName: typeof res?.project_name === 'string' ? res.project_name : projectName,
+    workCount: typeof res?.work_count === 'number' ? res.work_count : 0,
+    actionCount: typeof res?.action_count === 'number' ? res.action_count : 0,
+    mentionCount: typeof res?.mention_count === 'number' ? res.mention_count : 0,
+    message: typeof res?.message === 'string' ? res.message : undefined,
+  };
 });
 }

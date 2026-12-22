@@ -24,6 +24,9 @@ import { checkRun70 } from './desktop-smoke-run70.mjs';
 import { checkRun71 } from './desktop-smoke-run71.mjs';
 import { checkRun73 } from './desktop-smoke-run73.mjs';
 import { checkRun74 } from './desktop-smoke-run74.mjs';
+import { checkRun75 } from './desktop-smoke-run75.mjs';
+import { checkRun76 } from './desktop-smoke-run76.mjs';
+import { checkRun77 } from './desktop-smoke-run77.mjs';
 import { checkRun59 } from './desktop-smoke-run59.mjs';
 
 async function waitLazyPageReady(ui) {
@@ -121,19 +124,23 @@ const run41 = process.argv.includes('--run41');
 const run42 = process.argv.includes('--run42');
 const run52 = process.argv.includes('--run52');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52 || process.argv.includes('--run59') || process.argv.includes('--run60') || process.argv.includes('--run61') || process.argv.includes('--run62') || process.argv.includes('--run63') || process.argv.includes('--run64') || process.argv.includes('--run65') || process.argv.includes('--run67') || process.argv.includes('--run69') || process.argv.includes('--run70') || process.argv.includes('--run71') || process.argv.includes('--run73') || process.argv.includes('--run74');
+const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52 || process.argv.includes('--run59') || process.argv.includes('--run60') || process.argv.includes('--run61') || process.argv.includes('--run62') || process.argv.includes('--run63') || process.argv.includes('--run64') || process.argv.includes('--run65') || process.argv.includes('--run67') || process.argv.includes('--run69') || process.argv.includes('--run70') || process.argv.includes('--run71') || process.argv.includes('--run73') || process.argv.includes('--run74') || process.argv.includes('--run75') || process.argv.includes('--run76') || process.argv.includes('--run77');
 const deadline = Date.now() + (process.argv.includes('--run53') ? 360000 : run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
   while (Date.now() < deadline) { const value = await fn(); if (value) return value; await sleep(100); }
-  throw new Error(`Timeout de 120s do harness Electron/Python${label ? ': ' + label : '.'}`);
+  const detail = typeof label === 'function' ? label() : label;
+  throw new Error(`Timeout de 120s do harness Electron/Python${detail ? ': ' + detail : '.'}`);
 }
 function launch(profile, extra = [], extraEnv = {}) {
   const env = {...process.env, LAUDA_PYTHON:python, LAUDA_PROFILE_DIR:profile, LAUDA_TEST_APP_DATA:appData, LAUDA_TEST_HIDE:'1', LAUDA_OFFLINE:'1', HF_HUB_OFFLINE:'1', PYTHONUTF8:'1', ...extraEnv};
   delete env.LAUDA_TEST_USER_DATA;
   env.LAUDA_MODELS_DIR = path.join(temporary, 'models');
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electron, [root, '--remote-debugging-port=0',...(inspect ? ['--inspect=0'] : []),...extra], {cwd:root,env,windowsHide:true,detached:process.platform !== 'win32',stdio:['ignore','pipe','pipe']});
+  const linuxCiFlags = process.platform === 'linux' && (process.env.CI || process.env.LAUDA_TEST_NO_SANDBOX === '1')
+    ? ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+    : [];
+  const child = spawn(electron, [root, '--remote-debugging-port=0',...linuxCiFlags,...(inspect ? ['--inspect=0'] : []),...extra], {cwd:root,env,windowsHide:true,detached:process.platform !== 'win32',stdio:['ignore','pipe','pipe']});
   child.stdout.resume();
   if (child.pid) process.send?.({type: 'group-start', pid: child.pid});
   child.once('exit', () => { if (process.connected) process.send?.({type: 'group-exit', pid: child.pid}); });
@@ -142,13 +149,18 @@ function launch(profile, extra = [], extraEnv = {}) {
   children.push(child); return child;
 }
 async function connect(profile, child) {
+  const checkAlive = () => { if (child.failure || child.exitCode !== null) throw new Error(String(child.failure || child.logs || child.exitCode)); };
   const port = await until(() => {
-    if (child.failure || child.exitCode !== null) throw new Error(String(child.failure || child.logs || child.exitCode));
+    checkAlive();
     try { return Number(fs.readFileSync(path.join(userData(profile),'DevToolsActivePort'),'utf8').split('\n')[0]); } catch { return null; }
-  });
-  const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`, {signal: AbortSignal.timeout(5000)})).json()).find(t => t.type === 'page' && t.url.startsWith('file:')));
+  }, 'DevToolsActivePort');
+  const target = await until(async () => {
+    checkAlive();
+    try { return (await (await fetch(`http://127.0.0.1:${port}/json`, {signal: AbortSignal.timeout(5000)})).json()).find(t => t.type === 'page' && t.url.startsWith('file:')); }
+    catch { return null; }
+  }, () => `CDP page target (${child.logs || 'no stderr'})`);
   const evaluate = await connectSocket(target.webSocketDebuggerUrl);
-  await until(() => evaluate('Boolean(window.laudaAPI && document.querySelector("button"))'));
+  await until(() => { checkAlive(); return evaluate('Boolean(window.laudaAPI && document.querySelector("button"))'); }, 'laudaAPI ready');
   return evaluate;
 }
 async function connectSocket(url) {
@@ -278,6 +290,9 @@ if (process.argv.includes('--run70')) report.run70 = await checkRun70({ temporar
 if (process.argv.includes('--run71')) report.run71 = await checkRun71({ temporary, launch, connect, terminateTree, until, python });
 if (process.argv.includes('--run73')) report.run73 = await checkRun73({ temporary, media, launch, connect, terminateTree, until, userData });
 if (process.argv.includes('--run74')) report.run74 = await checkRun74({ temporary, ffmpeg, launch, connect, terminateTree, python });
+if (process.argv.includes('--run75')) report.run75 = await checkRun75({ temporary, launch, connect, connectSocket, until });
+if (process.argv.includes('--run76')) report.run76 = await checkRun76({ temporary, media, launch, connect, terminateTree, until });
+if (process.argv.includes('--run77')) report.run77 = await checkRun77({ temporary, ffmpeg, launch, connect, connectSocket, terminateTree, until });
 if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
@@ -2856,7 +2871,7 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return el.value === ${JSON.stringify(value)};
     })()`);
-    const clickButton30 = text => ui30(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)}); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    const clickButton30 = text => ui30(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)}); if (!b || b.disabled) return false; b.click(); return true; })()`);
     const library30 = () => ui30('window.laudaAPI.getVoiceProfiles()');
     const nav30 = async (label, title) => {
       await openSection(ui30, label);
@@ -2875,14 +2890,13 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
       await wait30(() => ui30(`document.querySelector('input[aria-label="Nome da pessoa"]').value === ''`), `formulário limpo após ${name}`);
     }
     const temp30 = (await library30()).people.find(p => p.name === 'Temporário');
-    await wait30(() => setValue30('Pessoa para editar', temp30.id), 'selecionar Temporário');
-    await wait30(() => clickButton30('Excluir pessoa'), 'abrir exclusão');
+    await wait30(() => clickButton30('Excluir pessoa Temporário'), 'abrir exclusão');
     await wait30(() => ui30(`Boolean(document.querySelector('dialog[open]')?.textContent.includes('Excluir Temporário?'))`), 'diálogo de exclusão');
     const dialogFocus30 = await ui30(`document.activeElement?.textContent.trim() === 'Cancelar'`);
     await sendKey30('Escape', 'Escape', 27);
     await wait30(() => ui30(`!document.querySelector('dialog[open]')`), 'Esc fecha sem excluir');
     assert.ok((await library30()).people.some(p => p.id === temp30.id), 'Esc não pode excluir a pessoa');
-    await wait30(() => clickButton30('Excluir pessoa'), 'reabrir exclusão');
+    await wait30(() => clickButton30('Excluir pessoa Temporário'), 'reabrir exclusão');
     await wait30(() => ui30(`Boolean(document.querySelector('dialog[open]'))`), 'diálogo reaberto');
     await ui30(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Confirmar exclusão').click()`);
     await wait30(async () => !(await library30()).people.some(p => p.id === temp30.id), 'pessoa excluída');
@@ -2925,7 +2939,7 @@ with zipfile.ZipFile(job_dir / "reuniao.zip", "r") as zf:
     console.error('[run30] step 4: renomear no banco não altera o item capturado');
     await nav30('Configurações', 'Configurações');
     await openSettingsTab(ui30, 'Pessoas e Vozes');
-    await wait30(() => setValue30('Pessoa para editar', bia30.id), 'selecionar Bia');
+    await wait30(() => clickButton30('Editar pessoa Bia'), 'editar Bia');
     await wait30(() => setValue30('Nome da pessoa', 'Beatriz'), 'novo nome Beatriz');
     await wait30(() => clickButton30('Salvar pessoa'), 'salvar Beatriz');
     await wait30(async () => (await library30()).people.some(p => p.id === bia30.id && p.name === 'Beatriz'), 'Beatriz salva');
