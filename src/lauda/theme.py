@@ -26,6 +26,7 @@ PREFS_PATH = Path.home() / ".lauda" / "ui.json"
 
 #: Valores aceitos para a preferência de tema.
 THEME_CHOICES = ("auto", "claro", "escuro")
+UI_MODE_CHOICES = ("simple", "advanced")
 
 
 @dataclass(frozen=True)
@@ -113,8 +114,8 @@ DARK = Theme(
     button="#242A35",
     button_active="#2F3745",
     button_text="#E8EAF0",
-    primary="#2A8C84",
-    primary_active="#34A79D",
+    primary="#25807A",
+    primary_active="#1E6B65",
     primary_text="#FFFFFF",
     preview_bg="#12151C",
     preview_fg="#E8EAF0",
@@ -190,11 +191,25 @@ def load_value(name: str, default: Any = None) -> Any:
 
 def save_value(name: str, value: Any) -> None:
     """Guarda uma preferência sem apagar as outras chaves do arquivo."""
+    if name == "ui_mode" and value not in UI_MODE_CHOICES:
+        raise ValueError("Modo de visualização inválido")
     def patch(data):
         if not isinstance(data, dict):
             raise ValueError("Preferências inválidas")
         return {**data, name: value}
     json_store.update(PREFS_PATH, {}, patch)
+
+
+def load_ui_mode() -> str:
+    """Perfis novos ou legados começam na visualização simples."""
+    mode = load_value("ui_mode", "simple")
+    if mode not in UI_MODE_CHOICES:
+        raise ValueError("Modo de visualização inválido")
+    return str(mode)
+
+
+def save_ui_mode(mode: str) -> None:
+    save_value("ui_mode", mode)
 
 
 def load_flag(name: str, default: bool = False) -> bool:

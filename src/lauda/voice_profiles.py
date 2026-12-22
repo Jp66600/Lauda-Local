@@ -12,6 +12,8 @@ from typing import Any
 from uuid import uuid4
 
 from . import json_store, profile
+from .subtitle_preferences import normalize_subtitle_preferences
+from .voice_rhythm import observe_rhythm, rhythm_support, validate_rhythm
 
 MODEL = "speechbrain/spkrec-ecapa-voxceleb"
 DIMENSION = 192
@@ -43,8 +45,12 @@ def validate_snapshot(value: Any) -> dict:
     seen: set[str] = set()
     names: set[str] = set()
     for person in people:
-        if not isinstance(person, dict) or set(person) != {"id", "name", "embedding", "samples", "model"}:
+        if not isinstance(person, dict) or set(person) - {"subtitle_preferences", "speech_rhythm"} != {"id", "name", "embedding", "samples", "model"}:
             raise ValueError("Participante inválido")
+        if "speech_rhythm" in person:
+            validate_rhythm(person["speech_rhythm"])
+        if "subtitle_preferences" in person:
+            normalize_subtitle_preferences(person["subtitle_preferences"])
         pid, name = _text(person["id"]), _text(person["name"])
         if pid in seen or name.casefold() in names or person["model"] != MODEL:
             raise ValueError("Participante duplicado ou modelo incompatível")
@@ -121,9 +127,15 @@ def change(operation: str, payload: dict, *, path: Path | None = None) -> dict:
             if payload.get("id") and existing is None:
                 raise ValueError("Perfil/preset não encontrado; atualize a lista")
             if operation == "save-person":
-                item = {"id": item_id, "name": _text(payload.get("name")), "embedding": None, "samples": 0, "model": MODEL}
+                item: dict[str, Any] = {"id": item_id, "name": _text(payload.get("name")), "embedding": None, "samples": 0, "model": MODEL}
                 if existing:
                     item.update(embedding=existing["embedding"], samples=existing["samples"])
+                    if "speech_rhythm" in existing:
+                        item["speech_rhythm"] = copy.deepcopy(existing["speech_rhythm"])
+                    if "subtitle_preferences" in existing:
+                        item["subtitle_preferences"] = copy.deepcopy(existing["subtitle_preferences"])
+                if "subtitle_preferences" in payload:
+                    item["subtitle_preferences"] = normalize_subtitle_preferences(payload["subtitle_preferences"])
             else:
                 item = {"id": item_id, "name": _text(payload.get("name")), "person_ids": payload.get("person_ids")}
             collection[:] = [p for p in collection if p["id"] != item_id] + [item]
@@ -150,6 +162,8 @@ def change(operation: str, payload: dict, *, path: Path | None = None) -> dict:
                 weight = min(count, 20)
                 vector = normalize([a * weight + b for a, b in zip(person["embedding"], vector, strict=True)])
             person.update(embedding=vector, samples=count + 1)
+            if payload.get("observed_cps") is not None:
+                person["speech_rhythm"] = observe_rhythm(person.get("speech_rhythm"), payload["observed_cps"])
         else:
             raise ValueError("Operação de voz desconhecida")
         return validate_library(bank)
@@ -157,7 +171,7 @@ def change(operation: str, payload: dict, *, path: Path | None = None) -> dict:
     return json_store.update(path or bank_path(), _empty(), mutate)
 
 
-def match(centroids: dict[str, list[float]], preset: dict, *, confirmed: float = 0.80, suggested: float = 0.60, margin: float = 0.08) -> list[dict]:
+def match(centroids: dict[str, list[float]], preset: dict, *, confirmed: float = 0.80, suggested: float = 0.60, margin: float = 0.08, observed_rates: dict[str, float] | None = None) -> list[dict]:
     """Maximum-weight one-to-one assignment with private guest dummy columns.
 
     Similarity is a cosine score, never a calibrated probability of identity.
@@ -170,7 +184,10 @@ def match(centroids: dict[str, list[float]], preset: dict, *, confirmed: float =
     people = [p for p in preset["participants"] if p["embedding"] is not None]
     vectors = [normalize(centroids[s]) for s in speakers]
     scores = [[sum(a * b for a, b in zip(v, p["embedding"], strict=True)) for p in people] for v in vectors]
-    weights = [[score if score >= suggested else -1.0 for score in row] + [suggested - 1e-6] * len(speakers) for row in scores]
+    # At most 0.01: rhythm can break close assignments, never satisfy the acoustic
+    # score/margin checks below. Unreviewed transcriptions never train this model.
+    weights = [[score + .01 * rhythm_support(people[j], (observed_rates or {}).get(speakers[i])) if score >= suggested else -1.0
+                for j, score in enumerate(row)] + [suggested - 1e-6] * len(speakers) for i, row in enumerate(scores)]
     assigned = dict(zip(*linear_sum_assignment(weights, maximize=True), strict=True)) if speakers else {}
     result = []
     for index, speaker in enumerate(speakers):

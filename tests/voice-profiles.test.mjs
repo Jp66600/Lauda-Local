@@ -130,3 +130,31 @@ test('gestão de pessoas e presets tem nomes acessíveis, diálogo nativo e resp
   assert.ok(render(React.createElement(VoiceProfilesPanel), { running: true, activeId: 'job' }).includes('Aguarde a fila ou a operação em andamento terminar'));
   assert.ok(!render(React.createElement(VoiceProfilesPanel), { running: true, paused: true }).includes('Aguarde a fila ou a operação'));
 });
+
+
+test('preferências de legenda por pessoa atravessam IPC e snapshots sem alterar vetores nem itens da fila', () => {
+  const source = bank();
+  source.people[0].subtitle_preferences = { max_words: 4, target_cps: 17 };
+  const snapshot = meetingSnapshot(source, 'team');
+  const queue = new JobQueue(() => { throw new Error('não iniciar'); }, () => {});
+  queue.enqueue([{ ...opts(), meeting_preset: snapshot }]);
+  source.people[0].subtitle_preferences.max_words = 9;
+  assert.equal(queue.snapshot().items[0].options.meeting_preset.participants[0].subtitle_preferences.max_words, 4);
+  const payload = { operation: 'save-person', id: 'ana', name: 'Ana', subtitle_preferences: { max_words: 4 } };
+  assert.deepEqual(parseTaskPayload('voice-profiles', payload).payload.subtitle_preferences, { max_words: 4 });
+  for (const invalid of [null, [], { max_words: 0 }, { max_words: 61 }, { max_words: 1.5 }, { target_cps: Infinity }, { extra: 1 }]) {
+    assert.throws(() => parseTaskPayload('voice-profiles', { ...payload, subtitle_preferences: invalid }));
+    assert.throws(() => parseVoiceLibrary({ ...bank(), people: [{ ...person, subtitle_preferences: invalid }] }));
+  }
+  const cue = { id: 1, start: 0, end: 3, text: 'Fala de teste', speaker: 'Ana', style_override: {}, subtitle_preferences: { max_words: 2 } };
+  const edited = parseTaskPayload('edit-transcript', { data_path: path.resolve('sessao.data.json'), expected_revision: 'a'.repeat(64), subtitle_cues: [cue] });
+  assert.deepEqual(edited.payload.subtitle_cues[0].subtitle_preferences, { max_words: 2 });
+});
+
+
+test('histórico de ritmo é validado no snapshot e não pode ser injetado pelo renderer', () => {
+  const speech_rhythm = { mean_cps: 15, m2: 50, samples: 3 };
+  assert.deepEqual(parseMeetingPreset({ ...preset(), participants: [{ ...person, speech_rhythm }] }).participants[0].speech_rhythm, speech_rhythm);
+  for (const invalid of [{ ...speech_rhythm, samples: 0 }, { ...speech_rhythm, m2: -1 }, { ...speech_rhythm, mean_cps: NaN }, { ...speech_rhythm, unexpected: 1 }]) assert.throws(() => parseMeetingPreset({ ...preset(), participants: [{ ...person, speech_rhythm: invalid }] }));
+  assert.throws(() => parseTaskPayload('voice-profiles', { operation: 'save-person', id: 'ana', name: 'Ana', speech_rhythm }));
+});

@@ -114,6 +114,7 @@ def test_diarizacao_integra_rotulos_estatisticas_e_fallback(bank, tmp_path, monk
     from lauda.types import SegmentInfo
 
     _, _, preset = bank
+    preset["participants"][0]["subtitle_preferences"] = {"max_words": 3}
     options = JobOptions(input_path=tmp_path / "audio.wav", output_dir=tmp_path, diarize=True, meeting_preset=preset)
     monkeypatch.setattr(diarize, "check_readiness", lambda _: diarize.DiarizationReadiness(True, "ok", "ecapa"))
 
@@ -127,7 +128,9 @@ def test_diarizacao_integra_rotulos_estatisticas_e_fallback(bank, tmp_path, monk
     assert info.available and info.speaker_count == 2
     assert [s.speaker for s in segments] == ["Ana", "Convidado / SPEAKER_01"]
     assert info.voice_matches[0]["status"] == "confirmed"
-    monkeypatch.setattr(voices, "match", lambda *a: (_ for _ in ()).throw(ValueError("indisponível")))
+    assert segments[0].subtitle_preferences == {"max_words": 3}
+    assert segments[1].subtitle_preferences == {}
+    monkeypatch.setattr(voices, "match", lambda *a, **kwargs: (_ for _ in ()).throw(ValueError("indisponível")))
     info = diarize.diarize(options.input_path, options, segments=segments)
     assert info.available and "indisponível" in info.reason
     assert all(s.speaker.startswith("Convidado") for s in segments)

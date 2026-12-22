@@ -1,6 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import type { HistoryImportMode, HistoryImportPreview, HistoryItem } from '../types';
+import { describeWorkStatus, toneText } from '../jobOutcome';
 import { api, useDesktop, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
 import {
   formatDisplayDateTime,
@@ -73,7 +74,7 @@ export const FilesPage: React.FC = () => {
     return history.filter(
       item =>
         `${item.name} ${item.path}`.toLowerCase().includes(term) &&
-        (!warnings || item.status === 'erro' || (item.coverage !== undefined && item.coverage < 0.9)),
+        (!warnings || item.status === 'erro' || item.outcome === 'warnings' || (item.coverage !== undefined && item.coverage < 0.9)),
     );
   }, [history, deferredSearch, warnings]);
 
@@ -325,8 +326,8 @@ export const FilesPage: React.FC = () => {
                     )}
                   </td>
                   <td className="p-3">{item.coverage === undefined || item.coverage === null ? <><span aria-hidden="true">—</span><span className="sr-only">não informado</span></> : percent(item.coverage)}</td>
-                  <td className={`p-3 ${item.status === 'erro' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>
-                    {item.status === 'erro' ? 'Erro' : 'Concluído'}
+                  <td className={`p-3 ${toneText[describeWorkStatus(item).tone]}`}>
+                    {describeWorkStatus(item).label}
                   </td>
                 </tr>
               ))}

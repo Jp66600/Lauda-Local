@@ -9,6 +9,7 @@ import { MediaFileName } from './MediaFileName';
 import { createSpeakerHintRows, SpeakerHintsListEditor } from './SpeakerHintsListEditor';
 import { missingDeliveries } from '../../electron/output-plan';
 import { pickResultTarget } from '../../electron/taskbar-progress';
+import { describeItemStatus, toneText } from '../jobOutcome';
 import { captureMeeting, useVoiceLibrary } from '../voiceProfiles';
 import {
   capturedJobOptions,
@@ -23,7 +24,6 @@ import {
 } from './queueState';
 
 export const QUEUE_PAGE_SIZE = 100;
-const labels = { pending: 'Na fila', running: 'Processando', paused: 'Pausado', done: 'Concluído', error: 'Erro', cancelled: 'Cancelado' };
 const WEEKDAYS: ScheduleWeekday[] = [0, 1, 2, 3, 4, 5, 6];
 function localDateTime(date: Date) { return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
 function localClock(date: Date) { return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`; }
@@ -53,6 +53,8 @@ const QueueRow = memo<QueueRowProps>(({
   voiceLibrary, onRefreshVoices, onDragStart, onDragEnd, onMove, onDrop, onAction, onOpenResult, onOpenVideo, listRef,
 }) => {
   const movable = pendingIndex >= 0;
+  const statusView = describeItemStatus(item);
+  const transcriptionFailed = item.outcome === 'transcription_failed';
   const capturedSummary = useMemo(() => formatCapturedOptions(item.options), [item.options]);
   const deliverySummary = useMemo(() => summarizeDeliveries(item.deliveries), [item.deliveries]);
   const missingList = useMemo(() => missingDeliveries(item.deliveries), [item.deliveries]);
@@ -67,13 +69,14 @@ const QueueRow = memo<QueueRowProps>(({
     setPresetDraft(item.options.meeting_preset?.id || '');
   }, [savedHintsKey, item.options.meeting_preset?.id]);
 
-  const hasSecondaryActions = Boolean(
-    ['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'],
-  ) || Boolean(item.outputs?.zip);
+  // Sem transcrição salva não há o que reaproveitar: só reprocessar o arquivo resolve.
+  const canReuseTranscript = Boolean(
+    ['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'] && !transcriptionFailed,
+  );
+  const hasSecondaryActions = canReuseTranscript || Boolean(item.outputs?.zip);
 
   const canRetryVideo = Boolean(
-    ['done', 'error', 'cancelled'].includes(item.status) &&
-    item.outputs?.['data.json'] &&
+    canReuseTranscript &&
     item.options.output_plan?.some(e => e.content === 'video') &&
     !item.deliveries?.some(d => d.content === 'video' && d.status === 'skipped'),
   );
@@ -118,7 +121,7 @@ const QueueRow = memo<QueueRowProps>(({
     >
       <div className="flex flex-wrap items-center gap-3">
         <span aria-hidden="true" className={`w-4 shrink-0 ${movable ? 'cursor-grab text-lauda-inkSoft' : 'text-lauda-line'}`} title={movable ? 'Arraste para reordenar' : 'Arquivo fixo'}><GripVertical size={15} /></span>
-        <span className={`w-20 shrink-0 font-semibold ${item.status === 'error' ? 'text-lauda-danger' : 'text-lauda-accent'}`}>{labels[item.status]}</span>
+        <span data-testid="queue-item-status" data-tone={statusView.tone} className={`w-24 shrink-0 font-semibold ${toneText[statusView.tone]}`}>{statusView.label}</span>
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <MediaFileName name={item.name} title={item.options.input_path} truncate className="block min-w-0" />
@@ -133,7 +136,7 @@ const QueueRow = memo<QueueRowProps>(({
               </span>
             )}
           </div>
-          <p className="select-text text-lauda-inkSoft">{item.message}</p>
+          <p className={`select-text break-words ${item.status === 'error' ? 'text-lauda-danger' : 'text-lauda-inkSoft'}`}>{item.message}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -174,13 +177,13 @@ const QueueRow = memo<QueueRowProps>(({
           {['error', 'cancelled'].includes(item.status) && (
             <button
               type="button"
-              aria-label={`Retomar ${item.name}`}
+              aria-label={`${item.status === 'error' ? 'Tentar novamente' : 'Retomar'} ${item.name}`}
               title="Reenfileira com as opções capturadas originalmente e retoma pelos checkpoints salvos."
-              className={buttonClass}
+              className={item.status === 'error' ? primaryClass : buttonClass}
               disabled={saving || taskBusy}
               onClick={() => onAction(async () => { await api().enqueueJobs([capturedJobOptions(item.options)]); await api().startQueue(); })}
             >
-              <RotateCcw aria-hidden="true" size={14} />Retomar
+              <RotateCcw aria-hidden="true" size={14} />{item.status === 'error' ? 'Tentar novamente' : 'Retomar'}
             </button>
           )}
 
@@ -195,7 +198,7 @@ const QueueRow = memo<QueueRowProps>(({
                 <ChevronDown aria-hidden="true" size={12} />
               </summary>
               <div className="absolute right-0 z-20 mt-1 w-60 rounded-lg border border-lauda-line bg-lauda-paper p-1.5 shadow-lg flex flex-col gap-1">
-                {['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'] && (['resumo', 'título'] as const).map(kind => (
+                {canReuseTranscript && (['resumo', 'título'] as const).map(kind => (
                   <button
                     key={kind}
                     type="button"
@@ -211,7 +214,7 @@ const QueueRow = memo<QueueRowProps>(({
                     Repetir {kind}
                   </button>
                 ))}
-                {['done', 'error', 'cancelled'].includes(item.status) && item.outputs?.['data.json'] && missingList.length > 0 && (
+                {canReuseTranscript && missingList.length > 0 && (
                   <button
                     type="button"
                     aria-label={`Repetir saídas que faltaram de ${item.name}`}

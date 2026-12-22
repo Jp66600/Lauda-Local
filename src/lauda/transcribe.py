@@ -240,11 +240,18 @@ def transcribe_audio(
         limits=options.limits,
         models_dir=options.models_dir,
     )
+    gpu_failure = ""
     if escolha.engine == "vulkan":
         from .vulkan_asr import transcribe
 
-        # Pedido explícito: erro fica visível, sem refazer silenciosamente em CPU.
-        return transcribe(wav_path, options, escolha, progress=progress, media_duration=media_duration)
+        try:
+            return transcribe(wav_path, options, escolha, progress=progress, media_duration=media_duration)
+        except Exception as exc:
+            if options.effective_device != "auto":
+                raise
+            gpu_failure = f"ASR Vulkan falhou ({exc}); usando CPU."
+            log.warning("%s", gpu_failure)
+            options = replace(options, device="cpu")
     onnx_failure = ""
     if escolha.engine == "onnx":
         try:
@@ -268,6 +275,8 @@ def transcribe_audio(
         # The exception must be out of scope before collecting failed DML sessions.
         gc.collect()
     model, choice = load_model_with_fallback(options, progress=progress)
+    if gpu_failure:
+        choice.notes.append(gpu_failure)
     if onnx_failure:
         choice.notes.append(onnx_failure)
     try:

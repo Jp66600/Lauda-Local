@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { logExportName, readLogsSnapshotAsync, writeLogExportAsync } from '../dist/electron/logs.js';
 import { MAX_LOG_EXPORT_BYTES, parseLogExportRequest } from '../dist/electron/validation.js';
 
@@ -146,4 +149,51 @@ test('RUN-52: IPC limita bytes UTF-8 e recusa escopos, fontes e caminhos arbitr�
     { source: 'worker', scope: 'filtered', text: '😀'.repeat(MAX_LOG_EXPORT_BYTES / 4 + 1) },
   ]) assert.throws(() => parseLogExportRequest(invalid));
   assert.match(logExportName('worker', new Date(2026, 11, 21, 9, 8, 7)), /^lauda-worker-2026-12-21_09-08-07\.log$/);
+});
+
+test('RUN-66 / GI-70: LogPage expõe ações de exportação direto na toolbar sem bloco <details>', async t => {
+  fs.mkdirSync(path.join(process.cwd(), 'build'), { recursive: true });
+  const compiledDir = fs.mkdtempSync(path.join(process.cwd(), 'build', 'logpage-test-'));
+  t.after(() => fs.rmSync(compiledDir, { recursive: true, force: true }));
+  await esbuild.build({
+    entryPoints: [path.join(process.cwd(), 'src/pages/LogPage.tsx'), path.join(process.cwd(), 'src/desktop.tsx')],
+    outdir: compiledDir,
+    bundle: true,
+    splitting: true,
+    format: 'esm',
+    platform: 'node',
+    jsx: 'automatic',
+    external: ['react', 'react-dom', 'react/jsx-runtime', 'lucide-react'],
+    outExtension: { '.js': '.mjs' },
+    logLevel: 'silent',
+  });
+  const { LogPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/LogPage.mjs')).href);
+  const { Desktop, defaults } = await import(pathToFileURL(path.join(compiledDir, 'desktop.mjs')).href);
+  const html = renderToStaticMarkup(
+    React.createElement(
+      Desktop.Provider,
+      {
+        value: {
+          prefs: defaults,
+          queue: { items: [], running: false, paused: false, activeId: null, schedule: null, controlState: 'idle', controlMessage: null, stopped: false },
+          reconciliation: null,
+          task: null,
+          outputDir: path.resolve('saida'),
+          save: async () => {},
+          error: () => {},
+          notify: () => {},
+          runTask: async () => ({ ok: true }),
+          reconcileSchedule: async () => ({ status: 'ok', message: '', orphanTasks: [], checkedAt: new Date().toISOString(), canRepair: false, canKeepInApp: false, canRemoveTasks: false }),
+        },
+      },
+      React.createElement(LogPage),
+    ),
+  );
+  assert.doesNotMatch(html, /<details\b|<summary\b/i);
+  assert.match(html, />Atualizar<\/button>/);
+  assert.match(html, />Copiar<\/button>/);
+  assert.match(html, /disabled=""[^>]*title="Exporta todas as páginas da visão filtrada atual, sem números de linha\."[^>]*aria-description="Exporta todas as páginas da visão filtrada atual, sem números de linha\."[^>]*>.*Exportar filtrado<\/button>/);
+  assert.match(html, /title="Exporta o arquivo completo da fonte selecionada, sem filtros nem limite de cauda\."[^>]*aria-description="Exporta o arquivo completo da fonte selecionada, sem filtros nem limite de cauda\."[^>]*>.*Exportar completo<\/button>/);
+  assert.doesNotMatch(html, /title="Exporta o arquivo completo[^>]*disabled=""/);
+  assert.match(html, /aria-label="Abrir pasta dos logs"[^>]*>.*Abrir pasta<\/button>/);
 });

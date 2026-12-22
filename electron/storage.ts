@@ -1,7 +1,9 @@
+import { parseSubtitlePreferences } from './subtitle-preferences.js';
 import { createHash } from 'node:crypto';
 import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataTranscriptionFailure } from './job-outcome.js';
 import { parseVoiceMatches } from './voices.js';
 import { parseProjectMentions, parseProjectSnapshot } from './projects.js';
 import type { OutputDataSummary, OutputDiarizationSummary, OutputFileEntry, OutputSpeechSegment, OutputSpeechWord, OutputWork, HistoryItem } from './contracts.js';
@@ -10,6 +12,11 @@ const OUTPUT_FILE_PATTERN = /\.(txt|srt|vtt|json|docx|pdf|md|csv|mp4|mkv|zip)$/i
 
 function isOutputFile(name: string): boolean {
   return OUTPUT_FILE_PATTERN.test(name) && (!/\.(mp4|mkv)$/i.test(name) || /\.legendado\.(mp4|mkv)$/i.test(name));
+}
+
+/** Cache do Editor de vídeo (forma de onda e miniaturas) é interno, não um resultado. */
+function isInternalCacheDir(parent: string, name: string): boolean {
+  return name.toLowerCase() === 'timeline' && path.basename(parent).toLowerCase() === '.lauda';
 }
 
 function createAbortError(): Error {
@@ -39,7 +46,7 @@ export function outputFiles(root: string): OutputFileEntry[] {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const filePath = path.join(dir, entry.name);
       // Não segue links para fora da pasta de resultados.
-      if (entry.isDirectory()) visit(filePath);
+      if (entry.isDirectory()) { if (!isInternalCacheDir(dir, entry.name)) visit(filePath); }
       else if (entry.isFile() && isOutputFile(entry.name)) {
         files.push({ path: filePath, name: entry.name, type: path.extname(entry.name).slice(1), relativePath: path.relative(root, filePath) });
       }
@@ -82,7 +89,7 @@ export async function outputFilesAsync(
       if (entry.isSymbolicLink()) continue;
       const filePath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        stack.push(filePath);
+        if (!isInternalCacheDir(dir, entry.name)) stack.push(filePath);
         continue;
       }
       if (!entry.isFile() || !isOutputFile(entry.name)) continue;
@@ -182,6 +189,7 @@ export async function readOutputSummaryAsync(
               text: seg.text,
               ...(typeof seg.speaker === 'string' || seg.speaker === null ? { speaker: seg.speaker } : {}),
               ...(words.length > 0 ? { words } : {}),
+              ...(seg.subtitle_preferences ? { subtitle_preferences: parseSubtitlePreferences(seg.subtitle_preferences) } : {}),
               ...(seg.style_override ? { style_override: normalizeCueStyle(seg.style_override) } : {}),
             };
           })
@@ -321,7 +329,7 @@ export function groupOutputWorks(files: OutputFileEntry[], history: HistoryItem[
     const work = works.get(id) || { id, title: item.name, status: item.status, artifacts: [] };
     if (!work.history || item.processed_at > work.history.processed_at) {
       work.history = item; work.title = item.name || work.title;
-      work.date = item.processed_at; work.duration = item.duration_seconds; work.status = item.status;
+      work.date = item.processed_at; work.duration = item.duration_seconds; work.status = item.status; work.outcome = item.outcome;
       if (item.project_id || item.project_name) {
         work.projectId = item.project_id || null;
         work.projectName = item.project_name || null;
@@ -344,6 +352,8 @@ export async function hydrateWorkProjectsAsync(
       const raw = await fs.promises.readFile(work.dataPath, 'utf8');
       const data = JSON.parse(raw);
       if (data && typeof data === 'object') {
+        // Históricos antigos registravam "ok" mesmo sem transcrição.
+        if (dataTranscriptionFailure(data)) { work.status = 'erro'; work.outcome = 'transcription_failed'; }
         if (data.project && typeof data.project === 'object' && typeof data.project.id === 'string' && typeof data.project.name === 'string') {
           work.projectId = data.project.id;
           work.projectName = data.project.name;

@@ -1,5 +1,26 @@
 import type React from 'react';
 
+/** Reveal a target vertically in one intended scroll area, without moving ancestors.
+ * Native focus elsewhere remains safe because the outer shell uses overflow: clip.
+ */
+export function scrollWithin(
+  target: HTMLElement | null,
+  container: HTMLElement | null,
+  block: 'start' | 'nearest' = 'nearest',
+): void {
+  if (!target || !container || !container.contains(target)) return;
+  const bounds = container.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  const top = bounds.top + container.clientTop;
+  const bottom = top + container.clientHeight;
+  let delta = 0;
+  if (block === 'start') delta = rect.top - top;
+  else if (rect.top < top && rect.bottom > bottom) return;
+  else if (rect.top < top) delta = rect.height > container.clientHeight ? rect.bottom - bottom : rect.top - top;
+  else if (rect.bottom > bottom) delta = rect.height > container.clientHeight ? rect.top - top : rect.bottom - bottom;
+  if (delta) container.scrollTop += delta;
+}
+
 function plural(value: number, singular: string, pluralWord: string): string {
   return `${value} ${value === 1 ? singular : pluralWord}`;
 }

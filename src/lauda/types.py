@@ -173,6 +173,7 @@ class SegmentInfo:
     temperature: float | None = None
     subtitle_locked: bool = False
     style_override: dict[str, Any] = field(default_factory=dict)
+    subtitle_preferences: dict[str, Any] = field(default_factory=dict)
 
     @property
     def duration(self) -> float:

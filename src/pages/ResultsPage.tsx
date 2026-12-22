@@ -7,7 +7,9 @@ import { OpenFolderButton } from '../components/ActionButtons';
 import { buildMeetingMinutesMarkdown, resolveSpeakerDisplay, SUMMARY_STYLE_LABELS } from '../components/meetingMinutes';
 import { formatSpokenDuration, handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { useProjectLibrary } from '../projects';
+import { countLabel } from '../format';
 import { AskTranscriptPanel } from '../components/AskTranscriptPanel';
+import { describeWorkStatus, toneText } from '../jobOutcome';
 import { MediaFileName } from '../components/MediaFileName';
 
 const TABS = ['Visão geral e Resumo', 'Transcrição', 'Legendas', 'Arquivos e Vídeo'] as const;
@@ -216,9 +218,9 @@ export const ResultsPage: React.FC = () => {
     {loading && <p role="status">Lendo trabalhos...</p>}
     <div className="grid items-start gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
       <section aria-label="Trabalhos disponíveis" className={`${cardClass} max-h-[70vh] overflow-auto`}>
-        <p className="text-xs">{filtered.length} trabalhos</p>
+        <p className="text-xs">{countLabel(filtered.length, 'trabalho', 'trabalhos')}</p>
         {pages > 1 && <nav aria-label="Paginação de trabalhos" className="flex gap-2"><button className={buttonClass} disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>Anterior</button><span>{safePage + 1}/{pages}</span><button className={buttonClass} disabled={safePage === pages - 1} onClick={() => setPage(safePage + 1)}>Próxima</button></nav>}
-        {filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE).map(work => <button key={work.id} type="button" aria-pressed={selectedId === work.id} className={`${buttonClass} !block w-full text-left ${selectedId === work.id ? '!border-lauda-accent' : ''}`} onClick={() => { if (work.id === selectedId) return; if (dirty) setPendingWork(work.id); else void chooseWork(work.id); }}><strong className="block break-words"><MediaFileName name={work.title} /></strong><span className="block text-[11px] font-normal">{work.date ? new Date(work.date).toLocaleString('pt-BR') : 'Data não registrada'} · {work.status} · {work.artifacts.length} arquivos</span>{work.projectName && <span className="block text-[11px] font-medium text-lauda-accent">Projeto: {work.projectName}</span>}{work.duration != null && <span className="text-[11px]">{formatSpokenDuration(work.duration)}</span>}</button>)}
+        {filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE).map(work => <button key={work.id} type="button" aria-pressed={selectedId === work.id} className={`${buttonClass} !block w-full text-left ${selectedId === work.id ? '!border-lauda-accent' : ''}`} onClick={() => { if (work.id === selectedId) return; if (dirty) setPendingWork(work.id); else void chooseWork(work.id); }}><strong className="block break-words"><MediaFileName name={work.title} /></strong><span className="block text-[11px] font-normal">{work.date ? new Date(work.date).toLocaleString('pt-BR') : 'Data não registrada'} · <span className={toneText[describeWorkStatus(work).tone]}>{describeWorkStatus(work).label}</span> · {countLabel(work.artifacts.length, 'arquivo', 'arquivos')}</span>{work.projectName && <span className="block text-[11px] font-medium text-lauda-accent">Projeto: {work.projectName}</span>}{work.duration != null && <span className="text-[11px]">{formatSpokenDuration(work.duration)}</span>}</button>)}
         {!loading && !filtered.length && <div className="space-y-2 rounded-lg bg-lauda-surface p-4 text-center text-xs text-lauda-inkSoft">
           <FileText aria-hidden="true" className="mx-auto text-lauda-accent" />
           <p>{works.length ? 'Nenhum trabalho corresponde aos filtros.' : 'Nenhum trabalho nesta pasta de saída.'}</p>
@@ -231,7 +233,7 @@ export const ResultsPage: React.FC = () => {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-lg font-bold"><MediaFileName name={summary?.title || selected.title} className="font-bold" /></h2>
-            <p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · {selected.status}{(summary?.project?.name || selected.projectName) ? ` · Projeto: ${summary?.project?.name || selected.projectName}` : ''}</p>
+            <p className="text-xs text-lauda-inkSoft">{summary?.duration != null ? formatSpokenDuration(summary.duration) : selected.duration != null ? formatSpokenDuration(selected.duration) : 'Duração não registrada'} · <span className={`font-semibold ${toneText[describeWorkStatus(selected).tone]}`}>{describeWorkStatus(selected).label}</span>{(summary?.project?.name || selected.projectName) ? ` · Projeto: ${summary?.project?.name || selected.projectName}` : ''}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -290,7 +292,7 @@ export const ResultsPage: React.FC = () => {
         {selected.dataPath && <AskTranscriptPanel dataPath={selected.dataPath} onSeek={seconds => { setTab(1); setSeekRequest({ seconds, token: performance.now() }); }} />}
         {[0,1,2,3].map(index => <section key={`${selected.id}-${index}`} id={`${scanKey}-panel-${index}`} role="tabpanel" aria-labelledby={`${scanKey}-tab-${index}`} hidden={tab !== index}>
           {index === 0 && <div className="space-y-4">
-            {selected.history?.detail && <p role="status">{selected.history.detail}</p>}
+            {selected.history?.detail && <p role="status" className={describeWorkStatus(selected).tone === 'danger' ? 'text-lauda-danger' : undefined}>{selected.history.detail}</p>}
             {summary?.warnings?.map((warning,i) => <p role="status" key={i}>{warning}</p>)}
             <section className={cardClass}>
               <div className="flex flex-wrap items-center justify-between gap-2">

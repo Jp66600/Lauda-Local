@@ -1,3 +1,4 @@
+import { formatGb } from './format';
 import type { AsrCompatibilityReport, AsrModelCompatibility, OllamaRecommendations } from './types';
 
 export interface OllamaFitEvaluation {
@@ -8,6 +9,19 @@ export interface OllamaFitEvaluation {
 }
 
 const SIZE_TAG_RE = /:(\d+(?:\.\d+)?)b\b/i;
+
+export function describeHardwareAcceleration(compat: AsrCompatibilityReport | undefined): { label: string; note: string } {
+  if (!compat) return { label: 'Aceleração ainda não verificada', note: 'Atualize o diagnóstico para consultar os motores disponíveis.' };
+  if (compat.has_cuda) return { label: 'CUDA disponível', note: 'O modo Automático usa CUDA na NVIDIA, respeitando os limites de memória.' };
+  if (compat.gpu_vendor === 'amd' || compat.gpu_vendor === 'intel') {
+    const ready = compat.models.some(model => model.vulkan_installed && model.vulkan_supported);
+    return {
+      label: compat.vulkan_available ? (ready ? 'Vulkan disponível · pesos instalados' : 'Vulkan disponível · faltam pesos') : 'Vulkan compatível · preparar motor',
+      note: 'Vulkan é o caminho recomendado para AMD/Intel. O modo Automático usa os modelos preparados que cabem na memória da placa; Somente CPU e os limites de GPU continuam valendo. A aceleração é confirmada ao transcrever.',
+    };
+  }
+  return { label: 'Transcrição na CPU', note: 'O processador está disponível para transcrever sem aceleração de vídeo.' };
+}
 
 export function asrBadgeClass(expectedDevice: AsrModelCompatibility['expected_device'], state?: AsrModelCompatibility['gpu_state']): string {
   if (state === 'setup_required') return 'border-amber-600/40 bg-amber-500/10 text-amber-800 dark:text-amber-300';
@@ -62,7 +76,7 @@ export function evaluateOllamaModelFit(
   if (cpuOnly || recs.vram_gb == null) {
     const warning =
       recs.endpoint_local && recs.ram_gb != null && runtimeGb > recs.ram_gb * 0.65
-        ? `Pesado para ${recs.ram_gb.toFixed(1)} GB de RAM na CPU (~${sizeGb.toFixed(1)} GB em disco; ~${runtimeGb.toFixed(1)} GB em uso) — pode ficar lento ou pressionar a memória.`
+        ? `Pesado para ${formatGb(recs.ram_gb)} de RAM na CPU (~${formatGb(sizeGb)} em disco; ~${formatGb(runtimeGb)} em uso) — pode ficar lento ou pressionar a memória.`
         : '';
     return { fit: 'CPU', warning, sizeGb, runtimeGb };
   }
@@ -73,9 +87,9 @@ export function evaluateOllamaModelFit(
 
   let warning = '';
   if (recs.endpoint_local) {
-    warning = `Excede os ${recs.vram_gb.toFixed(1)} GB de VRAM detectados (~${sizeGb.toFixed(1)} GB pesos / ~${runtimeGb.toFixed(1)} GB com contexto) e vai dividir carga com CPU/RAM ou ficar lento.`;
+    warning = `Excede os ${formatGb(recs.vram_gb)} de VRAM detectados (~${formatGb(sizeGb)} pesos / ~${formatGb(runtimeGb)} com contexto) e vai dividir carga com CPU/RAM ou ficar lento.`;
     if (recs.ram_gb != null && runtimeGb > recs.vram_gb + recs.ram_gb * 0.55) {
-      warning += ` Também pressiona os ${recs.ram_gb.toFixed(1)} GB de RAM.`;
+      warning += ` Também pressiona os ${formatGb(recs.ram_gb)} de RAM.`;
     }
   }
   return { fit: 'Misto GPU+RAM', warning, sizeGb, runtimeGb };

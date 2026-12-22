@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme, clipboard, powerMonitor, Notification } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, nativeTheme, clipboard, powerMonitor, Notification, screen, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -26,7 +26,9 @@ import { readJson as readStoredJson, writeJson as writeStoredJson, updateJson as
 import { backendConsumer } from './backend-events.js';
 import { logMainError } from './error-log.js';
 import { terminateTree, terminateTreeSync } from './process-tree.js';
-import { resolveProfileDir, resolveProfileUserDataDir, shouldTriggerScheduleOnSecondInstance } from './profile-instance.js';
+import { extractLaunchMediaArgs, resolveProfileDir, resolveProfileUserDataDir, shouldTriggerScheduleOnSecondInstance } from './profile-instance.js';
+import { DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, resolveWindowBounds, sanitizeWindowState, type WindowBounds } from './window-state.js';
+import { buildTrayMenuState, shouldMinimizeToTrayOnClose } from './tray-state.js';
 import { resolveBackendCommand, resolveBackendEnv } from './backend-command.js';
 import { QueuePersistence } from './queue-persistence.js';
 import {
@@ -77,6 +79,7 @@ const APP_ROOT = app.isPackaged ? app.getAppPath() : SOURCE_ROOT;
 const ROOT_DIR = app.isPackaged ? path.dirname(process.execPath) : SOURCE_ROOT;
 const USER_DIR = resolveProfileDir(process.argv, process.env, os.homedir());
 const PREFS_PATH = path.join(USER_DIR, 'ui.json');
+const WINDOW_STATE_PATH = path.join(USER_DIR, 'window-state.json');
 const QUEUE_PATH = path.join(USER_DIR, 'electron-queue.json');
 const HISTORY_PATH = path.join(USER_DIR, 'history.json');
 const CHECKPOINTS_DIR = path.join(USER_DIR, 'checkpoints');
@@ -85,6 +88,9 @@ const OUTPUT_DIR = path.join(app.getPath('documents'), 'Lauda-Transcrições');
 const DEV_URL = !app.isPackaged && process.argv.includes('--dev') ? 'http://localhost:5173' : undefined;
 if (process.env.LAUDA_TEST_APP_DATA) app.setPath('appData', process.env.LAUDA_TEST_APP_DATA);
 app.setPath('userData', resolveProfileUserDataDir(app.getPath('appData'), USER_DIR, process.env.LAUDA_TEST_USER_DATA));
+
+// Controles nativos (datas, horas) seguem o idioma do app, não o do Windows.
+app.commandLine.appendSwitch('lang', 'pt-BR');
 
 const ownInstance = app.requestSingleInstanceLock({ profileDir: USER_DIR });
 if (!ownInstance) {
@@ -95,6 +101,12 @@ if (!ownInstance) {
 
 function startPrimaryInstance() {
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let forceQuitRequested = false;
+let rendererMediaReady = false;
+let pendingLaunchMedia: string[] = [];
+let normalWindowBounds: { x?: number; y?: number; width: number; height: number } | null = null;
+let windowStateSaveTimer: NodeJS.Timeout | null = null;
 let videoEditorDirty = false;
 let storageIssueCursor = 0;
 function reportMainError(label: string, error: unknown) {
@@ -173,7 +185,7 @@ function resolveVisibleJobFolder(outputs?: Record<string, string>, deliveries?: 
 function prefs(): Preferences {
   const saved = readJson(PREFS_PATH, {});
   parsePreferences(saved, { allowLegacyDiskKeys: true });
-  const merged = mergePrefs({ theme: 'auto', notify_on_complete: true, limits: DEFAULT_LIMITS, download_limits: DEFAULT_DOWNLOAD_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
+  const merged = mergePrefs({ ui_mode: 'simple', theme: 'auto', notify_on_complete: true, minimize_to_tray: false, limits: DEFAULT_LIMITS, download_limits: DEFAULT_DOWNLOAD_LIMITS, history_max_entries: 60, options: { output_dir: OUTPUT_DIR } }, saved);
   if (!hasExplicitOutputConfig(merged.options)) {
     merged.options = {
       ...merged.options,
@@ -193,10 +205,11 @@ function savePrefs(patch: Partial<Preferences>) {
   const cleanPatch = parsePreferences(patch, { allowLegacyDiskKeys: false });
   updateJson(PREFS_PATH, {}, saved => {
     parsePreferences(saved, { allowLegacyDiskKeys: true });
-    const merged = mergePrefs(mergePrefs({ theme:'auto', notify_on_complete: true, limits:DEFAULT_LIMITS, download_limits:DEFAULT_DOWNLOAD_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
+    const merged = mergePrefs(mergePrefs({ ui_mode:'simple', theme:'auto', notify_on_complete: true, minimize_to_tray: false, limits:DEFAULT_LIMITS, download_limits:DEFAULT_DOWNLOAD_LIMITS, options:{output_dir:OUTPUT_DIR} }, saved), cleanPatch);
     if (cleanPatch.options?.ollama_host === '') delete merged.options.ollama_host;
     return merged;
   });
+  syncTrayState();
   return true;
 }
 function send(channel: string, value: unknown) { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value); }
@@ -367,7 +380,7 @@ function maybeNotifyJobFinished(itemName: string, itemSnapshot: QueueItem | unde
 const queuePersistence = new QueuePersistence({
   write: store => writeJson(QUEUE_PATH, store),
   getStore: () => queue.persisted(),
-  emitUi: state => { send('queue-changed', state); syncWindowProgressBar(state); },
+  emitUi: state => { send('queue-changed', state); syncWindowProgressBar(state); syncTrayState(); },
   onError: error => reportMainError('Falha ao salvar fila', error),
 });
 const queue = new JobQueue((options, event) => {
@@ -394,6 +407,7 @@ const queue = new JobQueue((options, event) => {
     backupLegacyQueue = false;
   }
   syncWindowProgressBar(state);
+  syncTrayState();
   queuePersistence.handleChange(state, meta);
   const oldTask = previousSchedule?.taskName;
   const taskChanged = Boolean(oldTask && (previousSchedule!.id !== state.schedule?.id || !state.schedule?.launchWhenClosed || oldTask !== state.schedule?.taskName));
@@ -425,7 +439,7 @@ const watchFolders = new WatchFolders(path.join(USER_DIR, 'watch-folders.json'),
   canEnqueue: () => !startupFailure && !maintenance && !schedulingEdit && !quitAfterWork,
   start: () => queue.startFromWatchFolder(),
   audit: message => logMainError(MAIN_LOG_PATH, 'Pasta monitorada', message),
-  changed: status => send('watch-folders-changed', status),
+  changed: status => { send('watch-folders-changed', status); syncTrayState(); },
 });
 function publishReconciliation(next: ScheduleReconciliation, logFailure = true): ScheduleReconciliation {
   scheduleReconciliation = next;
@@ -520,13 +534,13 @@ function idle() { if (queue.busy || (queue.snapshot().running && !queue.snapshot
 function handle(channel: string, fn: (...args: any[]) => any) {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: any[]) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Origem IPC não autorizada.');
-    if (startupFailure && !/^(get-|read-|open-|reveal-path|copy-text|select-|list-|preview-|global-search)/.test(channel)) throw new Error(startupFailure);
+    if (startupFailure && !/^(get-|read-|open-|reveal-path|copy-text|select-|list-|preview-|global-search|consume-launch-media)/.test(channel)) throw new Error(startupFailure);
     try { return await fn(...args); }
     catch (error) { reportMainError(`IPC ${channel}`, error); throw error; }
   });
 }
 function absolute(value: unknown): string { return parseAbsolutePath(value); }
-async function collectMedia(paths: string[]): Promise<string[]> {
+async function collectMedia(paths: string[], { requireMediaExtension = false } = {}): Promise<string[]> {
   const validated = parseMediaPaths(paths);
   const results = new Set<string>();
   async function visit(entry: string, explicit = false) {
@@ -534,10 +548,45 @@ async function collectMedia(paths: string[]): Promise<string[]> {
     if (stat.isSymbolicLink()) return;
     if (stat.isDirectory()) {
       for (const child of await fs.promises.readdir(file)) await visit(path.join(file, child));
-    } else if (stat.isFile() && (explicit || mediaSuffixes.has(path.extname(file).toLowerCase()))) results.add(file);
+    } else if (stat.isFile() && ((explicit && !requireMediaExtension) || mediaSuffixes.has(path.extname(file).toLowerCase()))) results.add(file);
   }
   for (const entry of validated) await visit(entry, true);
   return [...results].sort();
+}
+let initialLaunchMediaPromise: Promise<void> = Promise.resolve();
+async function handleLaunchMedia(argv: readonly string[], workingDirectory?: string, additionalData?: unknown) {
+  const candidates = extractLaunchMediaArgs({
+    argv,
+    workingDirectory,
+    isPackaged: app.isPackaged,
+    appRoot: APP_ROOT,
+    sourceRoot: SOURCE_ROOT,
+    currentProfileDir: USER_DIR,
+    additionalData,
+  });
+  if (candidates.length === 0) return;
+  const existing: string[] = [];
+  for (const candidate of candidates) {
+    try {
+      const stat = await fs.promises.lstat(candidate);
+      if (!stat.isSymbolicLink() && (stat.isFile() || stat.isDirectory())) existing.push(candidate);
+    } catch {
+      // Ignore nonexistent CLI paths.
+    }
+  }
+  const found = existing.length > 0 ? await collectMedia(existing, { requireMediaExtension: true }) : [];
+  if (found.length === 0) {
+    const message = 'Nenhum arquivo de áudio ou vídeo suportado foi encontrado nos caminhos informados.';
+    if (rendererMediaReady && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isCrashed()) {
+      send('queue-error', message);
+    }
+    return;
+  }
+  if (rendererMediaReady && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isCrashed()) {
+    send('open-media-paths', found);
+  } else {
+    pendingLaunchMedia = [...new Set([...pendingLaunchMedia, ...found])];
+  }
 }
 async function info(action: string, overrides: Record<string, any> = {}) {
   let value: any = null;
@@ -569,6 +618,7 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
       const workFolder = resolveVisibleJobFolder({ 'data.json': dataPath })!;
       payload = {
         ...options,
+        data_path: dataPath,
         source_path: mediaPath,
         target_path: path.join(typeof output_dir === 'string' ? output_dir : path.join(workFolder, 'Clipes'), String(name)),
       };
@@ -693,14 +743,148 @@ async function task(rawAction: TaskAction, rawPayload: Record<string, unknown>):
     }
     return taskWorker?.cancelled ? { ok: false, cancelled: true, message: action === 'ask-transcript' ? 'Consulta cancelada; parada no servidor não confirmada.' : 'Operação cancelada.' } : result;
   } catch (error) { return taskWorker?.cancelled ? { ok: false, cancelled: true, message: 'Operação cancelada.' } : received ? result : { ok: false, error: String(error) }; }
-  finally { taskWorker = null; maintenance = false; send('task-progress', null); queue.checkSchedule(); }
+  finally { taskWorker = null; maintenance = false; send('task-progress', null); queue.checkSchedule(); syncTrayState(); }
+}
+function captureNormalBounds(win: BrowserWindow) {
+  if (win.isDestroyed() || win.isMaximized() || win.isMinimized() || win.isFullScreen()) return;
+  const bounds = win.getNormalBounds();
+  normalWindowBounds = {
+    x: bounds.x,
+    y: bounds.y,
+    width: Math.max(MIN_WINDOW_WIDTH, bounds.width),
+    height: Math.max(MIN_WINDOW_HEIGHT, bounds.height),
+  };
+}
+function buildCurrentWindowState(win: BrowserWindow): WindowBounds {
+  const maximized = win.isMaximized();
+  if (!maximized && !win.isMinimized() && !win.isFullScreen()) captureNormalBounds(win);
+  const base = normalWindowBounds ?? sanitizeWindowState(win.getNormalBounds());
+  return {
+    ...(base.x !== undefined && base.y !== undefined ? { x: base.x, y: base.y } : {}),
+    width: Math.max(MIN_WINDOW_WIDTH, base.width),
+    height: Math.max(MIN_WINDOW_HEIGHT, base.height),
+    maximized,
+  };
+}
+function flushWindowState(win: BrowserWindow | null = mainWindow) {
+  if (windowStateSaveTimer) {
+    clearTimeout(windowStateSaveTimer);
+    windowStateSaveTimer = null;
+  }
+  if (!win || win.isDestroyed()) return;
+  try { writeJson(WINDOW_STATE_PATH, buildCurrentWindowState(win)); }
+  catch (error) { reportMainError('Falha ao salvar estado da janela', error); }
+}
+function scheduleWindowStateSave() {
+  if (windowStateSaveTimer) clearTimeout(windowStateSaveTimer);
+  windowStateSaveTimer = setTimeout(() => {
+    windowStateSaveTimer = null;
+    flushWindowState();
+  }, 250);
+  windowStateSaveTimer.unref();
+}
+function restoreWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (process.env.LAUDA_TEST_HIDE !== '1') {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  }
+}
+function destroyTray() {
+  if (!tray) return;
+  tray.destroy();
+  tray = null;
+}
+function requestQuitFromTray() {
+  forceQuitRequested = true;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const needsConfirm = maintenance || schedulingEdit || queue.busy || (videoEditorDirty && !mainWindow.webContents.isCrashed());
+    if (needsConfirm) restoreWindow();
+    mainWindow.close();
+    return;
+  }
+  app.quit();
+}
+function ensureTray() {
+  if (tray) return;
+  const iconPath = path.join(APP_ROOT, 'assets', 'lauda.ico');
+  const icon = nativeImage.createFromPath(iconPath);
+  tray = new Tray(icon.isEmpty() ? iconPath : icon);
+  tray.on('click', () => restoreWindow());
+  tray.on('double-click', () => restoreWindow());
+}
+function syncTrayState() {
+  let minimizeToTray = false;
+  try { minimizeToTray = prefs().minimize_to_tray === true; }
+  catch { minimizeToTray = false; }
+  if (!minimizeToTray) {
+    destroyTray();
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible() && process.env.LAUDA_TEST_HIDE !== '1') {
+      restoreWindow();
+    }
+    return;
+  }
+  if (!app.isReady()) return;
+  ensureTray();
+  if (!tray) return;
+  const menuState = buildTrayMenuState(queue.snapshot(), watchFolders.snapshot());
+  tray.setToolTip(menuState.tooltip);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Abrir Lauda', click: () => restoreWindow() },
+    { type: 'separator' },
+    { label: menuState.statusLabel, enabled: false },
+    {
+      label: menuState.toggleLabel,
+      enabled: menuState.toggleAction !== null && !maintenance && !schedulingEdit,
+      click: () => {
+        try {
+          if (menuState.toggleAction === 'pause') {
+            if (!schedulingEdit) queue.pauseQueue();
+          } else if (menuState.toggleAction === 'resume') {
+            if (!maintenance && !schedulingEdit) queue.start();
+          }
+        } catch (error) {
+          reportMainError('Ação da bandeja', error);
+        } finally {
+          syncTrayState();
+        }
+      },
+    },
+    { type: 'separator' },
+    { label: 'Sair', click: () => requestQuitFromTray() },
+  ]));
 }
 function createWindow() {
-  mainWindow = new BrowserWindow({ show: process.env.LAUDA_TEST_HIDE !== '1', width: 1280, height: 860, minWidth: 960, minHeight: 680, title: 'Lauda Local', autoHideMenuBar: true,
+  let savedWindow: unknown = null;
+  try { savedWindow = readJson(WINDOW_STATE_PATH, null); } catch { savedWindow = null; }
+  const allWorkAreas = screen.getAllDisplays().map(d => d.workArea);
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const rawState = sanitizeWindowState(savedWindow);
+  const matchedWorkArea = rawState.x !== undefined && rawState.y !== undefined
+    ? screen.getDisplayMatching({ x: rawState.x, y: rawState.y, width: rawState.width, height: rawState.height }).workArea
+    : undefined;
+  const bounds = resolveWindowBounds(savedWindow, allWorkAreas, primaryWorkArea, matchedWorkArea);
+  const showWindow = process.env.LAUDA_TEST_HIDE !== '1';
+  mainWindow = new BrowserWindow({ show: showWindow, width: bounds.width, height: bounds.height,
+    ...(bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
+    minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT, title: 'Lauda Local', autoHideMenuBar: true,
     icon: path.join(APP_ROOT, 'assets', 'lauda.ico'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1218' : '#F4F6FA',
     webPreferences: { preload: path.join(APP_ROOT, 'dist/electron/preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  normalWindowBounds = bounds.x !== undefined && bounds.y !== undefined
+    ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
+    : { width: bounds.width, height: bounds.height };
+  captureNormalBounds(mainWindow);
+  if (bounds.maximized && showWindow) mainWindow.maximize();
+  mainWindow.on('resize', () => { if (!mainWindow || mainWindow.isDestroyed()) return; captureNormalBounds(mainWindow); scheduleWindowStateSave(); });
+  mainWindow.on('move', () => { if (!mainWindow || mainWindow.isDestroyed()) return; captureNormalBounds(mainWindow); scheduleWindowStateSave(); });
+  mainWindow.on('maximize', () => { if (!mainWindow || mainWindow.isDestroyed()) return; scheduleWindowStateSave(); });
+  mainWindow.on('unmaximize', () => { if (!mainWindow || mainWindow.isDestroyed()) return; captureNormalBounds(mainWindow); scheduleWindowStateSave(); });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit') return;
@@ -710,32 +894,46 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   mainWindow.on('close', event => {
+    flushWindowState(mainWindow);
     if (quitAfterWork) {
       if (queue.busy) event.preventDefault();
       return;
     }
+    let minimizeToTray = false;
+    try { minimizeToTray = prefs().minimize_to_tray === true; } catch { minimizeToTray = false; }
+    if (shouldMinimizeToTrayOnClose({
+      minimizeToTray,
+      forceQuit: forceQuitRequested,
+      quitAfterWork,
+      queue: queue.snapshot(),
+      watchFolders: watchFolders.snapshot(),
+    })) {
+      event.preventDefault();
+      ensureTray();
+      syncTrayState();
+      mainWindow?.hide();
+      return;
+    }
     if (maintenance || schedulingEdit || queue.busy || (videoEditorDirty && !mainWindow!.webContents.isCrashed())) {
       event.preventDefault();
+      restoreWindow();
       if (!mainWindow!.webContents.isCrashed()) {
         const snap = queue.snapshot();
         const activeName = snap.items.find(item => item.id === snap.activeId)?.name || null;
         send('confirm-close-request', { queueBusy: queue.busy, maintenance, schedulingEdit, activeName, editorDirty: videoEditorDirty });
         return;
       }
-      if (maintenance || schedulingEdit) { dialog.showMessageBoxSync(mainWindow!, { type: 'info', message: 'Aguarde a operação em andamento antes de fechar o Lauda.' }); return; }
+      if (maintenance || schedulingEdit) { forceQuitRequested = false; dialog.showMessageBoxSync(mainWindow!, { type: 'info', message: 'Aguarde a operação em andamento antes de fechar o Lauda.' }); return; }
       const answer = dialog.showMessageBoxSync(mainWindow!, { type: 'question', message: 'Há um arquivo em processamento.', detail: 'Fechar cancela o arquivo atual. A fila e os pontos de retomada serão preservados.', buttons: ['Continuar trabalhando', 'Cancelar e fechar'], defaultId: 0, cancelId: 0 });
       if (answer === 1) { quitAfterWork = true; queue.shutdown(); }
+      else { forceQuitRequested = false; }
     }
   });
-  mainWindow.on('closed', () => { cancelAllOutputScans(); videoEditorDirty = false; mainWindow = null; });
+  mainWindow.on('closed', () => { cancelAllOutputScans(); videoEditorDirty = false; rendererMediaReady = false; mainWindow = null; });
   if (DEV_URL) void mainWindow.loadURL(DEV_URL); else void mainWindow.loadFile(path.join(APP_ROOT, 'dist/renderer/index.html'));
 }
-app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
-  if (process.env.LAUDA_TEST_HIDE !== '1') {
-    mainWindow?.restore();
-    mainWindow?.show();
-    mainWindow?.focus();
-  }
+app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
+  restoreWindow();
   if (shouldTriggerScheduleOnSecondInstance({
     argv,
     currentProfileDir: USER_DIR,
@@ -745,10 +943,13 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
   })) {
     queue.checkSchedule();
   }
+  void handleLaunchMedia(argv, workingDirectory, additionalData);
 });
 void app.whenReady().then(() => {
+  initialLaunchMediaPromise = handleLaunchMedia(process.argv, process.cwd());
   createWindow();
-  if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); watchFolders.start(); }
+  syncTrayState();
+  if (!startupFailure) { queue.activateScheduling(); initialReconciliation = runReconciliation('check'); watchFolders.start(); syncTrayState(); }
   powerMonitor.on('resume', () => { if (!startupFailure) { queue.checkSchedule(); void runReconciliation('check'); } });
   powerMonitor.on('on-ac', () => { if (!startupFailure) queue.checkSchedule(); });
   powerMonitor.on('on-battery', () => { if (!startupFailure) queue.checkSchedule(); });
@@ -761,8 +962,13 @@ function haltAllWork(label: string, error: unknown) {
   send('queue-changed', queue.snapshot());
   for (const child of backendProcesses) void terminateTree(child);
 }
+app.on('before-quit', () => {
+  forceQuitRequested = true;
+  flushWindowState();
+});
 let quittingCleaned = false;
 app.on('will-quit', event => {
+  destroyTray();
   watchFolders.dispose();
   cancelAllOutputScans();
   void mediaStreamServer.close();
@@ -782,6 +988,7 @@ process.on('uncaughtException', error => haltAllWork('Exceção no processo prin
 process.on('unhandledRejection', error => haltAllWork('Rejeição no processo principal', error));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    destroyTray();
     watchFolders.dispose();
     cancelAllOutputScans();
     void mediaStreamServer.close();
@@ -805,7 +1012,14 @@ handle('select-files', async () => {
   return result.canceled ? [] : result.filePaths;
 });
 handle('select-folder', async () => { const result = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] }); return result.canceled ? null : result.filePaths[0]; });
-handle('media-from-paths', collectMedia);
+handle('media-from-paths', paths => collectMedia(paths));
+handle('consume-launch-media', async () => {
+  await initialLaunchMediaPromise;
+  rendererMediaReady = true;
+  const out = pendingLaunchMedia;
+  pendingLaunchMedia = [];
+  return out;
+});
 handle('get-media-info', readMediaInfo);
 handle('get-prefs', prefs); handle('save-prefs', savePrefs);
 handle('get-watch-folders', () => watchFolders.snapshot());
@@ -1029,9 +1243,13 @@ handle('update-job-speakers', (id, patch) => {
 });
 handle('video-editor-dirty', dirty => { videoEditorDirty = parseBoolean(dirty, 'dirty'); });
 handle('confirm-close', allowClose => {
-  if (!parseBoolean(allowClose, 'allowClose')) return;
+  if (!parseBoolean(allowClose, 'allowClose')) {
+    forceQuitRequested = false;
+    return;
+  }
   if (maintenance || schedulingEdit) return;
   videoEditorDirty = false;
+  forceQuitRequested = true;
   if (queue.busy) {
     quitAfterWork = true;
     queue.shutdown();
@@ -1050,8 +1268,45 @@ handle('global-search', async raw => {
   return info('search', { ...req, roots });
 });
 handle('get-topic-map', async raw => info('topic-map', parseTopicMapFilter(raw)));
+const timelineWorkers = new Map<string, { cancel(): void }>();
 handle('video-action', async raw => {
   const payload = parseVideoActionPayload(raw);
+  if (payload.op === 'cancel-timeline') {
+    const worker = timelineWorkers.get(String(payload.request_id));
+    worker?.cancel();
+    timelineWorkers.delete(String(payload.request_id));
+    return { ok: true };
+  }
+  if (payload.op === 'timeline-data') {
+    const id = String(payload.request_id);
+    const dataPath = String(payload.data_path);
+    if (!isKnownWorkDataPath(dataPath, collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
+    if (timelineWorkers.has(id) || timelineWorkers.size >= 2) throw new Error('Aguarde a preparação da timeline.');
+    // Reserve before awaiting filesystem IO so cancellation also covers source resolution.
+    let cancelled = false;
+    let worker: ReturnType<typeof startBackend> | undefined;
+    const reservation = { cancel: () => { cancelled = true; worker?.control('cancel'); } };
+    timelineWorkers.set(id, reservation);
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      const mediaPath = await resolveMediaSourceForData(dataPath);
+      if (cancelled) return { ok: false, cancelled: true };
+      if (!mediaPath) throw new Error('Vídeo original indisponível.');
+      let value: any;
+      worker = startBackend('video', { ...payload, media_path: mediaPath }, event => { value = event; });
+      timeout = setTimeout(() => worker?.control('cancel'), 610000);
+      await worker.done;
+      if (cancelled) return { ok: false, cancelled: true };
+      if (!value || value.t === 'error') throw new Error(value?.message || 'A timeline não respondeu.');
+      return value;
+    } catch (error) {
+      if (cancelled) return { ok: false, cancelled: true };
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      if (timelineWorkers.get(id) === reservation) timelineWorkers.delete(id);
+    }
+  }
   if (payload.op !== 'editor-frame') return info('video', payload);
   const dataPath = String(payload.data_path);
   if (!isKnownWorkDataPath(dataPath, collectKnownWorkRoots())) throw new Error('Selecione um trabalho conhecido.');
@@ -1061,7 +1316,7 @@ handle('video-action', async raw => {
 });
 handle('cancel-task', () => {
   if (taskWorker?.action === 'export-video-clip') return taskWorker.worker.requestCancel();
-  if (taskWorker && (taskWorker.action === 'start-ollama' || taskWorker.action === 'install-model' || taskWorker.action === 'pull-model' || taskWorker.action === 'map-topics' || taskWorker.action === 'ask-transcript')) {
+  if (taskWorker && (taskWorker.action === 'start-ollama' || taskWorker.action === 'install-model' || taskWorker.action === 'pull-model' || taskWorker.action === 'uninstall-model' || taskWorker.action === 'rename-job' || taskWorker.action === 'plan-migration' || taskWorker.action === 'map-topics' || taskWorker.action === 'ask-transcript')) {
     const activeWorker = taskWorker;
     activeWorker.cancelled = true;
     activeWorker.worker.requestCancel();

@@ -896,6 +896,37 @@ respeita o timeout configurado, até 300 segundos (120 por padrão). O históric
 
 ---
 
+## Tamanho da legenda por pessoa
+
+A timeline do **Editor de vídeo** reúne faixas de vídeo, áudio e legendas sob a
+mesma régua e agulha. As miniaturas e a forma de onda real são preparadas em
+segundo plano e reutilizadas de `.lauda/timeline/`, na pasta do trabalho.
+Os cabeçalhos permitem ocultar vídeo/legendas na prévia, silenciar o áudio e
+bloquear a edição. Esses controles valem para a sessão de edição; a exportação
+usa as legendas salvas. Use Ctrl + roda para ampliar até 64× sem perder o ponto
+sob o cursor. As faixas de áudio/vídeo também aceitam setas, Shift + setas e
+Home/End para posicionar a agulha. Em janelas baixas, as faixas têm rolagem interna.
+
+No **Editor de vídeo**, selecione uma fala e use **Tamanho de legenda por pessoa**
+no inspetor. Defina **Palavras máximas na tela**, aplique às falas daquela pessoa
+e use **Salvar e regerar saídas**. Por exemplo, Ana pode exibir até 4 palavras
+e Bia até 7. O texto completo é preservado e mostrado em partes, com o mesmo
+limite em SRT/VTT, vídeo legendado e clipes. O nome do falante não entra na conta.
+Sem tempos de palavras compatíveis, as divisões internas usam tempos estimados.
+
+Você pode guardar a preferência no cadastro da pessoa e reutilizá-la no editor.
+Novos trabalhos que usem essa pessoa no preset herdam o ajuste quando a voz é
+identificada. Limpar o ajuste do vídeo não altera o cadastro. CPS de referência
+de leitura fica como opção auxiliar.
+
+Amostras de transcrição revisadas alimentam também uma referência de ritmo de
+fala (média e variação), usada com influência pequena no desempate entre vozes.
+A similaridade acústica continua obrigatória; a heurística de ritmo não é uma
+probabilidade de identidade nem garantia de melhora de acurácia. Transcrever
+novamente, sem confirmar amostras, não treina automaticamente o cadastro.
+
+---
+
 ## Camada visual (vídeo)
 
 ```bash

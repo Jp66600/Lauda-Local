@@ -11,8 +11,9 @@ import logging
 import math
 import textwrap
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import groupby, pairwise
 
+from .subtitle_preferences import normalize_subtitle_preferences
 from .types import SegmentInfo, WordInfo
 
 log = logging.getLogger("lauda.cues")
@@ -276,7 +277,7 @@ def _merge_slivers(cues: list[Cue], maximo: float, max_chars: int, gap: float) -
     return resultado
 
 
-def build_cues(segments: list[SegmentInfo], density: str | None = None) -> list[Cue]:
+def _build_default_cues(segments: list[SegmentInfo], density: str | None = None, target_cps: float | None = None) -> list[Cue]:
     """Transforma os trechos da transcrição em legendas do tamanho pedido."""
     alvo = resolve_density(density)
     minimo, maximo = DENSITY_TARGETS[alvo]
@@ -312,7 +313,45 @@ def build_cues(segments: list[SegmentInfo], density: str | None = None) -> list[
         # Use a little silence after a cue without covering the next speaker.
         if index + 1 < len(partidas):
             next_start = partidas[index + 1].start
-            desired = min(maximo, max(1.0, len(cue.text) / TARGET_CPS[alvo]))
+            desired = min(maximo, max(1.0, len(cue.text) / (target_cps or TARGET_CPS[alvo])))
             cue.end = max(cue.end, min(cue.start + desired, cue.end + gap, next_start))
         readable.append(cue)
     return readable
+
+
+def split_preferred_cue(cue: Cue, max_words: int) -> list[Cue]:
+    """Hard word cap, preserving text and outer timing; use aligned word times when safe."""
+    tokens = cue.text.split()
+    if len(tokens) <= max_words:
+        return [cue]
+    words = [word for word in cue.words if word.word.strip()]
+    timed = len(words) == len(tokens) and all(word.word.strip() == token for word, token in zip(words, tokens, strict=True))
+    previous = cue.start
+    for word in words:
+        if not (math.isfinite(word.start) and math.isfinite(word.end) and previous <= word.start < word.end <= cue.end):
+            timed = False
+        previous = word.end
+    boundaries = [cue.start]
+    for index in range(max_words, len(tokens), max_words):
+        boundaries.append((words[index - 1].end + words[index].start) / 2 if timed else cue.start + cue.duration * index / len(tokens))
+    boundaries.append(cue.end)
+    return [Cue(boundaries[index], boundaries[index + 1], " ".join(tokens[offset:offset + max_words]), cue.speaker,
+                words[offset:offset + max_words] if timed else [])
+            for index, offset in enumerate(range(0, len(tokens), max_words))]
+
+
+def build_cues(segments: list[SegmentInfo], density: str | None = None) -> list[Cue]:
+    if not any(segment.subtitle_preferences for segment in segments):
+        return _build_default_cues(segments, density)
+    locked = any(segment.subtitle_locked for segment in segments)
+    result: list[Cue] = []
+    def settings(segment: SegmentInfo) -> tuple:
+        return tuple(sorted(normalize_subtitle_preferences(segment.subtitle_preferences).items()))
+    for key, run in groupby(segments, key=settings):
+        group = list(run)
+        preferences = dict(key)
+        cues = [_from_segment(s) for s in group if s.text.strip()] if locked else _build_default_cues(group, density, preferences.get("target_cps"))
+        maximum = preferences.get("max_words")
+        for cue in cues:
+            result.extend(split_preferred_cue(cue, maximum) if maximum else [cue])
+    return result

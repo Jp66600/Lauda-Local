@@ -16,7 +16,7 @@ export async function checkRun53({ temporary, launch, connect, terminateTree, un
   const before = digest(input);
   const output = path.join(temporary, 'run53-output');
   fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({
-    theme: 'claro', options: { model: 'small', device: 'auto', models_dir: path.resolve(models), auto_title: false },
+    theme: 'claro', ui_mode: 'advanced', options: { model: 'small', device: 'auto', models_dir: path.resolve(models), auto_title: false },
   }));
   const evidenceDir = path.join(process.cwd(), 'build/run53');
   fs.mkdirSync(evidenceDir, { recursive: true });
@@ -30,11 +30,8 @@ export async function checkRun53({ temporary, launch, connect, terminateTree, un
     const nav = label => ui(`[...document.querySelectorAll('aside nav button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(label)}).click()`);
     await nav('Novo trabalho');
     trace('novo trabalho');
-    await wait(`document.querySelector('[data-testid="asr-device-badge"]')?.textContent.includes('Vulkan disponível')`, 'Vulkan disponível');
-    await wait(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent === 'Usar GPU Vulkan'))`, 'ação de ativação');
-    await ui(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Usar GPU Vulkan').click()`);
-    await wait(`document.querySelector('[data-testid="asr-device-badge"]')?.textContent.endsWith('· Vulkan')`, 'GPU ativa');
-    assert.equal(await ui(`document.querySelector('[aria-label="Dispositivo da transcrição"]').value`), 'vulkan');
+    await wait(`document.querySelector('[data-testid="asr-device-badge"]')?.textContent.endsWith('· Vulkan')`, 'Automático ativa Vulkan quando motor e pesos estão prontos');
+    assert.equal(await ui(`document.querySelector('[aria-label="Dispositivo da transcrição"]').value`), 'auto');
 
     const options = { input_path: input, output_dir: output, models_dir: path.resolve(models), model: 'small',
       device: 'vulkan', language: 'pt', beam_size: 1, cpu_threads: 6, word_timestamps: true,

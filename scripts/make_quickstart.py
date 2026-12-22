@@ -312,6 +312,16 @@ def build() -> Path:
     story.append(para("No Electron, AMD/Intel podem transcrever por <b>Vulkan</b>: configure whisper.cpp, baixe a variante GGML em Modelos e Downloads e clique em <b>Usar GPU Vulkan</b>. A caixa Configurar aceleração AMD/Intel explica o passo que falta. CPU, DirectML e GGML usam pesos distintos."))
 
     # ------------------------------------------------------------- problemas --
+    story.append(Paragraph("Revisar um vídeo", SECTION))
+    story.append(para(
+        "Abra <b>Resultados → Arquivos e Vídeo → Abrir no editor de vídeo</b>. "
+        "Escolha a legenda no explorador à esquerda e ajuste texto, falante e estilo no "
+        "inspetor à direita, mantendo o vídeo e a timeline visíveis. Arraste os divisores "
+        "para redimensionar os painéis. Em <b>Tamanho de legenda por pessoa</b>, limite "
+        "as palavras da fala visíveis de cada vez e aplique às falas daquela pessoa. "
+        "O texto completo é preservado. Use <b>Salvar e regerar saídas</b> para gravar a revisão "
+        "ou selecione legendas consecutivas e use <b>Exportar clipe deste trecho</b>."
+    ))
     story.append(Paragraph("Se algo não sair como esperado", SECTION))
     story.append(para(
         "No desktop Electron, abra <b>Logs</b> para buscar ou filtrar mensagens. "

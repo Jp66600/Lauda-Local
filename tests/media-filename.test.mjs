@@ -121,7 +121,7 @@ function extractVar(block, name) {
 test('GI-52: token --lauda-media-name atende WCAG AA (>= 4.5:1), forced-colors e é distinto nos temas claro e escuro', () => {
   const css = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
   const tw = fs.readFileSync(path.join(root, 'tailwind.config.js'), 'utf8');
-  assert.match(tw, /media:\s*'var\(--lauda-media-name\)'/);
+  assert.match(tw, /media:\s*themeColor\('--lauda-media-name'\)/);
   assert.match(css, /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*--lauda-media-name:\s*LinkText\s*;/);
 
   const lightBlock = extractCssBlock(css, /:root\s*\{([\s\S]*?)\n\}/);
@@ -338,4 +338,16 @@ test('GI-52: FileTabsViewer, MediaSyncPlayer, JobPage, ResultsPage, FilesPage, V
     const html = renderWithDesktop(element);
     assert.ok(html.length > 0);
   }
+});
+
+test('Tema: cores lauda geram variações translúcidas e continuam opacas sem modificador', async () => {
+  const { default: postcss } = await import('postcss');
+  const { default: tailwind } = await import('tailwindcss');
+  const { default: config } = await import('../tailwind.config.js');
+  const raw = 'bg-lauda-accent/15 border-lauda-line/60 bg-lauda-danger/10 bg-lauda-paper';
+  const { css } = await postcss([tailwind({ ...config, content: [{ raw }] })]).process('@tailwind utilities;', { from: undefined });
+  assert.match(css, /\.bg-lauda-accent\\\/15\s*\{[^}]*var\(--lauda-accent\) calc\(0\.15 \* 100%\)/);
+  assert.match(css, /\.border-lauda-line\\\/60\s*\{[^}]*calc\(0\.6 \* 100%\)/);
+  assert.match(css, /\.bg-lauda-danger\\\/10\s*\{/);
+  assert.match(css, /\.bg-lauda-paper\s*\{[^}]*--tw-bg-opacity: 1;/);
 });

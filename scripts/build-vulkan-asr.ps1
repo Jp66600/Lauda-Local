@@ -27,4 +27,5 @@ New-Item -ItemType Directory -Force -Path $destination | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $buildDir 'bin\Release') -File | Where-Object {
     $_.Name -eq 'whisper-cli.exe' -or $_.Extension -eq '.dll'
 } | Copy-Item -Destination $destination -Force
+Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $destination 'LICENSE') -Force
 Write-Output "Motor Vulkan preparado em $destination. Baixe GGML explicitamente em Modelos e Downloads."

@@ -12,6 +12,15 @@ import { checkRun47 } from './desktop-smoke-run47.mjs';
 import { checkRun51 } from './desktop-smoke-run51.mjs';
 import { checkRun52 } from './desktop-smoke-run52.mjs';
 import { checkRun53 } from './desktop-smoke-run53.mjs';
+import { checkRun60 } from './desktop-smoke-run60.mjs';
+import { checkRun61 } from './desktop-smoke-run61.mjs';
+import { checkRun62 } from './desktop-smoke-run62.mjs';
+import { checkRun63 } from './desktop-smoke-run63.mjs';
+import { checkRun64 } from './desktop-smoke-run64.mjs';
+import { checkRun65 } from './desktop-smoke-run65.mjs';
+import { checkRun67 } from './desktop-smoke-run67.mjs';
+import { checkRun69 } from './desktop-smoke-run69.mjs';
+import { checkRun59 } from './desktop-smoke-run59.mjs';
 
 async function openSection(ui, label) {
   const section = { 'Relatório': 'Visão geral e Resumo', 'Transcrição': 'Transcrição', 'Legendas': 'Legendas' }[label];
@@ -45,6 +54,9 @@ import { packageElectronApp } from './package-electron.mjs';
 import { checkRun34 } from './desktop-smoke-run34.mjs';
 import { checkRun35 } from './desktop-smoke-run35.mjs';
 import { checkRun36 } from './desktop-smoke-run36.mjs';
+
+// O Simples recolhe formatos menos usados: espera o seletor e abre a lista como a pessoa faria.
+const OPEN_ALL_FORMATS = `(() => { const more = [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('Mostrar mais ') && b.textContent.includes('formato')); if (more) { more.click(); return false; } const rows = [...document.querySelectorAll('section[aria-label="Escolher saídas do trabalho"] [data-output-row]')]; return rows.length === 13 && rows.every(row => !row.hidden); })()`;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = process.env.LAUDA_SMOKE_ROOT;
 if (!temporary || path.dirname(path.resolve(temporary)) !== path.resolve(os.tmpdir()) || !path.basename(temporary).startsWith('lauda-smoke-')) {
@@ -92,7 +104,7 @@ const run41 = process.argv.includes('--run41');
 const run42 = process.argv.includes('--run42');
 const run52 = process.argv.includes('--run52');
 let diagnosticServer;
-const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52;
+const inspect = reliability || run03 || run04 || run18 || run22 || run24 || run34 || run35 || run36 || run38 || run39 || run41 || run52 || process.argv.includes('--run59') || process.argv.includes('--run60') || process.argv.includes('--run61') || process.argv.includes('--run62') || process.argv.includes('--run63') || process.argv.includes('--run64') || process.argv.includes('--run65') || process.argv.includes('--run67') || process.argv.includes('--run69');
 const deadline = Date.now() + (process.argv.includes('--run53') ? 360000 : run10 && process.env.LAUDA_OLLAMA_TEST_MODEL ? 240000 : 120000);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label = '') {
@@ -141,6 +153,7 @@ async function connectSocket(url) {
     return result.result.value;
   }
   evaluate.cdp = cdp;
+  evaluate.close = () => socket.close();
   return evaluate;
 }
 try {
@@ -236,6 +249,15 @@ if (process.argv.includes('--run47')) report.run47 = await checkRun47({ temporar
 if (process.argv.includes('--run51')) report.run51 = await checkRun51({ temporary, launch, connect, terminateTree, python });
 if (run52) report.run52 = await checkRun52({ temporary, launch, connect, connectSocket, terminateTree, until });
 if (process.argv.includes('--run53')) report.run53 = await checkRun53({ temporary, launch, connect, terminateTree, until, python });
+if (process.argv.includes('--run60')) report.run60 = await checkRun60({ temporary, media, launch, connect, connectSocket, terminateTree, until, userData });
+if (process.argv.includes('--run61')) report.run61 = await checkRun61({ temporary, media, launch, connect, connectSocket, terminateTree, until });
+if (process.argv.includes('--run62')) report.run62 = await checkRun62({ temporary, launch, connect, connectSocket, terminateTree, until, python });
+if (process.argv.includes('--run63')) report.run63 = await checkRun63({ temporary, launch, connect, connectSocket, terminateTree, until, python });
+if (process.argv.includes('--run64')) report.run64 = await checkRun64({ temporary, launch, connect, connectSocket, terminateTree, until });
+if (process.argv.includes('--run65')) report.run65 = await checkRun65({ temporary, launch, connect, connectSocket, terminateTree, until });
+if (process.argv.includes('--run67')) report.run67 = await checkRun67({ temporary, media, ffmpeg, launch, connect, connectSocket, terminateTree, until });
+if (process.argv.includes('--run69')) report.run69 = await checkRun69({ temporary, media, launch, connect, connectSocket, terminateTree, until, userData });
+if (process.argv.includes('--run59')) report.run59 = await checkRun59({ temporary, launch, connect, connectSocket, terminateTree, until });
   if (run16) {
     if (!process.env.LAUDA_CPU_TEST_MODEL || !process.env.LAUDA_CPU_TEST_MEDIA || !process.env.LAUDA_OLLAMA_TEST_MODEL) throw new Error('RUN-16 exige pesos ASR, fala e Ollama locais explícitos.');
     const model = path.resolve(process.env.LAUDA_CPU_TEST_MODEL);
@@ -3067,7 +3089,7 @@ print(json.dumps(voice_profiles.match(centroids, preset)))
     const buttonByText31 = text => ui31(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(text)}); return b ? { disabled: b.disabled } : null; })()`);
 
     console.error('[run31] step 1: preferências antigas migradas para o plano na JobPage');
-    await wait31(() => ui31(`document.body.innerText.includes('Saídas esperadas')`), 'seletor de saídas');
+    await wait31(() => ui31(OPEN_ALL_FORMATS), 'seletor de saídas');
     await wait31(async () => (await box31('Texto corrido em TXT'))?.checked, 'migração texto corrido');
     assert.deepEqual(await box31('Legendas em VTT'), { checked: true, disabled: false });
     assert.deepEqual(await box31('Laudo técnico em TXT'), { checked: false, disabled: false });
@@ -3247,7 +3269,7 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
       for (const type of ['mousePressed', 'mouseReleased']) await ui32.cdp('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
       return true;
     };
-    await wait32(() => ui32(`document.body.innerText.includes('Saídas esperadas')`), 'seletor').catch(async error => { throw new Error(`${error.message}: ${(await ui32('document.body.innerText')).slice(0, 600)}`); });
+    await wait32(() => ui32(OPEN_ALL_FORMATS), 'seletor').catch(async error => { throw new Error(`${error.message}: ${(await ui32('document.body.innerText')).slice(0, 600)}`); });
     assert.deepEqual(await box32('Falas com horários e falantes em PDF'), { checked: false, disabled: false });
     for (const fmt of ['TXT', 'MD', 'JSON', 'CSV', 'DOCX', 'PDF']) await mouse32(`input[aria-label="Falas com horários e falantes em ${fmt}"]`);
     await wait32(() => ui32(`document.body.innerText.includes('O que será gerado (7 entregas)')`), '7 entregas');
@@ -3360,11 +3382,117 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
       return true;
     };
 
-    await wait33(() => ui33(`document.body.innerText.includes('Saídas esperadas')`), 'seletor RUN-33');
+    await wait33(() => ui33(OPEN_ALL_FORMATS), 'seletor RUN-33');
     await mouse33('input[aria-label="Vídeo com legenda gravada em MP4"]');
+    await wait33(() => ui33(`Boolean([...document.querySelectorAll('summary')].find(s => s.textContent.startsWith('Personalizar estilo e prévia')))`), 'resumo de estilo visível');
+    const siblingHeightsBefore33 = await ui33(`(() => {
+      const picker = document.querySelector('section[aria-label="Escolher saídas do trabalho"]');
+      const fieldsets = [...picker.querySelectorAll('fieldset[aria-describedby]')].filter(fs => !fs.querySelector('summary'));
+      return fieldsets.map(fs => ({ legend: fs.querySelector('legend')?.textContent?.trim(), height: Math.round(fs.getBoundingClientRect().height) }));
+    })()`);
     await wait33(() => ui33(`(() => { const summary = [...document.querySelectorAll('summary')].find(s => s.textContent.startsWith('Personalizar estilo e prévia')); if (!summary) return false; if (!summary.parentElement.open) summary.click(); return true; })()`), 'expandir estilo sob demanda');
     await wait33(() => ui33(`document.body.innerText.includes('Estilo e prévia do vídeo legendado')`), 'painel de estilo visível');
     await wait33(() => ui33(`Boolean(document.querySelector('img[alt*="Prévia real"]'))`), 'prévia PNG real renderizada', 30000);
+
+    // GI-60 (RUN-56): layout em largura cheia, sem esticar cards vizinhos, sem colisões/clipping em resoluções reais e temas claro/escuro.
+    const siblingHeightsAfter33 = await ui33(`(() => {
+      const picker = document.querySelector('section[aria-label="Escolher saídas do trabalho"]');
+      const fieldsets = [...picker.querySelectorAll('fieldset[aria-describedby]')].filter(fs => !fs.querySelector('summary'));
+      return fieldsets.map(fs => ({ legend: fs.querySelector('legend')?.textContent?.trim(), height: Math.round(fs.getBoundingClientRect().height) }));
+    })()`);
+    assert.deepEqual(siblingHeightsAfter33, siblingHeightsBefore33, 'abrir estilo de vídeo não deve esticar cards vizinhos');
+
+    const checkVideoStyleGeometry = async (viewportLabel, width, height, deviceScaleFactor, themeLabel) => {
+      await ui33.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+      await sleep(120);
+      const geomAudit = await ui33(`(() => {
+        const panel = document.querySelector('section[aria-label="Estilo e prévia do vídeo legendado"]');
+        const picker = document.querySelector('section[aria-label="Escolher saídas do trabalho"]');
+        const details = panel?.closest('details');
+        if (!panel || !picker || !details) return { missing: true };
+        const pRect = panel.getBoundingClientRect();
+        const pkRect = picker.getBoundingClientRect();
+        const dRect = details.getBoundingClientRect();
+        const docOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+        const panelOverflow = panel.scrollWidth > panel.clientWidth + 1;
+        const widthRatio = pkRect.width > 0 ? pRect.width / pkRect.width : 0;
+        const detailsRatio = dRect.width > 0 ? pRect.width / dRect.width : 0;
+        const clipped = [];
+        for (const el of panel.querySelectorAll('input, select, button, label, legend')) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (r.left < pRect.left - 1 || r.right > pRect.right + 1) {
+            clipped.push({ tag: el.tagName, text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 40), left: r.left, right: r.right, pLeft: pRect.left, pRight: pRect.right });
+          }
+        }
+        const overlaps = [];
+        for (const fs of panel.querySelectorAll('fieldset')) {
+          const boxes = [];
+          for (const el of fs.querySelectorAll('label, input, select, button')) {
+            if (el.tagName === 'INPUT' && el.closest('label')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            boxes.push({ el, r, label: (el.textContent || el.getAttribute('aria-label') || el.id || el.tagName).trim().slice(0, 35) });
+          }
+          for (let i = 0; i < boxes.length; i++) {
+            for (let j = i + 1; j < boxes.length; j++) {
+              const a = boxes[i], b = boxes[j];
+              if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+              const ix = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+              const iy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+              if (ix > 2 && iy > 2) overlaps.push({ a: a.label, b: b.label, ix: Math.round(ix), iy: Math.round(iy) });
+            }
+          }
+        }
+        const frame = panel.querySelector('img[alt*="Prévia real"], svg[aria-label*="Prévia vetorial"]');
+        const fRect = frame?.getBoundingClientRect();
+        return {
+          docOverflow,
+          panelOverflow,
+          widthRatio: Number(widthRatio.toFixed(2)),
+          detailsRatio: Number(detailsRatio.toFixed(2)),
+          clipped,
+          overlaps,
+          frameWidth: fRect ? Math.round(fRect.width) : 0,
+          frameHeight: fRect ? Math.round(fRect.height) : 0,
+          isDark: document.documentElement.classList.contains('dark'),
+        };
+      })()`);
+      assert.equal(geomAudit.missing, undefined, `${viewportLabel} (${themeLabel}): painel presente`);
+      assert.equal(geomAudit.docOverflow, false, `${viewportLabel} (${themeLabel}): sem overflow horizontal global: ${JSON.stringify(geomAudit)}`);
+      assert.equal(geomAudit.panelOverflow, false, `${viewportLabel} (${themeLabel}): sem overflow interno no painel: ${JSON.stringify(geomAudit)}`);
+      assert.ok(geomAudit.detailsRatio >= 0.9, `${viewportLabel} (${themeLabel}): painel deve ocupar toda a largura do bloco expansível (${geomAudit.detailsRatio})`);
+      assert.ok(geomAudit.widthRatio >= (width < 800 ? 0.78 : 0.9), `${viewportLabel} (${themeLabel}): painel deve ocupar largura cheia (${geomAudit.widthRatio})`);
+      assert.deepEqual(geomAudit.clipped, [], `${viewportLabel} (${themeLabel}): sem cortes horizontais`);
+      assert.deepEqual(geomAudit.overlaps, [], `${viewportLabel} (${themeLabel}): sem colisões entre controles/rótulos`);
+      assert.ok(geomAudit.frameWidth >= 180 && geomAudit.frameHeight >= 100, `${viewportLabel} (${themeLabel}): quadro de prévia legível (${geomAudit.frameWidth}x${geomAudit.frameHeight})`);
+      assert.equal(geomAudit.isDark, themeLabel === 'escuro', `${viewportLabel} (${themeLabel}): tema correspondente`);
+      return geomAudit;
+    };
+
+    const layoutMatrix33 = [];
+    const firstTheme33 = await ui33(`document.documentElement.classList.contains('dark') ? 'escuro' : 'claro'`);
+    const secondTheme33 = firstTheme33 === 'escuro' ? 'claro' : 'escuro';
+    for (const [vpLabel, w, h, dsf] of [
+      ['1280x720', 1280, 720, 1],
+      ['1366x768', 1366, 768, 1],
+      ['1920x1080', 1920, 1080, 1],
+      ['zoom-640x453', 640, 453, 2],
+    ]) {
+      layoutMatrix33.push({ viewport: vpLabel, theme: firstTheme33, ...await checkVideoStyleGeometry(vpLabel, w, h, dsf, firstTheme33) });
+    }
+    await ui33(`document.querySelector('button[aria-label*="alternar tema da interface"]').click()`);
+    await wait33(() => ui33(`document.documentElement.classList.contains('dark') === ${secondTheme33 === 'escuro'}`), `tema ${secondTheme33} ativado`);
+    for (const [vpLabel, w, h, dsf] of [
+      ['1280x720', 1280, 720, 1],
+      ['1920x1080', 1920, 1080, 1],
+    ]) {
+      layoutMatrix33.push({ viewport: vpLabel, theme: secondTheme33, ...await checkVideoStyleGeometry(vpLabel, w, h, dsf, secondTheme33) });
+    }
+    await ui33(`document.querySelector('button[aria-label*="alternar tema da interface"]').click()`);
+    await wait33(() => ui33(`document.documentElement.classList.contains('dark') === ${firstTheme33 === 'escuro'}`), `tema ${firstTheme33} restaurado`);
+    await ui33.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+    await sleep(100);
 
     // Salva preset reutilizável pela UI.
     await ui33(`(() => {
@@ -3466,6 +3594,7 @@ print(json.dumps({"preset_id": preset["id"], "ana_id": ana["id"]}))
       originalUntouched: true,
       rerenderOnlyVideoAfterEdit: true,
       audioOnlyExplainedAndSkipped: true,
+      videoStyleLayoutMatrix: layoutMatrix33,
     };
   }
   console.log(JSON.stringify(report));

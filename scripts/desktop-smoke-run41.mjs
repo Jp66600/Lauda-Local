@@ -26,7 +26,7 @@ export async function checkRun41({ temporary, launch, connect, connectSocket, te
   await new Promise(resolve => ollama.listen(0, '127.0.0.1', resolve));
   const endpoint = `http://127.0.0.1:${ollama.address().port}`;
   fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({
-    theme: 'claro', ollama_model: model,
+    ui_mode: 'advanced', theme: 'claro', ollama_model: model,
     options: { output_dir: output, ollama_host: endpoint, cpu_threads: 3, asr_chunk_seconds: 60 },
   }));
   const child = launch(profile, [], { OLLAMA_HOST: endpoint });
@@ -59,9 +59,9 @@ export async function checkRun41({ temporary, launch, connect, connectSocket, te
     await ui(`document.querySelector('[role="tab"][aria-selected="true"]').focus()`);
     await ui.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
     await wait(`document.activeElement.textContent === 'Resumo e IA (Ollama)' && document.activeElement.getAttribute('aria-selected') === 'true'`, 'abas por teclado');
-    await wait(`document.querySelector('[aria-label="Diagnóstico Ollama"]')?.innerText.includes('2.00 GiB')`, 'memória de Ollama em GiB');
+    await wait(`document.querySelector('[aria-label="Diagnóstico Ollama"]')?.innerText.includes('2,00 GiB')`, 'memória de Ollama em GiB');
     const diagnosis = await ui(`document.querySelector('[aria-label="Diagnóstico Ollama"]').innerText`);
-    assert.match(diagnosis, /500\.0 MB/);
+    assert.match(diagnosis, /500,0 MB/);
     assert.match(diagnosis, /Disponível/);
     assert.doesNotMatch(diagnosis, /2147483648|500000000|fabricante/);
     const advanced = 'Parâmetros avançados de timeout / contexto / reserva';
@@ -84,7 +84,36 @@ export async function checkRun41({ temporary, launch, connect, connectSocket, te
     const fromEnvironment = await ui('window.laudaAPI.listOllamaModels()');
     assert.equal(fromEnvironment.diagnosis.endpoint.host, endpoint);
     await wait('!document.body.innerText.includes("Alterações não salvas")', 'rascunho limpo após salvar');
+    const assertSettingsSticky = async (label, allowStickyScroll = true) => {
+      const check = await ui(`(() => {
+        const main = document.getElementById('main-content');
+        const max = Math.max(0, main.scrollHeight - main.clientHeight);
+        main.scrollTop = Math.min(180, max);
+        const mainRect = main.getBoundingClientRect();
+        const sticky = document.querySelector('[data-testid="settings-sticky-header"]');
+        const sr = sticky.getBoundingClientRect();
+        const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
+        const hits = [];
+        for (const x of [mainRect.left + 8, sr.left + 40, sr.left + sr.width / 2, sr.right - 40, mainRect.left + main.clientWidth - 8]) {
+          for (const y of [mainRect.top + 2, sr.top + 4, sr.bottom - 2]) {
+            if (x <= mainRect.left || x >= mainRect.left + main.clientWidth) continue;
+            const el = document.elementFromPoint(x, y);
+            if (el && panel.contains(el)) hits.push({ x, y, tag: el.tagName });
+          }
+        }
+        const horizOverflow = main.scrollWidth > main.clientWidth + 1;
+        return { scrollTop: main.scrollTop, mainTop: Math.round(mainRect.top), stickyTop: Math.round(sr.top), hits, horizOverflow };
+      })()`);
+      assert.equal(check.horizOverflow, false, `RUN-41 overflow horizontal em ${label}`);
+      assert.deepEqual(check.hits, [], `RUN-41 vazamento de conteúdo acima/atrás das abas em ${label}: ${JSON.stringify(check)}`);
+      if (allowStickyScroll && check.scrollTop >= 24) {
+        assert.ok(Math.abs(check.stickyTop - check.mainTop) <= 1, `RUN-41 lacuna acima da barra de abas em ${label}: ${JSON.stringify(check)}`);
+      }
+      await ui(`document.getElementById('main-content').scrollTop = 0`);
+    };
+    await assertSettingsSticky('Resumo e IA limpo');
     await fill('Modelo preferido', 'rascunho:1');
+    await assertSettingsSticky('Resumo e IA com rascunho');
     await click('Pessoas e Vozes', '[role="tab"]');
     assert.equal(await ui(`document.body.innerText.includes('Salvar configurações')`), false);
     await click('Ajuda');
@@ -125,17 +154,25 @@ export async function checkRun41({ temporary, launch, connect, connectSocket, te
     await wait(`document.querySelector('[aria-label="Conteúdo do registro"]')?.textContent.includes(${JSON.stringify(logText)})`, 'registro carregado');
     await click('Abrir pasta dos logs');
     await folderOpened(logs);
-    await click('Copiar registro');
+    await click('Copiar');
     await wait(notice('Copiado para a área de transferência.'), 'confirmação da cópia');
     assert.equal(await main('globalThis.run41Clipboard'), logText);
     assert.ok(await ui(`[...document.querySelectorAll('button')].some(button => button.textContent === '✓ Copiado')`));
-    await wait(`!(${notice('Copiado para a área de transferência.')}) && [...document.querySelectorAll('button')].some(button => button.textContent === 'Copiar registro')`, 'feedback volta ao estado inicial');
+    await wait(`!(${notice('Copiado para a área de transferência.')}) && [...document.querySelectorAll('button')].some(button => button.textContent === 'Copiar')`, 'feedback volta ao estado inicial');
 
     await click('Ajuda');
+    await wait(`document.body.innerText.includes('Atalhos de teclado')`, 'quadro de atalhos na Ajuda');
+    const helpText = await ui(`document.getElementById('main-content').innerText`);
+    assert.doesNotMatch(helpText, /Reunião com falantes|Legendar vídeo|pasta local, objetivo|clique em Verificar/i);
+    assert.match(helpText, /Ctrl\s*\+\s*K|Ctrl\s*K/);
+    assert.match(helpText, /Alt\s*\+\s*↑|Alt\s*↑/);
+    await fill('Filtrar tópicos e atalhos', 'Vulkan');
+    await wait(`document.getElementById('main-content')?.querySelector('[role="status"]')?.textContent.includes('encontrad')`, 'filtro na Ajuda');
+    await click('Limpar filtro');
     await click('Como transcrever uma reunião', 'summary');
     await click('Abrir Novo trabalho');
     assert.equal(await ui('document.title'), 'Novo trabalho — Lauda Local');
-    return { status: 'aprovado', settingsPersisted: true, keyboardTabs: true, hostReset: true, humanMemoryUnits: true, folderTargets: true, copyAndToastReset: true, taskHelp: true };
+    return { status: 'aprovado', settingsPersisted: true, keyboardTabs: true, hostReset: true, humanMemoryUnits: true, folderTargets: true, copyAndToastReset: true, taskHelp: true, helpShortcutsAndFilter: true };
   } finally {
     await terminateTree(child);
     await new Promise(resolve => ollama.close(resolve));

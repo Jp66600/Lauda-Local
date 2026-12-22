@@ -114,6 +114,7 @@ export function AskTranscriptPanel({ dataPath, onSeek }: { dataPath: string; onS
   return <aside aria-label="Pergunte à Transcrição" className="rounded-xl border border-lauda-line bg-lauda-surface/50 p-3 text-xs">
     <button type="button" className={buttonClass} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>Perguntar sobre este trabalho</button>
     <div id={panelId} hidden={!open} className="mt-3 space-y-3">
+      <p className="text-lauda-inkSoft">Usa um modelo de texto (Ollama) para ler a transcrição e responder perguntas. O modelo Whisper já transformou o áudio em texto.</p>
       <p className="break-all text-lauda-inkSoft">Modelo: {model || 'selecione abaixo'} · Endpoint: {endpoint || 'verificando destino configurado...'}. O texto dos trechos será enviado a esse endereço.</p>
       <label className="block">Modelo de texto instalado<input aria-label="Modelo para perguntas" list={modelListId} className={fieldClass} maxLength={256} value={model} disabled={pending} onChange={event => setModel(event.target.value)} /></label>
       <datalist id={modelListId}>{models.map(name => <option key={name} value={name} />)}</datalist>

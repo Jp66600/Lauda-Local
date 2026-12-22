@@ -7,6 +7,7 @@ import os
 import tempfile
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,8 @@ def render_video_clip(
             relative_cues = [
                 SegmentInfo(
                     cue.id, max(cue.start, start) - start, min(cue.end, end) - start,
-                    cue.text, cue.speaker, style_override=cue.style_override, subtitle_locked=True,
+                    cue.text, cue.speaker, style_override=cue.style_override, subtitle_locked=True, subtitle_preferences=cue.subtitle_preferences,
+                    words=[replace(word, start=word.start - start, end=word.end - start) for word in cue.words if word.start >= start and word.end <= end],
                 )
                 for cue in cues if cue.start < end and cue.end > start
             ]

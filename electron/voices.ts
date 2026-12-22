@@ -1,3 +1,4 @@
+import { parseSubtitlePreferences } from './subtitle-preferences.js';
 import path from 'node:path';
 import type { MeetingPreset, VoiceLibrary, VoiceMatch } from './contracts.js';
 
@@ -16,7 +17,12 @@ export function parseMeetingPreset(value: unknown): MeetingPreset {
   if (!Array.isArray(data.participants) || !data.participants.length || data.participants.length > 128) throw new Error('Escolha 1 a 128 participantes.');
   const ids = new Set(), names = new Set();
   for (const raw of data.participants) {
-    const p = record(raw, ['id', 'name', 'embedding', 'samples', 'model']);
+    const p = record(raw, ['id', 'name', 'embedding', 'samples', 'model', 'subtitle_preferences', 'speech_rhythm']);
+    if (p.speech_rhythm !== undefined) {
+      const rate = record(p.speech_rhythm, ['mean_cps','m2','samples']);
+      if (typeof rate.mean_cps !== 'number' || !Number.isFinite(rate.mean_cps) || rate.mean_cps < .5 || rate.mean_cps > 100 || typeof rate.m2 !== 'number' || !Number.isFinite(rate.m2) || rate.m2 < 0 || rate.m2 > 100000000 || !Number.isInteger(rate.samples) || rate.samples < 1 || rate.samples > 10000) throw new Error('Histórico de ritmo inválido.');
+    }
+    if (p.subtitle_preferences !== undefined) parseSubtitlePreferences(p.subtitle_preferences);
     const id = text(p.id), name = text(p.name).toLocaleLowerCase();
     if (ids.has(id) || names.has(name) || p.model !== model || !Number.isInteger(p.samples) || p.samples < 0 || p.samples > 10000) throw new Error('Perfil duplicado ou inválido.');
     ids.add(id); names.add(name);
@@ -48,9 +54,9 @@ export function meetingSnapshot(library: VoiceLibrary, id: string): MeetingPrese
   return parseMeetingPreset({ id: preset.id, name: preset.name, participants: bank.people.filter(p => preset.person_ids.includes(p.id)) });
 }
 export function parseVoiceTask(value: unknown): Record<string, unknown> {
-  const data = record(value, ['operation', 'id', 'name', 'person_ids', 'source_path', 'data_path', 'expected_segments', 'confirmed']);
+  const data = record(value, ['operation', 'id', 'name', 'person_ids', 'source_path', 'data_path', 'expected_segments', 'confirmed', 'subtitle_preferences']);
   const keys: Record<string, string[]> = {
-    'save-person': ['operation','id','name'], 'save-preset': ['operation','id','name','person_ids'],
+    'save-person': ['operation','id','name','subtitle_preferences'], 'save-preset': ['operation','id','name','person_ids'],
     'delete-person': ['operation','id'], 'delete-preset': ['operation','id'],
     'learn-result': ['operation','id','data_path','expected_segments','confirmed'],
     'learn-sample': ['operation','id','source_path','confirmed'],
@@ -60,6 +66,7 @@ export function parseVoiceTask(value: unknown): Record<string, unknown> {
   if (data.id !== undefined) text(data.id);
   if (!data.operation.startsWith('save-') && !data.id) throw new Error('Pessoa/preset obrigatório.');
   if (data.operation.startsWith('save-')) text(data.name);
+  if (data.subtitle_preferences !== undefined) parseSubtitlePreferences(data.subtitle_preferences);
   if (data.operation === 'save-preset' && (!Array.isArray(data.person_ids) || !data.person_ids.length || data.person_ids.length > 128 || new Set(data.person_ids).size !== data.person_ids.length)) throw new Error('Selecione participantes distintos.');
   if (data.person_ids) data.person_ids.forEach(text);
   if (data.operation.startsWith('learn-')) {

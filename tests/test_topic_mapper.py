@@ -162,6 +162,7 @@ def test_build_topic_map_agrupa_assuntos_entre_trabalhos_com_ancoras(tmp_path: P
         output_dir=out,
         ollama_host="http://127.0.0.1:1",
         ollama_topic_model="qwen3:0.6b",
+        ollama_autostart=False,
     )
     err_res = topic_mapper.build_topic_map([out], offline_opts, force=True, include_history=False)
     assert err_res["ok"] is False

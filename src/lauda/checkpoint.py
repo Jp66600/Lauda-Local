@@ -44,6 +44,10 @@ MAX_AGE_SECONDS = 7 * 24 * 3600
 #: Versão do formato: se mudar o que é salvo, invalida os pontos antigos.
 FORMAT_VERSION = 1
 
+#: Segmentação do motor Vulkan: a 1 gravava um segmento por palavra. Vale só para
+#: pontos desse motor, para não descartar transcrições boas dos demais.
+VULKAN_SEGMENTATION = 2
+
 
 def stage_index(stage: str) -> int:
     """Posição da etapa na ordem. -1 para etapa desconhecida."""
@@ -209,6 +213,7 @@ class CheckpointStore:
                 "saved_at": time.time(),
                 "wav": str(self.wav_path) if self.wav_path.exists() else None,
                 "diarize_key": diarize_key,
+                "vulkan_segmentation": VULKAN_SEGMENTATION,
                 "result": to_json_dict(result),
             }
             # Escrita atômica: um ponto de retomada pela metade é pior que nenhum.
@@ -248,6 +253,15 @@ class CheckpointStore:
             result = from_json_dict(payload["result"])
         except Exception as exc:
             log.warning("Ponto de retomada corrompido (%s); começando do zero.", exc)
+            self.clear()
+            return None
+
+        if (
+            result.processing.engine == "vulkan"
+            and result.segments
+            and payload.get("vulkan_segmentation") != VULKAN_SEGMENTATION
+        ):
+            log.info("Ponto de retomada Vulkan com um segmento por palavra; começando do zero.")
             self.clear()
             return None
 

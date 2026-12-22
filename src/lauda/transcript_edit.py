@@ -14,6 +14,7 @@ from .cues import DEFAULT_DENSITY
 from .diarize import speaker_stats
 from .report import render_plain_transcript, render_report
 from .serialize import from_json_dict, to_json_dict
+from .subtitle_preferences import normalize_subtitle_preferences
 from .subtitles import render_srt, render_vtt
 from .textstats import compute_stats
 from .types import SegmentInfo
@@ -101,7 +102,7 @@ def _replace_subtitles(raw: Any, segments: list[SegmentInfo], duration: float | 
     originals = {item.id: item for item in segments}
     updated: list[SegmentInfo] = []
     for cue in raw:
-        if not isinstance(cue, dict) or set(cue) - {"id", "start", "end", "text", "speaker", "style_override"}:
+        if not isinstance(cue, dict) or set(cue) - {"id", "start", "end", "text", "speaker", "style_override", "subtitle_preferences"}:
             raise ValueError("Legenda inválida.")
         cue_id, raw_start, raw_end = cue.get("id"), cue.get("start"), cue.get("end")
         if type(cue_id) is not int or cue_id < 0 or cue_id in used_ids:
@@ -119,10 +120,11 @@ def _replace_subtitles(raw: Any, segments: list[SegmentInfo], duration: float | 
         speaker = _normalize_speaker(cue.get("speaker"), "Falante")
         style = normalize_cue_style(cue.get("style_override", {}))
         old = originals.get(cue_id)
+        preferences = normalize_subtitle_preferences(cue.get("subtitle_preferences", old.subtitle_preferences if old else {}))
         if old is not None and (old.start, old.end, old.text) == (start, end, text):
-            updated.append(replace(old, speaker=speaker, subtitle_locked=True, style_override=style))
+            updated.append(replace(old, speaker=speaker, subtitle_locked=True, style_override=style, subtitle_preferences=preferences))
         else:
-            updated.append(SegmentInfo(cue_id, start, end, text, speaker, subtitle_locked=True, style_override=style))
+            updated.append(SegmentInfo(cue_id, start, end, text, speaker, subtitle_locked=True, style_override=style, subtitle_preferences=preferences))
         previous_end = end
         used_ids.add(cue_id)
     return updated

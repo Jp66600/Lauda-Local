@@ -56,7 +56,7 @@ write_json(data, r)`, [original, data, report]);
     const status = value => ui('document.body.innerText.includes(' + JSON.stringify(value) + ')');
 
     await click('Resultados');
-    await until(() => ui("Boolean(document.querySelector('[role=tablist]'))"));
+    await until(() => ui('[...document.querySelectorAll("button")].some(b=>b.textContent==="Arquivos e Vídeo")'));
     await click('Arquivos e Vídeo');
     await until(() => ui('Boolean(' + button('Abrir no editor de vídeo') + ')'));
     await click('Abrir no editor de vídeo');

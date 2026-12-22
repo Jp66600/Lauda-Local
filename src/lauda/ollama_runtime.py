@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from .config import JobOptions
+from .utils import format_gb
 
 if TYPE_CHECKING:
     from .hardware import HardwareInfo
@@ -86,6 +87,82 @@ def _connection_failure(exc: BaseException) -> str | None:
     return None
 
 
+def local_installed_models() -> list[dict[str, Any]]:
+    """Read-only inspection of local Ollama manifests when the daemon is stopped."""
+    raw_root = os.environ.get("OLLAMA_MODELS", "").strip()
+    models_root = Path(raw_root).expanduser() if raw_root else (Path.home() / ".ollama" / "models")
+    manifests_root = models_root / "manifests"
+    if not manifests_root.is_dir() or manifests_root.is_symlink():
+        return []
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    try:
+        resolved_root = manifests_root.resolve()
+        for path in sorted(manifests_root.rglob("*")):
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                resolved = path.resolve()
+                if not resolved.is_relative_to(resolved_root):
+                    continue
+                rel = path.relative_to(manifests_root).parts
+                if len(rel) < 3:
+                    continue
+                registry, *namespace_parts, model_name, tag = rel
+                if not model_name or not tag:
+                    continue
+                if registry == "registry.ollama.ai" and namespace_parts == ["library"]:
+                    full_name = f"{model_name}:{tag}"
+                elif registry == "registry.ollama.ai" and namespace_parts:
+                    full_name = f"{'/'.join(namespace_parts)}/{model_name}:{tag}"
+                else:
+                    prefix = "/".join([registry, *namespace_parts])
+                    full_name = f"{prefix}/{model_name}:{tag}"
+                if full_name in seen:
+                    continue
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    continue
+                total_size = 0
+                cfg = raw.get("config")
+                if isinstance(cfg, dict) and isinstance(cfg.get("size"), int | float) and cfg["size"] > 0:
+                    total_size += int(cfg["size"])
+                for layer in raw.get("layers") or []:
+                    if isinstance(layer, dict) and isinstance(layer.get("size"), int | float) and layer["size"] > 0:
+                        total_size += int(layer["size"])
+                seen.add(full_name)
+                entries.append({
+                    "name": full_name,
+                    "size": total_size or None,
+                    "modified_at": "",
+                    "details": {},
+                })
+            except (OSError, ValueError, TypeError):
+                continue
+    except OSError:
+        return []
+    return entries
+
+
+def human_unavailable_reason(options: JobOptions) -> str:
+    """Short, non-technical explanation when Ollama cannot be used."""
+    try:
+        target = endpoint(options.ollama_host)
+    except ValueError:
+        return "O endereço configurado para o servidor Ollama é inválido. Confira as opções avançadas."
+    if not target["local"]:
+        return "Não foi possível conectar ao servidor Ollama externo configurado. Confira o endereço nas opções avançadas e sua conexão."
+    if not (shutil.which("ollama") or find_local_binary()):
+        return (
+            "O Ollama não está instalado neste computador. "
+            "Instale o Ollama para usar resumos e IA local, ou continue usando apenas a transcrição."
+        )
+    return (
+        "Não foi possível abrir o Ollama automaticamente neste computador. "
+        "Tente novamente ou continue usando apenas a transcrição."
+    )
+
+
 def _service_status(info: dict, failure: str | None = None) -> None:
     local = info["endpoint"]["local"]
     binary = info.get("binary_path")
@@ -101,17 +178,27 @@ def _service_status(info: dict, failure: str | None = None) -> None:
         status = "api_error"
     host = info["endpoint"]["host"]
     parsed = urlparse(host)
+    timeout_msg = (
+        "O Ollama demorou para responder neste computador. Tente novamente em instantes ou continue usando apenas a transcrição."
+        if local
+        else "O servidor Ollama externo não respondeu a tempo. Confira a conexão e tente novamente."
+    )
+    api_error_msg = (
+        "O Ollama instalado neste computador não respondeu como esperado. Tente novamente ou continue usando apenas a transcrição."
+        if local
+        else "O servidor Ollama externo não respondeu como esperado. Confira o endereço nas opções avançadas."
+    )
     info.update({
         "status_code": status,
         "binary_found": bool(binary),
         "can_start_local": bool(status == "service_stopped" and binary and parsed.scheme == "http" and parsed.path in ("", "/")),
         "user_message": {
             "ready": "Ollama disponível. Você já pode baixar e usar modelos de resumo.",
-            "service_stopped": f"O Ollama está instalado, mas o serviço local não está rodando em {host}. Inicie o Ollama para baixar e usar modelos de resumo.",
-            "not_installed": "O Ollama não foi encontrado neste computador. Instale o Ollama para baixar modelos de resumo e IA local.",
-            "unreachable_external": f"Não foi possível conectar ao servidor Ollama externo em {host}. Confira o endereço, a rede e o firewall.",
-            "timeout": f"O servidor Ollama em {host} não respondeu a tempo. Confira o serviço, a rede e o firewall e verifique novamente.",
-            "api_error": f"O destino {host} não respondeu como uma API Ollama disponível. Confira o endereço, a versão e as permissões do servidor.",
+            "service_stopped": "Ollama instalado e pronto. Ele será aberto automaticamente quando você gerar resumos, títulos ou baixar modelos.",
+            "not_installed": "O Ollama não foi encontrado neste computador. Instale o Ollama para usar resumos e IA local, ou continue usando apenas a transcrição.",
+            "unreachable_external": "Não foi possível conectar ao servidor Ollama externo configurado. Confira o endereço nas opções avançadas e sua conexão.",
+            "timeout": timeout_msg,
+            "api_error": api_error_msg,
         }[status],
         "technical_detail": "; ".join(dict.fromkeys(info["errors"].values()))[:8192],
     })
@@ -327,7 +414,7 @@ def diagnose(options: JobOptions, *, timeout: float = 5) -> dict:
             "endpoint": {"host": options.ollama_host, "local": False, "scope": "externo"},
             "available": False, "models": [], "loaded": [], "errors": {"endpoint": str(exc)},
             "status_code": "invalid_endpoint", "binary_found": False, "binary_path": None,
-            "can_start_local": False, "user_message": "O endereço do Ollama é inválido. Informe um destino HTTP/HTTPS válido, sem credenciais.",
+            "can_start_local": False, "user_message": "O endereço do servidor Ollama configurado é inválido. Confira o campo nas opções avançadas.",
             "technical_detail": str(exc),
         }
     info: dict[str, Any] = {
@@ -379,6 +466,16 @@ def diagnose(options: JobOptions, *, timeout: float = 5) -> dict:
         "carregado" if info["loaded"] else "detectado" if info["available"] else "não verificável"
     )
     _service_status(info, failure)
+    if (
+        info["status_code"] == "service_stopped"
+        and info["endpoint"]["local"]
+        and info.get("binary_path")
+        and os.environ.get("LAUDA_SKIP_OLLAMA_DISK_SCAN") != "1"
+    ):
+        disk_models = local_installed_models()
+        if disk_models:
+            info["installed"] = {"models": disk_models}
+            info["models"] = [m["name"] for m in disk_models]
     # Diagnose only installed preferred/reserve models; never trigger a download or load.
     from .summarize import _resolve_model
 
@@ -476,18 +573,18 @@ def _model_fit(
         warning = ""
         if ram_gb is not None and runtime_gb > ram_gb * 0.65:
             warning = (
-                f"Pesado para {ram_gb:.1f} GB de RAM na CPU (~{size_gb:.1f} GB em disco; "
-                f"~{runtime_gb:.1f} GB em uso) — pode ficar lento ou pressionar a memória."
+                f"Pesado para {format_gb(ram_gb)} de RAM na CPU (~{format_gb(size_gb)} em disco; "
+                f"~{format_gb(runtime_gb)} em uso) — pode ficar lento ou pressionar a memória."
             )
         return "CPU", warning
     if runtime_gb <= vram_gb - 0.5:
         return "Cabe na VRAM", ""
     warning = (
-        f"Excede os {vram_gb:.1f} GB de VRAM detectados (~{size_gb:.1f} GB pesos / "
-        f"~{runtime_gb:.1f} GB com contexto) e vai dividir carga com CPU/RAM ou ficar lento."
+        f"Excede os {format_gb(vram_gb)} de VRAM detectados (~{format_gb(size_gb)} pesos / "
+        f"~{format_gb(runtime_gb)} com contexto) e vai dividir carga com CPU/RAM ou ficar lento."
     )
     if ram_gb is not None and runtime_gb > vram_gb + ram_gb * 0.55:
-        warning += f" Também pressiona os {ram_gb:.1f} GB de RAM."
+        warning += f" Também pressiona os {format_gb(ram_gb)} de RAM."
     return "Misto GPU+RAM", warning
 
 

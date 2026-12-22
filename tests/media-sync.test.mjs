@@ -281,6 +281,8 @@ test('RUN-42: MediaSyncPlayer e TranscriptEditor com word_timestamps mantêm ace
       }),
     ),
   );
+  assert.match(playerHtml, /data-testid="media-sync-sticky-shell"[^>]*class="[^"]*sticky[^"]*-top-6[^"]*bg-lauda-canvas/);
+  assert.doesNotMatch(playerHtml, /bg-lauda-paper\/95/);
   assert.match(playerHtml, /Player contínuo sincronizado/);
   assert.match(playerHtml, /Voltar 5 segundos/);
   assert.match(playerHtml, /Avançar 5 segundos/);

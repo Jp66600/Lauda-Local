@@ -152,7 +152,7 @@ def test_recomendacoes_ollama_rx580_cpu_e_cuda():
     )
     assert rx580_recs["recommended_model"] == "qwen3:8b"
     assert rx580_recs["current_fit"] == "Misto GPU+RAM"
-    assert "Excede os 8.0 GB de VRAM" in rx580_recs["current_warning"]
+    assert "Excede os 8,0 GB de VRAM" in rx580_recs["current_warning"]
     by = {entry["model"]: entry for entry in rx580_recs["catalog"]}
     assert by["qwen3:8b"]["fit"] == "Cabe na VRAM"
     assert by["qwen3:8b"]["recommended"] is True

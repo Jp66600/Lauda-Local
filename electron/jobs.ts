@@ -1,6 +1,7 @@
 import type { JobOptions, MeetingPreset, OutputDelivery, ProgressMeta, QueueControlState, QueueItem, QueueState, QueueSchedule, QueueScheduleOptions, QueueStore, ScheduleWaitReason, WorkerEvent } from './contracts.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { legacyFailureMessage, legacyOutcome } from './job-outcome.js';
 import { captureOutputPlan, pendingDeliveries, settleDeliveries } from './output-plan.js';
 import {
   alignStartToRecurrence,
@@ -52,6 +53,13 @@ function mergeDeliveries(current: OutputDelivery[] | undefined, incoming: Output
 function cloneSchedule(schedule: QueueSchedule | null): QueueSchedule | null {
   return schedule ? structuredClone(schedule) : null;
 }
+/** Filas gravadas antes do desfecho explícito mostravam falha de ASR como item concluído. */
+function restoreOutcome(item: QueueItem): QueueItem {
+  if (item.status !== 'done' || item.outcome) return item;
+  const outcome = legacyOutcome(item.message);
+  if (outcome !== 'transcription_failed') return { ...item, outcome };
+  return { ...item, status: 'error', outcome, message: legacyFailureMessage(item.message) };
+}
 const runtime: QueueRuntime = {
   now: Date.now,
   setTimer: (callback, delay) => { const timer = setTimeout(callback, delay); timer.unref(); return timer; },
@@ -85,7 +93,7 @@ export class JobQueue {
     const store = !isLegacyArray ? restored : null;
     this.watchReceipts = new Set(store?.watchReceipts ?? []);
     const items = isLegacyArray ? restored : store!.items;
-    this.items = items.filter(item => item?.options?.input_path && item.id).map(item => ({
+    this.items = items.filter(item => item?.options?.input_path && item.id).map(restoreOutcome).map(item => ({
       ...structuredClone(item), status: finished.has(item.status) ? item.status : 'pending',
       message: finished.has(item.status) ? item.message : 'Pronto para retomar do último checkpoint salvo em disco (sem worker em memória).',
     }));
@@ -610,9 +618,13 @@ export class JobQueue {
     try {
       const worker = this.factory(item.options, event => this.event(item, event));
       this.active = { item, worker, requeue: false, cancelling: false };
-      void worker.done.catch(error => { if (item.status !== 'cancelled') { item.status = 'error'; item.message = String(error); } }).then(() => {
+      void worker.done.catch(error => {
+        // O evento `error` já trouxe a causa; o código de saída não pode apagá-la.
+        if (item.status === 'cancelled' || item.status === 'error') return;
+        item.status = 'error'; item.message = String(error); delete item.outcome;
+      }).then(() => {
         const requeue = this.active?.item === item && this.active.requeue;
-        if (requeue && item.status !== 'done') { item.status = 'pending'; item.message = 'Interrompido ao fechar (worker encerrado). O próximo início retomará do último checkpoint salvo em disco.'; }
+        if (requeue && item.status !== 'done') { item.status = 'pending'; delete item.outcome; item.message = 'Interrompido ao fechar (worker encerrado). O próximo início retomará do último checkpoint salvo em disco.'; }
         else if (!finished.has(item.status)) { item.status = 'error'; item.message = 'O processo encerrou sem entregar um resultado.'; }
         this.active = null; this.next();
       }).catch(error => { this.halt(); this.clock.onError(error); });
@@ -682,8 +694,8 @@ export class JobQueue {
       }
       item.message = event.message || item.message;
     } else if (event.t === 'outputs' && !finished.has(item.status)) { item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); }
-    else if (event.t === 'done') { item.status = 'done'; item.fraction = 1; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); item.message = event.message || 'Concluído'; }
-    else if (event.t === 'error') { item.status = 'error'; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; item.deliveries = settleDeliveries(item.deliveries, 'failed'); item.message = event.message || 'Falha no processamento.'; }
+    else if (event.t === 'done') { item.status = 'done'; item.fraction = 1; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); item.message = event.message || 'Concluído'; item.outcome = event.outcome ?? legacyOutcome(event.message); }
+    else if (event.t === 'error') { item.status = 'error'; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; if (event.result) item.outputs = event.result; if (event.deliveries) item.deliveries = mergeDeliveries(item.deliveries, event.deliveries); item.deliveries = settleDeliveries(item.deliveries, 'failed'); item.message = event.message || 'Falha no processamento.'; if (event.outcome) item.outcome = event.outcome; }
     else if (event.t === 'cancelled') { item.status = 'cancelled'; item.finishedAt = this.clock.now(); if (item.progressMeta) item.progressMeta.indeterminate = false; item.deliveries = settleDeliveries(item.deliveries, 'cancelled'); item.message = 'Cancelado. O ponto de retomada (checkpoint em disco) foi preservado.' + (['summarize','title'].includes(item.stage) ? ' Parada da inferência no servidor Ollama não confirmada; o serviço compartilhado continua ativo.' : ''); }
     try { this.publish('transition'); }
     catch (error) {

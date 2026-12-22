@@ -46,6 +46,7 @@ def test_aprende_so_selecao_salva_e_preserva_resultado_original(sample):
     result = run_task("voice-profiles", payload)
     person = result["library"]["people"][0]
     assert result["ok"] and person["samples"] == 1 and person["embedding"][0] == 1
+    assert person["speech_rhythm"] == {"mean_cps": 4.5, "m2": 0., "samples": 1}
     assert before == (data.read_bytes(), media.read_bytes())
     assert set(voice_profiles.load()) == {"version", "people", "presets"}
 
@@ -94,6 +95,7 @@ def test_importacao_amostra_confirmada_sem_audio_retido(sample):
     media, _, payload = sample
     result = run_task("voice-profiles", {"operation": "learn-sample", "id": payload["id"], "source_path": str(media), "confirmed": True})
     assert result["library"]["people"][0]["samples"] == 1
+    assert "speech_rhythm" not in result["library"]["people"][0]
     assert not list(voice_profiles.bank_path().parent.glob("*.wav"))
 
 

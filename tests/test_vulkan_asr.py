@@ -46,6 +46,67 @@ def test_selection_is_explicit_offline_and_respects_limits(tmp_path, monkeypatch
         hardware.select_runtime(requested_device="vulkan", requested_model="small", models_dir=tmp_path)
 
 
+@pytest.mark.parametrize("vendor", ["amd", "intel"])
+def test_automatico_escolhe_vulkan_pronto_e_matriz_concorda(tmp_path, monkeypatch, vendor):
+    local_runtime(tmp_path, monkeypatch)
+    gpu = Gpu(vendor, "GPU de teste", 8, False)
+    hw = hardware.HardwareInfo(False, 0, None, None, 8, 32, "Windows", (gpu,))
+    monkeypatch.setattr("lauda.onnx_engine.available", lambda: (False, "onnxruntime sem DirectML"))
+    choice = hardware.select_runtime(hardware=hw, requested_model="small", models_dir=tmp_path)
+    matrix = hardware.asr_compatibility_matrix(hw, models_dir=tmp_path)
+    entry = next(item for item in matrix["models"] if item["model"] == "small")
+    assert choice.device == entry["expected_device"] == "vulkan"
+    assert choice.engine == entry["engine"] == "vulkan"
+    assert choice.model == "small" and entry["installed"]
+    assert entry["est_vram_gb"] == vulkan_asr.VRAM_GB["small"]
+    assert matrix["recommended_model"] == "small"
+    assert "automaticamente" in " ".join(choice.notes)
+
+
+def test_automatico_respeita_cpu_nvidia_pesos_motor_e_vram(tmp_path, monkeypatch):
+    local_runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr("lauda.onnx_engine.available", lambda: (False, "indisponível"))
+    hw = rx580()
+    def select(**kwargs):
+        return hardware.select_runtime(hardware=hw, requested_model="small", models_dir=tmp_path, **kwargs)
+    assert select(requested_device="cpu").device == "cpu"
+    assert select(limits=ResourceLimits(gpu_percent=0)).device == "cpu"
+    assert select(limits=ResourceLimits(vram_percent=10)).device == "cpu"
+    nvidia = hardware.HardwareInfo(True, 1, "NVIDIA", 8, 8, 32, "Windows", (Gpu("nvidia", "NVIDIA", 8, False),))
+    assert hardware.select_runtime(hardware=nvidia, models_dir=tmp_path).device == "cuda"
+    assert hardware.select_runtime(hardware=hardware.HardwareInfo(False, 0, None, None, 8, 32, "Windows"), models_dir=tmp_path).device == "cpu"
+    vulkan_asr.model_path(tmp_path, "small").unlink()
+    choice = select()
+    assert choice.device == "cpu" and "faltam os pesos" in " ".join(choice.notes)
+    exe = vulkan_asr.binary(tmp_path)
+    assert exe is not None
+    exe.unlink()
+    assert select().device == "cpu" and "falta preparar o motor" in " ".join(select().notes)
+    options = JobOptions(input_path=tmp_path, output_dir=tmp_path, processing_profile="cpu_only", device="auto")
+    assert options.effective_device == "cpu"
+
+
+def test_falha_vulkan_automatico_retorna_cpu_com_aviso_mas_explicito_propaga(tmp_path, monkeypatch):
+    from lauda import transcribe as transcription
+
+    local_runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(transcription, "detect_hardware", rx580)
+    def fail(*args, **kwargs):
+        raise RuntimeError("backend Vulkan ausente")
+    monkeypatch.setattr(vulkan_asr, "transcribe", fail)
+    def load(options, **kwargs):
+        assert options.effective_device == "cpu"
+        return object(), hardware.RuntimeChoice("cpu", "int8", "small", "CPU", [])
+    monkeypatch.setattr(transcription, "load_model_with_fallback", load)
+    monkeypatch.setattr(transcription, "_run_transcription", lambda model, choice, *a, **k: choice)
+    options = JobOptions(input_path=tmp_path, output_dir=tmp_path, models_dir=tmp_path, device="auto")
+    result = transcription.transcribe_audio(tmp_path / "audio.wav", options)
+    assert result.device == "cpu" and "ASR Vulkan falhou" in " ".join(result.notes)
+    from dataclasses import replace
+    with pytest.raises(RuntimeError, match="backend Vulkan ausente"):
+        transcription.transcribe_audio(tmp_path / "audio.wav", replace(options, device="vulkan"))
+
+
 def test_three_states_and_inventory_never_execute_or_download(tmp_path, monkeypatch):
     monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
     monkeypatch.setattr(vulkan_asr.shutil, "which", lambda _: None)
@@ -79,6 +140,36 @@ def test_parse_unicode_words_control_tokens_and_offset():
     data["transcription"][0]["offsets"]["to"] = float("nan")
     with pytest.raises(ValueError, match="Tempo inválido"):
         vulkan_asr.parse_segments(data)
+
+
+@pytest.mark.parametrize("word_timestamps", [True, False])
+def test_word_timestamps_keep_phrases_as_segments(tmp_path, monkeypatch, word_timestamps):
+    """Um segmento por palavra fazia a diarização inventar um falante por palavra."""
+    import wave
+
+    wav = tmp_path / "audio.wav"
+    with wave.open(str(wav), "wb") as target:
+        target.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        target.writeframes(b"\0\0" * 32000)
+    local_runtime(tmp_path, monkeypatch)
+    seen = []
+
+    def invoke(args, **kwargs):
+        seen.append(args)
+        tokens = [{"text": t, "offsets": {"from": a, "to": b}, "id": 20, "p": 0.9}
+                  for t, a, b in ((" Bom", 0, 400), (" dia", 400, 900), (" equipe", 900, 1800))]
+        Path(args[args.index("-of") + 1]).with_suffix(".json").write_text(json.dumps({"transcription": [
+            {"text": " Bom dia equipe", "offsets": {"from": 0, "to": 1800}, "tokens": tokens}]}), encoding="utf-8")
+        return "using Vulkan0 backend Radeon RX 580 Series"
+
+    monkeypatch.setattr(vulkan_asr, "_invoke", invoke)
+    options = JobOptions(input_path=wav, output_dir=tmp_path, models_dir=tmp_path, model="small", device="vulkan",
+                         vad=False, word_timestamps=word_timestamps)
+    choice = hardware.RuntimeChoice("vulkan", "ggml", "small", "Radeon RX 580 Series", [])
+    result = vulkan_asr.transcribe(wav, options, choice)
+    assert not {"-ml", "--max-len", "-sow", "--split-on-word"} & set(seen[0]) and "-ojf" in seen[0]
+    assert [s.text for s in result.segments] == ["Bom dia equipe"]
+    assert [w.word for w in result.segments[0].words] == (["Bom", "dia", "equipe"] if word_timestamps else [])
 
 
 def test_gpu_verification_rejects_enumeration_and_wrong_adapter():

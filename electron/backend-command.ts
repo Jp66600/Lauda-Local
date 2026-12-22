@@ -66,6 +66,10 @@ export function resolveBackendEnv(opts: BackendEnvOptions): NodeJS.ProcessEnv {
       ].find(existsSync);
       if (ffmpeg) next.LAUDA_FFMPEG = ffmpeg;
     }
+    if (!next.LAUDA_WHISPER_CPP) {
+      const vulkan = path.join(opts.resourcesPath, 'whisper.cpp', exe('whisper-cli'));
+      if (existsSync(vulkan)) next.LAUDA_WHISPER_CPP = vulkan;
+    }
     if (!next.LAUDA_FFPROBE) {
       const ffprobe = [
         path.join(opts.resourcesPath, 'ffmpeg', exe('ffprobe')),

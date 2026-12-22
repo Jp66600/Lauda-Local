@@ -21,7 +21,7 @@ last: contextvars.ContextVar[dict | None] = contextvars.ContextVar("last_inferen
 def stage(kind: str) -> Callable:
     def decorate(fn: Callable) -> Callable:
         @functools.wraps(fn)
-        def run(text, options):
+        def run(text, options, *args, **kwargs):
             budget = (
                 options.ollama_title_timeout
                 if kind == "title"

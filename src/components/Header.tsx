@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Sun, Moon, Loader2, Pause, CheckCircle2, ArrowRight, Search } from 'lucide-react';
+import { Sun, Moon, Loader2, Pause, CheckCircle2, AlertTriangle, XCircle, ArrowRight, Search } from 'lucide-react';
 import type { QueueItem, QueueState } from '../types';
 import { STAGE_LABELS } from './ProgressBar';
 import { formatElapsedClock } from './queueState';
 import { buttonClass } from '../desktop';
+import { describeItemStatus, toneBadge, toneText } from '../jobOutcome';
 import { WatchFolderIndicator } from './WatchFoldersPanel';
 import { MediaFileName } from './MediaFileName';
 
 interface HeaderProps {
+  modeSelector?: React.ReactNode;
   darkMode: boolean;
   onToggleTheme: () => void;
   title: string;
@@ -20,6 +22,7 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({
+  modeSelector,
   darkMode,
   onToggleTheme,
   title,
@@ -32,6 +35,8 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const active = queue?.items.find(item => item.id === queue.activeId);
   const pendingCount = queue?.items.filter(item => item.status === 'pending' && item.id !== queue.activeId).length ?? 0;
+  const finished = lastFinishedItem ? describeItemStatus(lastFinishedItem) : null;
+  const FinishedIcon = finished?.tone === 'danger' ? XCircle : finished?.tone === 'warning' ? AlertTriangle : CheckCircle2;
   const showActivity = Boolean(active || queue?.running || (queue?.paused && pendingCount > 0));
   const isPaused = active?.status === 'paused' || Boolean(queue?.paused && !active);
   const isIndeterminate = Boolean(
@@ -56,6 +61,7 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="min-h-14 shrink-0 px-6 py-2 border-b border-lauda-line bg-lauda-canvas flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-lg font-bold text-lauda-ink tracking-tight">{title}</h2>
       <div className="flex flex-wrap items-center gap-3">
+        {modeSelector}
         <WatchFolderIndicator />
         {onOpenGlobalSearch && (
           <button
@@ -114,22 +120,23 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         )}
 
-        {!showActivity && lastFinishedItem && onOpenResult && (
+        {!showActivity && lastFinishedItem && finished && onOpenResult && (
           <div
             role="status"
             data-testid="global-finished-pill"
-            className="flex items-center gap-2 rounded-lg border border-lauda-accent/40 bg-lauda-accent/10 px-2.5 py-1 text-xs"
+            data-tone={finished.tone}
+            className={`flex items-center gap-2 rounded-lg border px-2.5 py-1 text-xs ${toneBadge[finished.tone]}`}
           >
-            <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5 text-lauda-accent shrink-0" />
-            <span className="max-w-[160px] truncate font-medium text-lauda-ink" title={lastFinishedItem.name}>
-              Concluído: <MediaFileName name={lastFinishedItem.name} />
+            <FinishedIcon aria-hidden="true" className={`w-3.5 h-3.5 shrink-0 ${toneText[finished.tone]}`} />
+            <span className="max-w-[240px] truncate font-medium text-lauda-ink" title={lastFinishedItem.name}>
+              {finished.label}: <MediaFileName name={lastFinishedItem.name} />
             </span>
             <button
               type="button"
               className={`${buttonClass} !min-h-6 !px-2 !py-0.5 !text-[11px]`}
-              onClick={() => onOpenResult(lastFinishedItem)}
+              onClick={() => { if (finished.tone === 'danger') { onOpenQueue?.(); onDismissFinished?.(); } else onOpenResult(lastFinishedItem); }}
             >
-              Abrir resultado
+              {finished.tone === 'danger' ? 'Ver na fila' : 'Abrir resultado'}
               <ArrowRight aria-hidden="true" size={12} />
             </button>
             {onDismissFinished && (

@@ -5,7 +5,7 @@ import { VoiceLearningPanel } from './VoiceLearningPanel';
 import { MediaSyncPlayer, type FallbackClipState, type MediaSyncHandle } from './MediaSyncPlayer';
 import { computeAutoScrollTop, findActiveSegmentIndex, findActiveWordIndex } from './mediaSyncModel';
 import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } from '../desktop';
-import { formatSpokenClockRange } from '../accessibility';
+import { formatSpokenClockRange, scrollWithin } from '../accessibility';
 import {
   applyGlossaryCorrections,
   assignSpeakerToSelection,
@@ -227,9 +227,7 @@ export const TranscriptEditor: React.FC<Props> = ({
     requestAnimationFrame(() => {
       const container = editorScrollRef.current;
       const target = container?.querySelector<HTMLElement>(`[data-segment-index="${segmentIndex}"]`);
-      if (target && typeof target.scrollIntoView === 'function') {
-        target.scrollIntoView({ block: 'nearest' });
-      }
+      scrollWithin(target ?? null, container);
     });
   }
 

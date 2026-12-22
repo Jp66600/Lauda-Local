@@ -5,13 +5,14 @@ import { api, buttonClass, cardClass, primaryClass, useDesktop } from '../deskto
 import { OpenFolderButton } from './ActionButtons';
 import { handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { MediaFileName } from './MediaFileName';
+import { decimalPt } from '../format';
 
 export function formatCheckpointBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes < 1024 ** 2) return `${decimalPt(bytes / 1024)} KB`;
+  if (bytes < 1024 ** 3) return `${decimalPt(bytes / 1024 ** 2)} MB`;
+  return `${decimalPt(bytes / 1024 ** 3, 2)} GB`;
 }
 
 export function formatCheckpointAge(seconds: number): string {

@@ -3,8 +3,10 @@ import { Cpu, Download, RefreshCw, FolderOpen, Trash2 } from 'lucide-react';
 import type { HardwareInfo, JobOptions, ModelKind } from '../types';
 import { api, useDesktop, Field, fieldClass, buttonClass, primaryClass, cardClass } from '../desktop';
 import { syncModalDialog } from '../accessibility';
-import { asrBadgeClass, ollamaFitBadgeClass } from '../hardwareCompatibility';
+import { decimalPt, formatGb } from '../format';
+import { asrBadgeClass, describeHardwareAcceleration, ollamaFitBadgeClass } from '../hardwareCompatibility';
 import { AsrGpuHelp } from '../components/AsrGpuHelp';
+import { AdvancedOptionsNotice } from '../components/UiModeSelector';
 
 const resources = [
   ['cpu_percent', 'CPU', 10, 'Ajusta o número de threads. O Ollama recebe essa preferência como sugestão.'],
@@ -24,6 +26,7 @@ type EngineOptions = Pick<JobOptions, 'cpu_threads' | 'asr_chunk_seconds'>;
 
 export const LimitsPage: React.FC = () => {
   const desktop = useDesktop();
+  const advanced = desktop.prefs.ui_mode === 'advanced';
   const [hw, setHw] = useState<HardwareInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -111,12 +114,14 @@ export const LimitsPage: React.FC = () => {
   }
 
   const compat = hw?.asr_compatibility;
+  const acceleration = describeHardwareAcceleration(compat);
   const measurements = Object.values(hw?.bench ?? {}) as { gpu: string; model: string; onnx_speed: number; ctranslate2_speed: number }[];
   const directml = hw?.directml_available;
   const canUseDirectML = directml || compat?.gpu_vendor === 'amd' || compat?.gpu_vendor === 'intel';
   const queueHasWork = desktop.queue.items.some(item => ['pending', 'running', 'paused'].includes(item.status));
 
   return <div className="mx-auto max-w-5xl space-y-5">
+    <AdvancedOptionsNotice options={{ ...desktop.prefs.options, ...engineDraft }} />
     <form noValidate onSubmit={save}>
       <fieldset disabled={saving} className={cardClass}>
         <legend className="sr-only">Limites de desempenho</legend>
@@ -132,12 +137,12 @@ export const LimitsPage: React.FC = () => {
           })}
         </div>}
         <div className="grid gap-4 sm:grid-cols-2">
-          {resources.map(([key, label, min, hint]) => <Field key={key} label={`${label}: ${limits[key]}%`} hint={hint}>
+          {resources.map(([key, label, min, hint]) => <Field key={key} label={`${label}: ${limits[key]}%`} hint={advanced ? hint : undefined}>
             <input type="range" min={min} max={100} step={5} value={limits[key]} aria-valuetext={`${limits[key]} por cento`}
               className="w-full accent-teal-600" onChange={event => setLimitsDraft({ ...limits, [key]: Number(event.target.value) })} />
           </Field>)}
         </div>
-        <details className="space-y-3 rounded-lg border border-lauda-line p-3">
+        {advanced && <details className="space-y-3 rounded-lg border border-lauda-line p-3">
           <summary className="cursor-pointer text-sm font-semibold">Ajuste fino do motor</summary>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Threads por motor (0 = limite de CPU)" hint="Defina quantas threads de CPU cada motor pode solicitar. 0 calcula esse valor pelo limite de CPU.">
@@ -149,7 +154,7 @@ export const LimitsPage: React.FC = () => {
                 value={windowSeconds} onChange={event => setEngineDraft(old => ({ ...old, asr_chunk_seconds: Number(event.target.value) }))} />
             </Field>
           </div>
-        </details>
+        </details>}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-lauda-inkSoft">{queueHasWork ? 'Os arquivos ativos e aguardando mantêm os limites capturados ao entrar na fila.' : 'Os ajustes valem para os próximos arquivos adicionados à fila.'}</p>
           <button type="submit" className={primaryClass} disabled={saving || (!limitsDraft && !Object.keys(engineDraft).length)}>{saving ? 'Salvando…' : 'Salvar limites'}</button>
@@ -167,17 +172,20 @@ export const LimitsPage: React.FC = () => {
       {hw ? <>
         <dl className="grid gap-3 sm:grid-cols-3">
           <div><dt className="text-xs text-lauda-inkSoft">Núcleos de CPU</dt><dd className="font-semibold">{hw.cpu_count}</dd></div>
-          <div><dt className="text-xs text-lauda-inkSoft">RAM instalada</dt><dd className="font-semibold">{hw.ram_gb == null ? 'Não informada' : `${hw.ram_gb} GiB`}</dd></div>
+          <div><dt className="text-xs text-lauda-inkSoft">RAM instalada</dt><dd className="font-semibold">{hw.ram_gb == null ? 'Não informada' : `${String(hw.ram_gb).replace('.', ',')} GiB`}</dd></div>
           <div><dt className="text-xs text-lauda-inkSoft">Placa identificada</dt><dd className="font-semibold">{hw.primary_gpu || 'Nenhuma placa identificada'}</dd></div>
         </dl>
-        <ul aria-label="Aceleração da transcrição" className="flex flex-wrap gap-2 text-xs">
-          <li className="rounded-full border border-lauda-line px-2 py-1">{compat?.has_cuda ? 'CUDA disponível' : 'CUDA indisponível'}</li>
-          <li className="rounded-full border border-lauda-line px-2 py-1">{directml ? 'DirectML disponível' : 'DirectML indisponível'}</li>
-        </ul>
-        {compat?.directml_reason && canUseDirectML && <p className="text-xs text-lauda-inkSoft">{compat.directml_reason}</p>}
+        <div aria-label="Aceleração da transcrição" className="space-y-2 text-xs">
+          <p className="font-semibold" data-testid="hardware-acceleration">{acceleration.label}</p>
+          <p className="text-lauda-inkSoft">{acceleration.note}</p>
+        </div>
+        {advanced && canUseDirectML && <details className="text-xs text-lauda-inkSoft">
+          <summary className="cursor-pointer">Detalhes técnicos de DirectML (alternativa)</summary>
+          <p>{directml ? 'DirectML disponível' : 'DirectML indisponível'}. {compat?.directml_reason}</p>
+        </details>}
       </> : <p role="status" className="text-xs text-lauda-inkSoft">{loading ? 'Consultando hardware…' : 'Informações de hardware indisponíveis.'}</p>}
     </section>
-    {hw?.asr_compatibility && (
+    {advanced && hw?.asr_compatibility && (
       <details className={cardClass} aria-label="Compatibilidade de modelos por hardware">
         <summary className="cursor-pointer text-sm font-bold">Compatibilidade de modelos</summary>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -209,7 +217,7 @@ export const LimitsPage: React.FC = () => {
                     <td className="py-2 pr-3 font-semibold text-lauda-ink">{item.model}{item.model === hw.asr_compatibility?.recommended_model ? ' ★' : ''}</td>
                     <td className="py-2 pr-3"><span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${asrBadgeClass(item.expected_device, item.gpu_state)}`}>{item.device_badge}</span></td>
                     <td className="py-2 pr-3">{item.has_onnx_build ? 'Sim' : 'Não'}</td>
-                    <td className="py-2 pr-3">{item.est_ram_gb.toFixed(1)} / {item.vulkan_supported ? item.vulkan_vram_gb?.toFixed(1) : item.est_vram_gb.toFixed(1)} GB</td>
+                    <td className="py-2 pr-3">{decimalPt(item.est_ram_gb)} / {formatGb(item.vulkan_supported && item.vulkan_vram_gb != null ? item.vulkan_vram_gb : item.est_vram_gb)}</td>
                     <td className="py-2 pr-3">{item.local_state}</td>
                     <td className="py-2 pr-3 text-lauda-inkSoft">{item.reason}</td>
                     <td className="py-2">
@@ -245,10 +253,10 @@ export const LimitsPage: React.FC = () => {
       </details>
     )}
 
-    {canUseDirectML && <AsrGpuHelp modelsDir={desktop.prefs.options.models_dir} />}
-    {(canUseDirectML || measurements.length > 0) && <details className={cardClass}>
+    {advanced && canUseDirectML && <AsrGpuHelp modelsDir={desktop.prefs.options.models_dir} />}
+    {advanced && (canUseDirectML || measurements.length > 0) && <details className={cardClass}>
       <summary className="cursor-pointer text-sm font-bold">Medir velocidade de CPU e DirectML</summary>
-      <p className="text-xs text-lauda-inkSoft">O teste compara 20 segundos do arquivo e guarda o motor mais rápido para a combinação de placa e modelo. No modo Automático, DirectML exige medição favorável. Vulkan é selecionado explicitamente. Baixe os pesos CPU e ONNX antes de medir.</p>
+      <p className="text-xs text-lauda-inkSoft">O teste compara 20 segundos do arquivo e guarda o motor mais rápido para a combinação de placa e modelo. No modo Automático, Vulkan tem preferência quando o motor e os pesos GGML estão prontos; DirectML exige medição favorável. Baixe os pesos CPU e ONNX antes de medir.</p>
       {!directml && <p className="text-xs">Instale o suporte opcional ao DirectML para medir a placa.</p>}
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-48 flex-1"><Field label="Arquivo para medir"><input readOnly value={file} className={fieldClass} placeholder="Escolha um arquivo de áudio ou vídeo" /></Field></div>

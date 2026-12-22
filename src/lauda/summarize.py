@@ -10,18 +10,24 @@ estourar a janela de contexto de modelos pequenos.
 
 from __future__ import annotations
 
+import contextvars
 import http.client
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
+from urllib.parse import urlparse
 
 from . import inference, ollama_runtime
 from .config import JobOptions
@@ -85,6 +91,9 @@ def list_models(options: JobOptions) -> tuple[list[str] | None, str]:
 
     try:
         payload = inference.bounded_json(urllib.request.Request(url), inference.remaining(_PROBE_TIMEOUT))
+    except TimeoutError as exc:
+        msg = str(exc)
+        return None, msg if "não confirmada" in msg else f"Ollama não respondeu a tempo ({exc})."
     except (OSError, http.client.HTTPException) as exc:
         return None, f"Ollama não respondeu em {options.ollama_host} ({exc.__class__.__name__}: {exc})."
     except ValueError as exc:
@@ -503,120 +512,150 @@ def _split_chunks(text: str, size: int = _CHUNK_CHARS) -> list[str]:
 
 
 @inference.stage("summary")
-def summarize_transcript(text: str, options: JobOptions) -> SummaryInfo:
+def summarize_transcript(
+    text: str, options: JobOptions, *, cancel: threading.Event | None = None
+) -> SummaryInfo:
     """Gera resumo/tópicos/ações/citações com o modelo local."""
     if not text.strip():
         return SummaryInfo(available=False, reason="não há transcrição para resumir.")
 
-    names, motivo = list_models(options)
-    if names is None:
-        return SummaryInfo(available=False, provider="ollama", reason=motivo)
-
-    # Qual modelo respondeu importa para o relatório: pode não ser o pedido.
-    modelo, motivo = pick_model(options, names)
-    if modelo is None:
-        return SummaryInfo(available=False, provider="ollama", reason=motivo)
-    nota = "" if motivo == "ok" else motivo
-
-    style = getattr(options, "summary_style", "executivo") or "executivo"
-    style_hint = _STYLE_INSTRUCTIONS.get(style, _STYLE_INSTRUCTIONS["executivo"])
-    has_speaker_tags = bool(options.diarize or _SPEAKER_LINE_RE.search(text))
-    speaker_hint = (
-        " A transcrição inclui horários e falantes: identifique quem disse, decidiu ou assumiu cada ponto."
-        if has_speaker_tags
-        else ""
-    )
-    guidance = f"{style_hint}{speaker_hint}"
-
-    chunk_size = min(_CHUNK_CHARS, max(512, options.ollama_num_ctx // 2)) if options.ollama_num_ctx else _CHUNK_CHARS
-    chunks = _split_chunks(text, chunk_size)
-    try:
-        if len(chunks) == 1:
-            data = _parse_json_block(
-                _chat(
-                    options,
-                    f"Resuma a transcrição abaixo no formato {_SCHEMA_HINT}\n"
-                    f"{guidance}\n\n"
-                    f"TRANSCRIÇÃO:\n{chunks[0]}",
-                    modelo,
-                )
-            )
+    ok, proc = ensure_ollama(options, cancel=cancel) if cancel is not None else ensure_ollama(options)
+    if cancel is not None and cancel.is_set():
+        stop_ollama(proc)
+        return SummaryInfo(available=False, provider="ollama", reason="Resumo cancelado.")
+    if not ok:
+        current = inference.state.get()
+        if current is not None and current["deadline"] <= time.monotonic():
+            reason = "Prazo total da etapa Ollama esgotado; parada no servidor não confirmada."
         else:
-            log.info("Transcrição longa: resumindo em %d partes.", len(chunks))
-            partials: list[str] = []
-            for index, chunk in enumerate(chunks, start=1):
-                partial = _parse_json_block(
+            reason = ollama_runtime.human_unavailable_reason(options)
+        return SummaryInfo(available=False, provider="ollama", reason=reason)
+
+    modelo: str | None = None
+    try:
+        names, motivo = list_models(options)
+        if names is None:
+            return SummaryInfo(available=False, provider="ollama", reason=motivo)
+
+        # Qual modelo respondeu importa para o relatório: pode não ser o pedido.
+        modelo, motivo = pick_model(options, names)
+        if modelo is None:
+            return SummaryInfo(available=False, provider="ollama", reason=motivo)
+        nota = "" if motivo == "ok" else motivo
+
+        style = getattr(options, "summary_style", "executivo") or "executivo"
+        style_hint = _STYLE_INSTRUCTIONS.get(style, _STYLE_INSTRUCTIONS["executivo"])
+        has_speaker_tags = bool(options.diarize or _SPEAKER_LINE_RE.search(text))
+        speaker_hint = (
+            " A transcrição inclui horários e falantes: identifique quem disse, decidiu ou assumiu cada ponto."
+            if has_speaker_tags
+            else ""
+        )
+        guidance = f"{style_hint}{speaker_hint}"
+
+        chunk_size = min(_CHUNK_CHARS, max(512, options.ollama_num_ctx // 2)) if options.ollama_num_ctx else _CHUNK_CHARS
+        chunks = _split_chunks(text, chunk_size)
+        try:
+            if len(chunks) == 1:
+                data = _parse_json_block(
                     _chat(
                         options,
-                        f"Esta é a parte {index} de {len(chunks)} de uma transcrição. "
-                        f"Resuma esta parte no formato {_SCHEMA_HINT}\n{guidance}\n\nPARTE:\n{chunk}",
+                        f"Resuma a transcrição abaixo no formato {_SCHEMA_HINT}\n"
+                        f"{guidance}\n\n"
+                        f"TRANSCRIÇÃO:\n{chunks[0]}",
                         modelo,
                     )
                 )
-                partials.append(str(partial.get("resumo", "")).strip())
-            combined = "\n\n".join(partials)
-            for _reduction in range(3):
-                if len(combined) <= chunk_size:
-                    break
-                reduced: list[str] = []
-                for part in _split_chunks(combined, chunk_size):
-                    item = _parse_json_block(_chat(options, f"Condense estes resumos mantendo falantes e decisões no formato {_SCHEMA_HINT}:\n{part}", modelo))
-                    reduced.append(str(item.get("resumo", "")).strip())
-                shorter = "\n\n".join(reduced)
-                if not shorter or len(shorter) >= len(combined):
-                    raise ValueError("O modelo não condensou os resumos para o contexto configurado")
-                combined = shorter
-            if len(combined) > chunk_size:
-                raise ValueError("Resumos excedem o contexto após três reduções; aumente o contexto ou escolha outro modelo")
-            data = _parse_json_block(
-                _chat(
-                    options,
-                    "Abaixo estão resumos parciais de uma mesma gravação, em ordem. "
-                    f"Consolide tudo em um único resultado no formato {_SCHEMA_HINT}\n{guidance}\n\n"
-                    "RESUMOS PARCIAIS:\n" + combined,
-                    modelo,
+            else:
+                log.info("Transcrição longa: resumindo em %d partes.", len(chunks))
+                partials: list[str] = []
+                for index, chunk in enumerate(chunks, start=1):
+                    partial = _parse_json_block(
+                        _chat(
+                            options,
+                            f"Esta é a parte {index} de {len(chunks)} de uma transcrição. "
+                            f"Resuma esta parte no formato {_SCHEMA_HINT}\n{guidance}\n\nPARTE:\n{chunk}",
+                            modelo,
+                        )
+                    )
+                    partials.append(str(partial.get("resumo", "")).strip())
+                combined = "\n\n".join(partials)
+                for _reduction in range(3):
+                    if len(combined) <= chunk_size:
+                        break
+                    reduced: list[str] = []
+                    for part in _split_chunks(combined, chunk_size):
+                        item = _parse_json_block(_chat(options, f"Condense estes resumos mantendo falantes e decisões no formato {_SCHEMA_HINT}:\n{part}", modelo))
+                        reduced.append(str(item.get("resumo", "")).strip())
+                    shorter = "\n\n".join(reduced)
+                    if not shorter or len(shorter) >= len(combined):
+                        raise ValueError("O modelo não condensou os resumos para o contexto configurado")
+                    combined = shorter
+                if len(combined) > chunk_size:
+                    raise ValueError("Resumos excedem o contexto após três reduções; aumente o contexto ou escolha outro modelo")
+                data = _parse_json_block(
+                    _chat(
+                        options,
+                        "Abaixo estão resumos parciais de uma mesma gravação, em ordem. "
+                        f"Consolide tudo em um único resultado no formato {_SCHEMA_HINT}\n{guidance}\n\n"
+                        "RESUMOS PARCIAIS:\n" + combined,
+                        modelo,
+                    )
                 )
+        except TimeoutError as exc:
+            return SummaryInfo(
+                available=False,
+                provider="ollama",
+                model=modelo,
+                reason=str(exc) if "não confirmada" in str(exc) else f"falha de comunicação com o Ollama: {exc}",
             )
-    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-        return SummaryInfo(
-            available=False,
-            provider="ollama",
-            model=modelo,
-            reason=f"falha de comunicação com o Ollama: {exc.__class__.__name__}: {exc}",
-        )
-    except (ValueError, TypeError, AttributeError) as exc:
-        return SummaryInfo(
-            available=False,
-            provider="ollama",
-            model=modelo,
-            reason=f"resposta do modelo não pôde ser interpretada: {exc}",
-        )
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            return SummaryInfo(
+                available=False,
+                provider="ollama",
+                model=modelo,
+                reason=f"falha de comunicação com o Ollama: {exc.__class__.__name__}: {exc}",
+            )
+        except (ValueError, TypeError, AttributeError) as exc:
+            if proc is None and options.ollama_unload:
+                current_state = inference.state.get()
+                active_model = (current_state or {}).get("selected_model") or modelo
+                if active_model:
+                    ollama_runtime.unload(options, active_model)
+            return SummaryInfo(
+                available=False,
+                provider="ollama",
+                model=modelo,
+                reason=f"resposta do modelo não pôde ser interpretada: {exc}",
+            )
 
-    summary_text = str(data.get("resumo", "")).strip()
-    if not summary_text:
+        summary_text = str(data.get("resumo", "")).strip()
+        if not summary_text:
+            return SummaryInfo(
+                available=False,
+                provider="ollama",
+                model=modelo,
+                reason="o modelo devolveu um resumo vazio.",
+            )
+
+        current = inference.state.get()
+        if current and current["evidence"]["calls"]:
+            effective = current["evidence"]["calls"][-1]
+            if effective.get("fallback"):
+                nota = f"Modelo solicitado: {options.ollama_model}; efetivo: {effective.get('model')}. Reserva autorizada após indisponibilidade/falha de carregamento."
         return SummaryInfo(
-            available=False,
+            available=True,
             provider="ollama",
             model=modelo,
-            reason="o modelo devolveu um resumo vazio.",
+            summary=summary_text,
+            reason=nota,
+            topics=_as_list(data.get("topicos")),
+            action_items=_as_list(data.get("acoes")),
+            quotes=_as_list(data.get("citacoes")),
+            style=style,
         )
-
-    current = inference.state.get()
-    if current and current["evidence"]["calls"]:
-        effective = current["evidence"]["calls"][-1]
-        if effective.get("fallback"):
-            nota = f"Modelo solicitado: {options.ollama_model}; efetivo: {effective.get('model')}. Reserva autorizada após indisponibilidade/falha de carregamento."
-    return SummaryInfo(
-        available=True,
-        provider="ollama",
-        model=modelo,
-        summary=summary_text,
-        reason=nota,
-        topics=_as_list(data.get("topicos")),
-        action_items=_as_list(data.get("acoes")),
-        quotes=_as_list(data.get("citacoes")),
-        style=style,
-    )
+    finally:
+        stop_ollama(proc)
 
 
 # ------------------------------------------------- título da pasta do trabalho --
@@ -634,54 +673,132 @@ def title_source(transcript: str, summary: str | None = "") -> str:
     return summary if summary and len(summary.split()) >= _TITLE_MIN_WORDS else transcript
 
 
+class _OllamaSession:
+    """Keeps a single Lauda-started Ollama process alive across adjacent stages."""
+
+    def __init__(self, options: JobOptions, cancel: threading.Event | None = None) -> None:
+        self.options = options
+        self.cancel = cancel
+        self.proc: subprocess.Popen[bytes] | None = None
+
+
+_ACTIVE_SESSION: contextvars.ContextVar[_OllamaSession | None] = contextvars.ContextVar(
+    "ollama_session", default=None
+)
+
+
+@contextmanager
+def ollama_session(
+    options: JobOptions, *, cancel: threading.Event | None = None
+) -> Iterator[_OllamaSession]:
+    """Share one auto-started local Ollama across stages and always close it on exit."""
+    existing = _ACTIVE_SESSION.get()
+    if existing is not None:
+        yield existing
+        return
+    session = _OllamaSession(options, cancel=cancel)
+    token = _ACTIVE_SESSION.set(session)
+    try:
+        yield session
+    finally:
+        _ACTIVE_SESSION.reset(token)
+        if session.proc is not None:
+            stop_ollama(session.proc)
+            session.proc = None
+
+
 def ensure_ollama(
-    options: JobOptions, wait: float = 30.0
+    options: JobOptions, wait: float = 30.0, *, cancel: threading.Event | None = None
 ) -> tuple[bool, subprocess.Popen[bytes] | None]:
     """Garante um Ollama no ar. `(ok, processo que ligamos ou None)`.
 
     Já no ar: não mexe. Fora: roda `ollama serve` e espera até `wait` segundos.
     Quem recebe um processo é quem desliga (`stop_ollama`).
     """
-    if list_models(options)[0] is not None:
+    session = _ACTIVE_SESSION.get()
+    if cancel is None and session is not None:
+        cancel = session.cancel
+    if session is not None and session.proc is not None:
+        poll = getattr(session.proc, "poll", None)
+        if (not callable(poll) or poll() is None) and list_models(options)[0] is not None:
+            return True, None
+        stop_ollama(session.proc)
+        session.proc = None
+    names, motivo = list_models(options)
+    if names is not None:
         return True, None
+    if "não confirmada" in motivo:
+        return False, None
+    if cancel is not None and cancel.is_set():
+        return False, None
     try:
         if not options.ollama_autostart or not ollama_runtime.endpoint(options.ollama_host)["local"]:
             return False, None
     except ValueError:
         return False, None
     inference.remaining(wait)
-    binario = shutil.which("ollama")
+    binario = shutil.which("ollama") or ollama_runtime.find_local_binary()
     if not binario:
         return False, None
-    import os
 
     from .ffmpeg_tools import hidden_console
+
     startupinfo, creationflags = hidden_console()
-    environment = {**os.environ, "OLLAMA_HOST": options.ollama_host}
+    parsed = urlparse(options.ollama_host)
+    hostname = parsed.hostname
+    bind_host = f"[{hostname}]" if hostname and ":" in hostname else hostname
+    ollama_env_host = f"http://{bind_host}:{parsed.port or 80}" if bind_host else options.ollama_host
+    environment = {**os.environ, "OLLAMA_HOST": ollama_env_host}
     if options.effective_ollama_device == "cpu":
         environment.update({"CUDA_VISIBLE_DEVICES": "-1", "ROCR_VISIBLE_DEVICES": "-1"})
-    try:
-        proc = subprocess.Popen(
-            [binario, "serve"],
-            env=environment, startupinfo=startupinfo, creationflags=creationflags,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError as exc:
-        log.warning("Não consegui ligar o Ollama: %s", exc)
-        return False, None
-    prazo = time.monotonic() + wait
-    try:
-        while time.monotonic() < prazo:
-            inference.remaining(0.5)
-            if list_models(options)[0] is not None:
-                log.info("Ollama ligado pelo Lauda.")
-                return True, proc
-            time.sleep(inference.remaining(min(0.5, max(0.001, prazo - time.monotonic()))))
-    except BaseException:
-        stop_ollama(proc)
-        raise
+    with tempfile.TemporaryFile() as stderr_file:
+        try:
+            proc = subprocess.Popen(
+                [binario, "serve"],
+                env=environment,
+                startupinfo=startupinfo,
+                creationflags=creationflags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_file,
+                start_new_session=False,
+            )
+        except OSError as exc:
+            log.warning("Não consegui ligar o Ollama: %s", exc)
+            return False, None
+        prazo = time.monotonic() + wait
+        try:
+            while time.monotonic() < prazo:
+                if cancel is not None and cancel.is_set():
+                    stop_ollama(proc)
+                    return False, None
+                inference.remaining(0.5)
+                if list_models(options)[0] is not None:
+                    log.info("Ollama ligado pelo Lauda.")
+                    if session is not None:
+                        session.proc = proc
+                        return True, None
+                    return True, proc
+                poll = getattr(proc, "poll", None)
+                if callable(poll) and poll() is not None:
+                    break
+                step = inference.remaining(min(0.5, max(0.001, prazo - time.monotonic())))
+                if cancel is not None:
+                    cancel.wait(step)
+                else:
+                    time.sleep(step)
+        except BaseException:
+            stop_ollama(proc)
+            raise
+        try:
+            stderr_file.seek(0, os.SEEK_END)
+            size = stderr_file.tell()
+            stderr_file.seek(max(0, size - 4096))
+            detail = stderr_file.read().decode("utf-8", errors="replace").strip()
+            if detail:
+                log.warning("Ollama não respondeu ao iniciar automaticamente: %s", detail)
+        except OSError:
+            pass
     stop_ollama(proc)
     return False, None
 
@@ -690,24 +807,45 @@ def stop_ollama(proc: subprocess.Popen[bytes] | None) -> None:
     """Desliga só o Ollama que o Lauda ligou."""
     if proc is None:
         return
+    if sys.platform != "win32":
+        try:
+            if os.getpgid(proc.pid) == os.getpgid(os.getpid()):
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                return
+        except OSError:
+            return
     from .runner import _kill
 
     _kill(proc)
 
 
 @inference.stage("title")
-def suggest_title(text: str, options: JobOptions, *, max_words: int = 14) -> tuple[str | None, str]:
+def suggest_title(
+    text: str,
+    options: JobOptions,
+    *,
+    max_words: int = 14,
+    cancel: threading.Event | None = None,
+) -> tuple[str | None, str]:
     """Título curto (< 15 palavras) do assunto principal, para pasta e arquivos. Nunca levanta."""
     if len(text.split()) < _TITLE_MIN_WORDS:
         return None, "transcrição curta demais para descobrir o assunto."
 
     proc = None
     try:
-        ok, proc = ensure_ollama(options)
+        ok, proc = ensure_ollama(options, cancel=cancel) if cancel is not None else ensure_ollama(options)
+        if cancel is not None and cancel.is_set():
+            return None, "Título cancelado."
         if not ok:
-            # Keep the actionable probe failure, including an uncertain remote stop.
-            _, reason = list_models(options)
-            return None, reason
+            current = inference.state.get()
+            if current is not None and current["deadline"] <= time.monotonic():
+                return None, "Prazo total da etapa Ollama esgotado; parada no servidor não confirmada."
+            return None, ollama_runtime.human_unavailable_reason(options)
         names, motivo = list_models(options)
         if names is None:
             return None, motivo
@@ -725,6 +863,8 @@ def suggest_title(text: str, options: JobOptions, *, max_words: int = 14) -> tup
                 _chat(options, prompt, modelo, think=False, timeout=options.ollama_title_timeout)
             )
         except Exception as exc:  # nunca derruba o trabalho por causa do nome
+            if proc is None and options.ollama_unload and isinstance(exc, ValueError):
+                ollama_runtime.unload(options, modelo)
             return None, f"o modelo não respondeu direito ({exc.__class__.__name__}: {str(exc)[:300]})."
         bruto = resposta.get("titulo") if isinstance(resposta, dict) else None
         titulo = str(bruto or "").strip().strip('"\'“”`').strip()

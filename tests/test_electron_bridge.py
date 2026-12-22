@@ -32,7 +32,7 @@ def test_ponte_usa_supervisor_e_registra_resultado(tmp_path, monkeypatch, capsys
     assert electron_bridge.run_job({"input_path": str(tmp_path / "audio.wav"), "output_dir": str(tmp_path)}, cancel) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert received["cancel"] is cancel
-    assert events[-1] == {"t": "done", "result": result.outputs, "deliveries": []}
+    assert events[-1] == {"t": "done", "outcome": "ok", "result": result.outputs, "deliveries": []}
     assert history.load()[0].file_name == "entrada.wav"
 
 
@@ -78,3 +78,32 @@ def test_supervisor_real_entrega_zip_e_historico(tmp_path, silent_video):
     assert Path(done["result"]["zip"]).is_file()
     entries = json.loads((home / ".lauda" / "history.json").read_text(encoding="utf-8"))
     assert entries[0]["file_name"] == silent_video.name
+
+
+@ffmpeg_required
+def test_modelo_ausente_termina_como_erro_com_causa_e_saidas(tmp_path, tone_wav):
+    """Falha real de carga do ASR, pelo supervisor e pelo worker verdadeiros."""
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = {
+        "input_path": str(tone_wav), "output_dir": str(tmp_path / "saida"), "model": "tiny",
+        "models_dir": str(tmp_path / "sem-pesos"), "device": "cpu", "write_srt": True,
+    }
+    script = (
+        "import json,sys,threading; from lauda.electron_bridge import run_job; "
+        "raise SystemExit(run_job(json.loads(sys.argv[1]),threading.Event()))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, json.dumps(payload)],
+        env={**os.environ, "USERPROFILE": str(home), "HOME": str(home), "PYTHONUTF8": "1",
+             "LAUDA_OFFLINE": "1", "HF_HUB_OFFLINE": "1"},
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    event = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert (event["t"], event["outcome"]) == ("error", "transcription_failed")
+    assert "'tiny' não está em" in event["message"] and "Baixe o modelo" in event["message"]
+    assert Path(event["result"]["data.json"]).is_file()
+    assert {item["id"]: item["status"] for item in event["deliveries"]}["subtitles.srt"] == "failed"
+    entry = json.loads((home / ".lauda" / "history.json").read_text(encoding="utf-8"))[0]
+    assert (entry["status"], entry["outcome"]) == ("erro", "transcription_failed")

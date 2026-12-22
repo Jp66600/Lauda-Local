@@ -109,6 +109,7 @@ def run_job(
 ) -> int:
     from . import checkpoint, history
     from .logging_setup import setup_logging
+    from .outcome import failure_message, outcome_of, transcription_failure
     from .runner import run_with_recovery
 
     setup_logging(quiet=True)
@@ -149,9 +150,19 @@ def run_job(
         emit({"t": "error", "message": str(exc), "kind": type(exc).__name__})
         return 1
     history.record(history.entry_from_result(result, options.output_dir))
-    event = {"t": "done", "result": result.outputs, "deliveries": result.deliveries}
+    outcome = outcome_of(result)
+    event = {
+        "t": "done", "outcome": outcome,
+        "result": result.outputs, "deliveries": result.deliveries,
+    }
+    failure = transcription_failure(result)
+    if failure is not None:
+        # O laudo e o JSON existem, mas sem a etapa principal nada foi concluído.
+        emit({**event, "t": "error", "kind": "TranscriptionFailed", "message": failure_message(failure)[:4000]})
+        return 1
     if result.partial_failures:
-        event["message"] = "Concluído com avisos: " + "; ".join(result.partial_failures)[:4000]
+        label = "Concluído com avisos: " if outcome == "warnings" else "Concluído. Observações: "
+        event["message"] = label + "; ".join(result.partial_failures)[:4000]
     emit(event)
     return 0
 
@@ -216,6 +227,16 @@ def _export_clip(payload: dict, cancel: threading.Event) -> dict:
         emit({"t": "task-progress", "fraction": fraction, "message": "Exportando clipe de vídeo..."})
 
     cues = [SegmentInfo(**cue) for cue in payload["subtitle_cues"]]
+    if payload.get("data_path"):
+        from . import json_store
+        from .serialize import from_json_dict
+
+        saved = from_json_dict(json_store.read(Path(payload["data_path"]), {}))
+        originals = {cue.id: cue for cue in saved.segments}
+        for cue in cues:
+            old = originals.get(cue.id)
+            if old and (old.start, old.end, old.text) == (cue.start, cue.end, cue.text):
+                cue.words = list(old.words)
     try:
         path = render_video_clip(
             Path(payload["source_path"]), Path(payload["target_path"]), cues,
@@ -312,6 +333,15 @@ def main(argv: list[str] | None = None) -> int:
             saved = json.loads(Path(args[1]).read_text(encoding="utf-8")) if len(args) > 1 else {}
             if not isinstance(saved, dict):
                 raise ValueError("Payload inválido para video: esperado objeto.")
+            if saved.get('op') == 'timeline-data':
+                from .timeline_media import TimelineCancelled, timeline_media
+
+                threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
+                try:
+                    emit(timeline_media(Path(saved['data_path']), Path(saved['media_path']), saved['kind'], cancel))
+                except TimelineCancelled:
+                    emit({'ok': False, 'cancelled': True})
+                return 0
             emit(_handle_video_info(saved))
             return 0
         if args and args[0] == "hardware":
@@ -351,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
                 _start_parent_watchdog(cancel)
                 threading.Thread(target=_listen_for_control, args=(cancel, pause), daemon=True).start()
                 result = _export_clip(task_payload, cancel)
-            elif task["action"] in ("start-ollama", "install-model", "pull-model", "map-topics", "ask-transcript"):
+            elif task["action"] in ("start-ollama", "install-model", "pull-model", "uninstall-model", "rename-job", "plan-migration", "map-topics", "ask-transcript"):
                 from .desktop_services import run_task
 
                 _start_parent_watchdog(cancel)

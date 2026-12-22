@@ -36,8 +36,10 @@ from lauda.video_subtitle import (
     DEFAULT_VIDEO_STYLE,
     DisplayGeometry,
     VideoSubtitleError,
+    compose_styled_subtitles,
     compose_video_subtitles,
     inspect_video_capabilities,
+    normalize_cue_style,
     normalize_video_style,
     preview_video_subtitles,
     render_ass_script,
@@ -463,3 +465,19 @@ def test_environment_check_e_capabilities(tmp_path):
         )
     )
     assert "Dialogue: 0," in ass_script and "Dialogue: 1," in ass_script
+
+
+def test_run62_margens_e_sombra_por_legenda_validam_e_chegam_ao_render():
+    override = {"margin_x_pct": 13, "margin_y_pct": 11, "shadow_depth": 4, "shadow_color": "#aabbcc", "font_size": 12}
+    clean = normalize_cue_style(override)
+    assert clean == {**override, "shadow_color": "#AABBCC"}
+    cue = SegmentInfo(id=1, start=0.3, end=1.6, text="Fala revisada", style_override=clean)
+    compositions = compose_styled_subtitles([cue], DisplayGeometry(640, 360, 640, 360, 0, 1, 640 / 360), DEFAULT_VIDEO_STYLE)
+    assert len(compositions) == 1
+    assert compositions[0].style["margin_x_pct"] == 13
+    assert compositions[0].style["shadow_depth"] == 4
+    assert compositions[0].style["min_font_size"] == 12
+    assert DEFAULT_VIDEO_STYLE["margin_x_pct"] == 5
+    for bad in [{"margin_y_pct": 46}, {"shadow_depth": -1}, {"arbitrary": 1}]:
+        with pytest.raises(ValueError):
+            normalize_cue_style(bad)

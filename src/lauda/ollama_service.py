@@ -28,7 +28,7 @@ def start_local(
     if cancel.is_set():
         return {"ok": False, "cancelled": True, "message": "Inicialização cancelada."}
     if diagnosis["available"]:
-        return {"ok": True, "diagnosis": diagnosis, "message": "Ollama já está disponível; serviço existente preservado."}
+        return {"ok": True, "diagnosis": diagnosis, "message": "Ollama disponível."}
     if not diagnosis["can_start_local"]:
         return {"ok": False, "diagnosis": diagnosis, "error": diagnosis["user_message"]}
 
@@ -83,5 +83,5 @@ def start_local(
                     diagnosis["technical_detail"] = detail
     if cancel.is_set():
         return {"ok": False, "cancelled": True, "diagnosis": diagnosis, "message": "Inicialização cancelada."}
-    diagnosis["user_message"] = "Não foi possível iniciar o Ollama. Confira se a porta está ocupada, as permissões e o detalhe técnico; depois verifique novamente."
+    diagnosis["user_message"] = "Não foi possível abrir o Ollama automaticamente neste computador. Tente novamente, reinstale o Ollama ou continue usando apenas a transcrição."
     return {"ok": False, "diagnosis": diagnosis, "error": diagnosis["user_message"]}

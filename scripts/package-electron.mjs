@@ -27,6 +27,7 @@ export function parsePackageArgs(argv) {
     outDir: DEFAULT_OUT_DIR,
     backendDir: DEFAULT_BACKEND_DIR,
     ffmpegDir: '',
+    vulkanDir: '',
     exportDir: '',
     stack: 'cpu',
   };
@@ -44,6 +45,7 @@ export function parsePackageArgs(argv) {
     else if (arg === '--out-dir') opts.outDir = path.resolve(next());
     else if (arg === '--backend-dir') opts.backendDir = path.resolve(next());
     else if (arg === '--ffmpeg-dir') opts.ffmpegDir = path.resolve(next());
+    else if (arg === '--vulkan-dir') opts.vulkanDir = path.resolve(next());
     else if (arg === '--export-dir') opts.exportDir = path.resolve(next());
     else if (arg === '--stack') opts.stack = next();
     else throw new Error(`Argumento desconhecido: ${arg}`);
@@ -106,6 +108,17 @@ function copyTree(src, dest) {
   fs.cpSync(src, dest, { recursive: true, force: true });
 }
 
+export function validateVulkanRuntime(sourceDir, platform = process.platform) {
+  if (!sourceDir) return;
+  if (platform !== 'win32') throw new Error('--vulkan-dir suporta apenas o pacote Windows nesta versão.');
+  for (const name of ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'ggml-vulkan.dll', 'LICENSE']) {
+    const file = path.join(sourceDir, name);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile() || !fs.statSync(file).size) {
+      throw new Error(`Runtime Vulkan incompleto: falta ${name} em ${sourceDir}.`);
+    }
+  }
+}
+
 function stageFfmpeg(sourceDir, destDir, platform = process.platform) {
   const exe = name => (platform === 'win32' ? `${name}.exe` : name);
   fs.mkdirSync(destDir, { recursive: true });
@@ -139,6 +152,7 @@ export function packageElectronApp({
   outDir = DEFAULT_OUT_DIR,
   backendDir = DEFAULT_BACKEND_DIR,
   ffmpegDir = '',
+  vulkanDir = '',
   allowMissingBackend = false,
   allowSystemFfmpeg = false,
   exportDir = '',
@@ -174,6 +188,7 @@ export function packageElectronApp({
   }
 
   const ffmpeg = resolveFfmpegSource({ root, ffmpegDir, allowSystemFfmpeg, env, platform });
+  validateVulkanRuntime(vulkanDir, platform);
 
   // Nunca toca em `dist/`; limpa apenas o destino separado em `release/electron/...`.
   fs.rmSync(outDir, { recursive: true, force: true });
@@ -216,6 +231,16 @@ export function packageElectronApp({
   const targetFfmpegDir = path.join(resourcesDir, 'ffmpeg');
   stageFfmpeg(ffmpeg.dir, targetFfmpegDir, platform);
 
+  const targetVulkanDir = vulkanDir ? path.join(resourcesDir, 'whisper.cpp') : null;
+  if (targetVulkanDir) {
+    fs.mkdirSync(targetVulkanDir, { recursive: true });
+    for (const entry of fs.readdirSync(vulkanDir, { withFileTypes: true })) {
+      if (entry.isFile() && (/\.dll$/i.test(entry.name) || entry.name === 'whisper-cli.exe' || /^(LICENSE|NOTICE|COPYING)/i.test(entry.name))) {
+        fs.copyFileSync(path.join(vulkanDir, entry.name), path.join(targetVulkanDir, entry.name));
+      }
+    }
+  }
+
   let exportedDir = null;
   if (exportDir) {
     exportedDir = path.join(exportDir, 'Electron', stack, 'Lauda Local');
@@ -231,6 +256,7 @@ export function packageElectronApp({
     backendDir: hasBackend ? targetBackendDir : null,
     ffmpegDir: targetFfmpegDir,
     ffmpegLgpl: ffmpeg.lgplRecommended,
+    vulkanDir: targetVulkanDir,
     exportedDir,
   };
 }
@@ -278,6 +304,7 @@ function main() {
     outDir: opts.outDir,
     backendDir: opts.backendDir,
     ffmpegDir: opts.ffmpegDir,
+    vulkanDir: opts.vulkanDir,
     allowMissingBackend: opts.allowMissingBackend,
     allowSystemFfmpeg: opts.allowSystemFfmpeg,
     exportDir: opts.exportDir,
@@ -305,6 +332,7 @@ function main() {
   console.log(`  frontend   : ${summary.appDir}`);
   console.log(`  backend    : ${summary.backendDir ?? '(não incluído)'}`);
   console.log(`  ffmpeg     : ${summary.ffmpegDir}`);
+  console.log(`  Vulkan     : ${summary.vulkanDir ?? '(opcional, não incluído)'}`);
   if (summary.exportedDir) console.log(`  exportado  : ${summary.exportedDir}`);
   if (installer) console.log(`  instalador : ${installer}`);
 }

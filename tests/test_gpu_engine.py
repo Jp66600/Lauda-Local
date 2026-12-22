@@ -68,19 +68,21 @@ def test_a_indisponibilidade_vem_com_motivo():
 
 
 # ------------------------------------------------ quem decide é a medição --
-def test_sem_medicao_o_trabalho_fica_no_processador(com_directml):
+def test_sem_medicao_o_trabalho_fica_no_processador(com_directml, tmp_path, monkeypatch):
     """Ligar a placa no escuro pode deixar MAIS lento. Medido: 8,3x contra 5,1x."""
-    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]))
+    monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
+    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]), models_dir=tmp_path)
 
     assert escolha.engine == "ctranslate2"
     assert escolha.device == "cpu"
     assert "sem medição DirectML" in " ".join(escolha.notes)
 
 
-def test_com_a_placa_ganhando_o_trabalho_vai_para_ela(com_directml):
+def test_com_a_placa_ganhando_o_trabalho_vai_para_ela(com_directml, tmp_path, monkeypatch):
+    monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
     _medicao(RADEON, placa_ganha=True)
 
-    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]))
+    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]), models_dir=tmp_path)
 
     assert escolha.engine == "onnx"
     assert escolha.device == "dml"
@@ -89,25 +91,27 @@ def test_com_a_placa_ganhando_o_trabalho_vai_para_ela(com_directml):
     assert escolha.on_gpu
 
 
-def test_com_o_processador_ganhando_a_placa_fica_de_fora(com_directml):
+def test_com_o_processador_ganhando_a_placa_fica_de_fora(com_directml, tmp_path, monkeypatch):
+    monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
     _medicao(RADEON, placa_ganha=False)
 
-    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]))
+    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]), models_dir=tmp_path)
 
     assert escolha.engine == "ctranslate2"
     assert escolha.device == "cpu"
     assert "medição favoreceu o processador" in " ".join(escolha.notes)
 
 
-def test_a_medicao_e_por_placa_e_por_modelo(com_directml):
+def test_a_medicao_e_por_placa_e_por_modelo(com_directml, tmp_path, monkeypatch):
     """Trocar o modelo muda a conta: o que vale para o small não vale para o turbo."""
+    monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
     _medicao(RADEON, placa_ganha=True, model="small")
 
     assert select_runtime(
-        requested_model="small", hardware=_maquina([RADEON])
+        requested_model="small", hardware=_maquina([RADEON]), models_dir=tmp_path
     ).engine == "onnx"
     assert select_runtime(
-        requested_model="large-v3-turbo", hardware=_maquina([RADEON])
+        requested_model="large-v3-turbo", hardware=_maquina([RADEON]), models_dir=tmp_path
     ).engine == "ctranslate2", "modelo sem medição não herda a do outro"
 
 
@@ -147,10 +151,11 @@ def test_gpu_desligada_nos_limites_desliga_tambem_a_placa_amd(com_directml):
     assert escolha.device == "cpu"
 
 
-def test_modelo_sem_build_onnx_fica_no_processador(com_directml):
+def test_modelo_sem_build_onnx_fica_no_processador(com_directml, tmp_path, monkeypatch):
+    monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
     _medicao(RADEON, placa_ganha=True, model="large-v3")
 
-    escolha = select_runtime(requested_model="large-v3", hardware=_maquina([RADEON]))
+    escolha = select_runtime(requested_model="large-v3", hardware=_maquina([RADEON]), models_dir=tmp_path)
 
     assert escolha.engine == "ctranslate2"
     assert "não tem build ONNX" in " ".join(escolha.notes)
@@ -216,14 +221,15 @@ def test_a_janela_do_whisper_nao_muda():
     assert onnx_engine.SAMPLE_RATE == 16000
 
 
-def test_sem_directml_instalado_o_programa_segue_no_processador(monkeypatch):
+def test_sem_directml_instalado_o_programa_segue_no_processador(tmp_path, monkeypatch):
     """É o caso de todo Linux e de todo macOS. Não é defeito, é ausência."""
+    monkeypatch.delenv("LAUDA_WHISPER_CPP", raising=False)
     monkeypatch.setattr(
         onnx_engine, "available", lambda: (False, "onnxruntime sem DirectML.")
     )
     _medicao(RADEON, placa_ganha=True)
 
-    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]))
+    escolha = select_runtime(requested_model="small", hardware=_maquina([RADEON]), models_dir=tmp_path)
 
     assert escolha.engine == "ctranslate2"
     assert escolha.device == "cpu"

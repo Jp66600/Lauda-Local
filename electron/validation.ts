@@ -1,8 +1,10 @@
+import { parseSubtitlePreferences } from './subtitle-preferences.js';
 import path from 'node:path';
 import { MAX_SPEAKER_HINTS, MAX_SPEAKER_HINT_LENGTH } from './speaker-hints.js';
 import { parseMeetingPreset, parseVoiceLibrary, parseVoiceTask } from './voices.js';
 import { parseProjectLibrary, parseProjectSnapshot, parseProjectTask } from './projects.js';
 import { normalizeOutputPlan, parseDeliveries } from './output-plan.js';
+import { JOB_OUTCOMES } from './job-outcome.js';
 import { normalizeCueStyle, normalizeVideoStyle } from './video-style.js';
 import type { DownloadLimitsConfig, HistoryImportMode, JobOptions, LogCursor, LogCursorEntry, MeetingPreset, ModelKind, OutputFilesQueryOptions, Preferences, ProgressMeta, QueueStore, QueueItem, QueueSchedule, QueueScheduleOptions, QueueScheduleRequest, ResourceLimits, ScheduleReconcileAction, TaskAction, TaskResult, WorkerEvent } from './contracts.js';
 import { normalizeCheckpointKeys } from './checkpoints.js';
@@ -65,10 +67,10 @@ const ALLOWED_LIMIT_KEYS = new Set(['cpu_percent', 'ram_percent', 'gpu_percent',
 const ALLOWED_DOWNLOAD_LIMIT_KEYS = new Set(['max_mb_per_sec', 'min_free_gb', 'max_retries']);
 const ALLOWED_MODEL_KINDS = new Set<ModelKind>(['asr-ctranslate2', 'asr-onnx', 'asr-vulkan', 'diarize-ecapa', 'diarize-pyannote', 'ollama']);
 const ONNX_MODEL_CHOICES = new Set(['tiny', 'base', 'small', 'large-v3-turbo']);
-const ALLOWED_PREF_KEYS = new Set(['theme', 'options', 'limits', 'download_limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id', 'project_id', 'notify_on_complete']);
+const ALLOWED_PREF_KEYS = new Set(['ui_mode', 'theme', 'options', 'limits', 'download_limits', 'ollama_model', 'ollama_think', 'open_folder', 'history_max_entries', 'meeting_preset_id', 'project_id', 'notify_on_complete', 'minimize_to_tray']);
 const LEGACY_DISK_PREF_KEYS = new Set([...ALLOWED_PREF_KEYS, 'job', 'gpu_bench']);
 const ALLOWED_STORE_KEYS = new Set(['version', 'items', 'paused', 'schedule', 'watchReceipts']);
-const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outputs', 'deliveries', 'startedAt', 'finishedAt', 'progressMeta']);
+const ALLOWED_ITEM_KEYS = new Set(['id', 'name', 'options', 'status', 'stage', 'fraction', 'message', 'outcome', 'outputs', 'deliveries', 'startedAt', 'finishedAt', 'progressMeta']);
 const ALLOWED_PROGRESS_META_KEYS = new Set(['substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
 const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
   'startsAt', 'launchWhenClosed', 'wakeComputer',
@@ -76,11 +78,11 @@ const ALLOWED_SCHEDULE_REQUEST_KEYS = new Set([
   'pauseAtWindowEnd', 'requireAcPower', 'requireIdle', 'idleMinutes', 'pauseWhenConditionsLost',
 ]);
 const ALLOWED_SCHEDULE_KEYS = new Set([...ALLOWED_SCHEDULE_REQUEST_KEYS, 'id', 'taskName', 'activeWindowEndAt']);
-const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
+const ALLOWED_EVENT_KEYS = new Set(['t', 'stage', 'fraction', 'message', 'kind', 'outcome', 'result', 'deliveries', 'substage', 'indeterminate', 'audio_pos', 'audio_total', 'speed_x', 'engine_label']);
 const ALLOWED_TASK_ACTIONS = new Set<TaskAction>(['start-ollama', 'backfill', 'benchmark', 'pull-model', 'install-model', 'uninstall-model', 'plan-migration', 'apply-migration', 'edit-transcript', 'voice-profiles', 'projects', 'rename-job', 'export-video-clip', 'map-topics', 'ask-transcript']);
 const ALLOWED_TASK_PAYLOAD_KEYS: Record<TaskAction, Set<string>> = {
   'start-ollama': new Set(),
-  'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed']),
+  'voice-profiles': new Set(['operation', 'id', 'name', 'person_ids', 'data_path', 'source_path', 'expected_segments', 'confirmed', 'subtitle_preferences']),
   projects: new Set(['operation', 'id', 'name', 'description', 'keywords', 'replacements', 'meeting_preset_id', 'data_path', 'project_id']),
   backfill: new Set(['output_dir', 'data_path', 'formats', 'density']),
   benchmark: new Set(['options']),
@@ -311,8 +313,10 @@ export function parsePreferences(value: unknown, { allowLegacyDiskKeys = false }
   assertMaxJsonBytes(data, MAX_OPTIONS_BYTES, 'Preferências excedem o tamanho permitido.');
   assertKnownKeys(data, allowLegacyDiskKeys ? LEGACY_DISK_PREF_KEYS : ALLOWED_PREF_KEYS, 'preferências');
   if (data.theme !== undefined && !['auto', 'claro', 'escuro'].includes(data.theme)) throw new Error('Tema inválido.');
+  if (data.ui_mode !== undefined && !['simple', 'advanced'].includes(data.ui_mode)) throw new Error('Modo de visualização inválido.');
   if (data.open_folder !== undefined) parseBoolean(data.open_folder, 'open_folder');
   if (data.notify_on_complete !== undefined) parseBoolean(data.notify_on_complete, 'notify_on_complete');
+  if (data.minimize_to_tray !== undefined) parseBoolean(data.minimize_to_tray, 'minimize_to_tray');
   if (data.download_limits !== undefined) parseDownloadLimits(data.download_limits);
   if (data.history_max_entries !== undefined) normalizeHistoryRetention(data.history_max_entries);
   if (data.meeting_preset_id !== undefined) string(data.meeting_preset_id, 'meeting_preset_id', 128, { singleLine: true });
@@ -419,6 +423,7 @@ export function migrateStore(value: unknown): { store: QueueStore; migrated: boo
     }
     if (item.outputs !== undefined) parseOutputsMap(item.outputs, 'outputs');
     if (item.deliveries !== undefined) parseDeliveries(item.deliveries, 'item.deliveries');
+    if (item.outcome !== undefined && !JOB_OUTCOMES.includes(item.outcome)) throw new Error('Desfecho da fila inválido.');
     if (item.startedAt !== undefined && item.startedAt !== null && (typeof item.startedAt !== 'number' || !Number.isFinite(item.startedAt) || item.startedAt < 0)) {
       throw new Error('startedAt inválido.');
     }
@@ -471,9 +476,10 @@ export function parseEvent(value: unknown): WorkerEvent {
   } else if (data.kind !== undefined) {
     string(data.kind, 'kind', 128, { nonEmpty: true, singleLine: true });
   }
-  if (data.t === 'done' || data.t === 'outputs') parseOutputsMap(data.result, 'result');
+  if (data.outcome !== undefined && ((data.t !== 'done' && data.t !== 'error') || !JOB_OUTCOMES.includes(data.outcome))) throw new Error('Desfecho do worker inválido.');
+  if (data.t === 'done' || data.t === 'outputs' || (data.t === 'error' && data.result !== undefined)) parseOutputsMap(data.result, 'result');
   if (data.deliveries !== undefined) {
-    if (data.t !== 'done' && data.t !== 'outputs') throw new Error('Evento do worker inválido.');
+    if (data.t !== 'done' && data.t !== 'outputs' && data.t !== 'error') throw new Error('Evento do worker inválido.');
     parseDeliveries(data.deliveries, 'evento');
   }
   return structuredClone(data) as WorkerEvent;
@@ -630,7 +636,7 @@ function parseSubtitleCues(rawCues: unknown, allowOverlap = false) {
   if (!Array.isArray(rawCues) || rawCues.length > 50_000) throw new Error('Lista de legendas inválida.');
   let previousBoundary = 0;
   const ids = new Set<number>();
-  const fields = new Set(['id', 'start', 'end', 'text', 'speaker', 'style_override']);
+  const fields = new Set(['id', 'start', 'end', 'text', 'speaker', 'style_override', 'subtitle_preferences']);
   return rawCues.map(raw => {
     const cue = object(raw, 'Legenda inválida.');
     assertKnownKeys(cue, fields, 'legenda');
@@ -646,6 +652,7 @@ function parseSubtitleCues(rawCues: unknown, allowOverlap = false) {
       text: string(cue.text, 'texto', 32768, { nonEmpty: true }),
       speaker: cue.speaker == null ? null : string(cue.speaker, 'falante', 128, { singleLine: true }),
       style_override: normalizeCueStyle(cue.style_override ?? {}),
+      ...(cue.subtitle_preferences !== undefined ? { subtitle_preferences: parseSubtitlePreferences(cue.subtitle_preferences) } : {}),
     };
   });
 }
@@ -1065,13 +1072,24 @@ export function parseVideoActionPayload(raw: unknown): Record<string, unknown> {
     'op', 'style', 'width', 'height', 'rotation', 'sar', 'sample_text', 'sample_speaker',
     'media_path', 'data_path', 'frame_seconds', 'cue_start', 'cue_end', 'density', 'profile_id', 'output_format', 'render_frame',
     'id', 'name', 'file_path', 'current_style',
+    'request_id', 'kind',
   ]);
   assertKnownKeys(data, allowed, 'video-action');
   const op = string(data.op, 'op', 64, { nonEmpty: true, singleLine: true });
-  if (!['editor-frame', 'capabilities', 'preview', 'list-presets', 'save-preset', 'delete-preset', 'import-template'].includes(op)) {
+  if (!['timeline-data', 'cancel-timeline', 'editor-frame', 'capabilities', 'preview', 'list-presets', 'save-preset', 'delete-preset', 'import-template'].includes(op)) {
     throw new Error(`Operação de vídeo inválida: ${op}.`);
   }
   const out: Record<string, unknown> = { op };
+  if (op === 'timeline-data' || op === 'cancel-timeline') {
+    assertKnownKeys(data, new Set(['op', 'data_path', 'request_id', 'kind']), 'timeline');
+    out.request_id = string(data.request_id, 'request_id', 96, { nonEmpty: true, singleLine: true });
+    if (op === 'timeline-data') {
+      out.data_path = parseMediaStreamRequest(data.data_path);
+      if (data.kind !== 'waveform' && data.kind !== 'thumbnails') throw new Error('Referência de timeline inválida.');
+      out.kind = data.kind;
+    }
+    return out;
+  }
   if (op === 'editor-frame') {
     out.data_path = parseMediaStreamRequest(data.data_path);
     if (typeof data.frame_seconds !== 'number' || !Number.isFinite(data.frame_seconds) || data.frame_seconds < 0) throw new Error('Tempo de prévia inválido.');

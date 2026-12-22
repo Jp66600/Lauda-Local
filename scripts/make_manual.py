@@ -196,7 +196,7 @@ def section_intro() -> list:
         ]),
         heading("O que ele não faz", "h2"),
         *bullets([
-            "Não é editor: não corta, não converte nem exporta mídia.",
+            "O Editor de vídeo revisa legendas e exporta clipes; não oferece montagem de cenas ou efeitos de vídeo.",
             "Não traduz.",
             "Não envia nada para a nuvem, nem para \u201cmelhorar o modelo\u201d.",
             "Não substitui revisão humana: o Whisper erra com sotaque forte, ruído, "
@@ -281,6 +281,42 @@ def section_open() -> list:
 
 def section_interface() -> list:
     return [
+        heading("Editor de vídeo: painéis acoplados", "h2"),
+        para(
+            "Em <b>Resultados → Arquivos e Vídeo → Abrir no editor de vídeo</b>, "
+            "o explorador à esquerda reúne legendas pesquisáveis, filtros por falante/alertas, "
+            "trabalhos com miniaturas e presets. O monitor central acompanha o texto e estilo "
+            "do inspetor à direita. A timeline permanece na base, sem rolar a página inteira. "
+            "Arraste os divisores para ajustar as larguras e a altura da timeline; pelo teclado, "
+            "foque o divisor e use setas, Shift + setas, Home ou End."
+        ),
+        para(
+            "Para controlar quanto texto aparece por vez, selecione uma fala e use "
+            "<b>Tamanho de legenda por pessoa</b>. Informe as <b>Palavras máximas na tela</b> "
+            "e aplique às falas daquela pessoa. O limite conta só as palavras faladas, "
+            "sem o rótulo do nome, e divide o texto em partes sem apagar conteúdo. "
+            "<b>Salvar e regerar saídas</b> grava o ajuste no trabalho, SRT/VTT e na "
+            "renderização/clipes; a transcrição completa permanece. O cadastro pode guardar "
+            "a preferência para reutilização em novos trabalhos com aquele participante. "
+            "Deixe vazio para restaurar o padrão. CPS de leitura é opcional."
+        ),
+        para(
+            "A identificação continua baseada na voz. Ao confirmar amostras revisadas de "
+            "resultados, o cadastro também acumula média e variação do ritmo de fala. "
+            "Após três amostras com texto compatível, o ritmo é um apoio pequeno ao desempate; "
+            "não substitui os limites de similaridade da voz. Transcrições sem revisão não "
+            "alimentam automaticamente esse aprendizado. Variações de ritmo são toleradas."
+        ),
+        para(
+            "Selecione legendas com Ctrl/Shift para editar em lote. No inspetor, altere texto, "
+            "falante, início/fim e estilo; os sliders têm campos numéricos ao lado. Use "
+            "<b>Prévia exata do quadro</b> para conferir a renderização ffmpeg. O transporte "
+            "oferece reprodução, parada, velocidade e repetição da seleção. Na timeline, "
+            "escolha o cursor, snap, acompanhamento da agulha e zoom até 64× (Ctrl + roda). "
+            "<b>S</b> divide, <b>Delete</b> exclui e <b>Ctrl+Z / Ctrl+Shift+Z</b> desfaz/refaz "
+            "fora de campos de texto. <b>Salvar e regerar saídas</b> preserva a mídia original; "
+            "clipes podem ser exportados diretamente da seleção de legendas consecutivas."
+        ),
         heading("3. A janela, campo a campo"),
         para(
             "A janela tem uma <b>barra lateral</b> com nove páginas. A primeira, "

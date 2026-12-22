@@ -10,11 +10,11 @@ export async function checkRun44({ temporary, launch, connect, terminateTree, un
   const python =
     process.env.LAUDA_PYTHON ||
     path.join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-  const ffmpeg = execFileSync(
+  const { ffmpeg, ffprobe } = JSON.parse(execFileSync(
     python,
-    ['-c', 'from lauda.ffmpeg_tools import resolve_tools; print(resolve_tools().ffmpeg)'],
+    ['-c', 'import json; from lauda.ffmpeg_tools import resolve_tools; t=resolve_tools(); print(json.dumps({"ffmpeg":str(t.ffmpeg),"ffprobe":str(t.ffprobe)}))'],
     { cwd: root, env: { ...process.env, PYTHONPATH: path.join(root, 'src') }, encoding: 'utf8', windowsHide: true },
-  ).trim();
+  ));
 
   const profile = path.join(temporary, 'profile-run44');
   const outDir = path.join(temporary, 'out-run44');
@@ -183,7 +183,14 @@ export async function checkRun44({ temporary, launch, connect, terminateTree, un
     ],
   });
 
-  const child = launch(profile);
+  // O app liga sozinho o Ollama instalado; sem esconder o binário, o passo 7 nunca o encontraria fora do ar.
+  const isolated = path.join(temporary, 'programs-run44');
+  fs.mkdirSync(isolated, { recursive: true });
+  const safePath = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32') : isolated;
+  const child = launch(profile, [], {
+    LOCALAPPDATA: isolated, ProgramFiles: isolated, PATH: safePath, Path: safePath,
+    LAUDA_FFMPEG: ffmpeg, LAUDA_FFPROBE: ffprobe,
+  });
   try {
     const ui = await connect(profile, child);
     const wait = (expression, label, timeout = 60000) => until(() => ui(expression), `RUN-44 ${label}`, timeout);
@@ -269,6 +276,7 @@ export async function checkRun44({ temporary, launch, connect, terminateTree, un
     })()`);
     await ui(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.includes('Gerar / Atualizar mapa')).click()`);
     await wait(`Boolean(document.querySelector('dialog[open] [role="alert"]')) && document.querySelectorAll('dialog[open] [data-testid^="topic-group-"]').length >= 1`, 'erro acionável com Ollama fora do ar preservando cache offline');
+    await assert.rejects(fetch(`${ollamaHost}/api/tags`), 'Nenhum Ollama real pode ter sido ligado pelo cenário');
 
     await terminateTree(child);
     await until(() => child.exitCode !== null, 'encerrar Electron RUN-44');

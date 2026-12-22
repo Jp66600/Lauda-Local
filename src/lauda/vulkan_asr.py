@@ -193,8 +193,9 @@ def transcribe(wav_path: Path, options: JobOptions, choice: RuntimeChoice, *, pr
                 args.extend(["-mc", "0"])
             if options.effective_initial_prompt:
                 args.extend(["--prompt", options.effective_initial_prompt])
-            if options.word_timestamps:
-                args.extend(["-ml", "1", "-sow"])
+            # Sem `-ml 1 -sow`: isso faria de cada palavra um segmento e a
+            # diarização procuraria uma voz por palavra. O JSON completo (`-ojf`)
+            # já traz o tempo de cada token, que `parse_segments` agrupa.
             details = _invoke(args, timeout=600, progress=progress, label=label)
             verify_gpu(details, choice.device_name or "")
             json_path = output.with_suffix(".json")

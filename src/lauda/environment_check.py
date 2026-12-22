@@ -145,7 +145,7 @@ def check_environment(options: JobOptions, *, hardware: HardwareInfo | None = No
         for package in ("onnxruntime-directml", "optimum-onnx"):
             checks.append(_dependency(package, selected.engine == "onnx", "Instale requirements-amd.txt no ambiente Python usado pelo Lauda para usar DirectML no Windows."))
         for package in ("faster-whisper", "ctranslate2"):
-            checks.append(_dependency(package, selected.engine != "onnx", "Instale requirements.txt no ambiente Python mostrado acima."))
+            checks.append(_dependency(package, selected.engine == "ctranslate2", "Instale requirements.txt no ambiente Python mostrado acima."))
     except Exception as exc:
         checks.append({"item": "Motor ASR", "required": True, "ok": False, "reason": str(exc), "fix": "Confira as dependências Python; selecione CPU para dispensar o motor GPU opcional."})
 
@@ -160,9 +160,15 @@ def check_environment(options: JobOptions, *, hardware: HardwareInfo | None = No
     except (ValueError, OSError) as exc:
         ollama = {"available": False, "models": [], "errors": {"endpoint": str(exc)}, "endpoint": {"host": options.ollama_host}}
     host = ollama.get("endpoint", {}).get("host", options.ollama_host)
-    checks.append({"item": "Ollama", "required": options.summarize or options.auto_title or options.ai_file_naming, "ok": bool(ollama["available"]), "path": host, "version": ollama.get("server", {}).get("version"), "reason": "; ".join(f"{key}: {value}" for key, value in ollama.get("errors", {}).items()) or "Serviço acessível no destino configurado.", "fix": "Confira o destino em Configurações e abra o serviço correspondente, ou desative resumo e título automático. ASR e legendas podem continuar sem Ollama."})
+    ollama_ready = bool(ollama["available"] or ollama.get("can_start_local"))
+    ollama_reason = (
+        "; ".join(f"{key}: {value}" for key, value in ollama.get("errors", {}).items())
+        if not ollama_ready
+        else ("Ollama instalado; abre automaticamente quando necessário." if not ollama["available"] else "Serviço acessível no destino configurado.")
+    )
+    checks.append({"item": "Ollama", "required": options.summarize or options.auto_title or options.ai_file_naming, "ok": ollama_ready, "path": host, "version": ollama.get("server", {}).get("version"), "reason": ollama_reason, "fix": "Instale o Ollama neste computador ou desative resumo e título automático. ASR e legendas podem continuar sem Ollama."})
     from .summarize import pick_model
 
     selected_model, reason = pick_model(options, ollama.get("models", []))
-    checks.append({"item": "Modelo Ollama instalado", "required": options.summarize or options.auto_title or options.ai_file_naming, "ok": selected_model is not None, "path": selected_model, "reason": reason + "; carga e memória ainda precisam de ensaio real", "fix": "Baixe explicitamente um modelo em Configurações no endpoint escolhido, ou desative resumo/título. Espaço e downloads em curso no servidor não são verificáveis por esta consulta."})
+    checks.append({"item": "Modelo Ollama instalado", "required": options.summarize or options.auto_title or options.ai_file_naming, "ok": selected_model is not None, "path": selected_model, "reason": reason + "; carga e memória ainda precisam de ensaio real", "fix": "Baixe explicitamente um modelo em Configurações, ou desative resumo/título."})
     return {"checks": checks, "ollama": ollama, "ready": all(c["ok"] for c in checks if c["required"])}

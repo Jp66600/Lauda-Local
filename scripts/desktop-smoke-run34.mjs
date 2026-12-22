@@ -8,7 +8,7 @@ export async function checkRun34({ temporary, media, launch, connect, connectSoc
   const output = path.join(temporary, 'out-run34');
   fs.mkdirSync(profile); fs.mkdirSync(output);
   // Sem Ollama: endpoint deliberadamente inacessível, sem resumo/título solicitados.
-  fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({ options: { output_dir: output, model: 'small', word_timestamps: true, asr_second_pass: true, ollama_host: 'http://127.0.0.1:1', summarize: false } }));
+  fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({ ui_mode: 'advanced', options: { output_dir: output, model: 'small', word_timestamps: true, asr_second_pass: true, ollama_host: 'http://127.0.0.1:1', summarize: false } }));
   const child = launch(profile);
   const ui = await connect(profile, child);
   const main = await connectSocket(await until(() => child.inspector));
@@ -24,11 +24,43 @@ export async function checkRun34({ temporary, media, launch, connect, connectSoc
   const picker = `document.querySelector('section[aria-label="Escolher saídas do trabalho"]')`;
   const aboveFold = () => ui(`(() => {
     document.querySelector('main').scrollTop = 0;
-    const nodes = [document.querySelector('section[aria-label="Selecionar arquivos para a fila"]'), document.querySelector('section[aria-label="Escolher saídas do trabalho"] legend'), document.querySelector('input[aria-label="Texto corrido em TXT"]'), document.querySelector('input[aria-label="Vídeo com legenda gravada em MKV"]')];
+    const nodes = [document.querySelector('section[aria-label="Selecionar arquivos para a fila"]'), document.querySelector('section[aria-label="Escolher saídas do trabalho"] legend'), document.querySelector('input[aria-label="Laudo técnico em TXT"]')];
     return nodes.map(el => { const r = el.getBoundingClientRect(); return { text: el.textContent.trim().slice(0, 50), top: r.top, bottom: r.bottom, visible: r.top >= 0 && r.bottom <= 720 }; });
   })()`);
   const initialLayout = await aboveFold();
   assert.ok(initialLayout.every(r => r.visible), JSON.stringify(initialLayout));
+  const verticalRows = await ui(`(() => {
+    const pickerEl = ${picker};
+    const rows = [...pickerEl.querySelectorAll('[data-output-row]')];
+    const rects = rows.map(row => {
+      const r = row.getBoundingClientRect();
+      const btn = row.querySelector('button[aria-controls]');
+      const btnRect = btn?.getBoundingClientRect();
+      const icon = row.querySelector('label svg[aria-hidden="true"]');
+      const desc = row.querySelector('[id$="-hint"]')?.textContent?.trim() || '';
+      return {
+        id: row.dataset.outputRow,
+        top: r.top,
+        bottom: r.bottom,
+        left: r.left,
+        hasIcon: Boolean(icon),
+        hasDesc: desc.length > 20,
+        btnOk: Boolean(btnRect && btnRect.width >= 24 && btnRect.height >= 24),
+      };
+    });
+    const stacked = rects.every((cur, idx) => idx === 0 || cur.top >= rects[idx - 1].bottom - 1);
+    const noHorizontalOverflow = document.documentElement.scrollWidth <= window.innerWidth + 1;
+    return { count: rows.length, stacked, noHorizontalOverflow, allHaveMeta: rects.every(r => r.hasIcon && r.hasDesc && r.btnOk) };
+  })()`);
+  assert.equal(verticalRows.count, 13, JSON.stringify(verticalRows));
+  assert.equal(verticalRows.stacked, true, JSON.stringify(verticalRows));
+  assert.equal(verticalRows.noHorizontalOverflow, true, JSON.stringify(verticalRows));
+  assert.equal(verticalRows.allHaveMeta, true, JSON.stringify(verticalRows));
+  await ui(`${picker}.querySelector('[data-output-row="subtitles.srt"] button[aria-controls]').click()`);
+  await wait(() => ui(`${picker}.querySelector('[data-output-row="subtitles.srt"] button[aria-controls]')?.getAttribute('aria-expanded') === 'true'`), 'toggletip abre via clique');
+  await ui.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await ui.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await wait(() => ui(`${picker}.querySelector('[data-output-row="subtitles.srt"] button[aria-controls]')?.getAttribute('aria-expanded') === 'false'`), 'toggletip fecha com Escape');
   assert.equal(await ui(`document.querySelectorAll('li[data-queue-id]').length`), 0);
   await wait(() => ui(`!document.querySelector('[aria-label="Verificação inicial do ambiente"] button').textContent.includes('Verificando')`), 'ambiente consultado');
   const badge = await ui(`document.querySelector('[aria-label="Verificação inicial do ambiente"] button').textContent`);

@@ -228,6 +228,7 @@ def normalize_video_style(raw: Any) -> dict[str, Any]:
 CUE_STYLE_FIELDS = {
     "text_color", "font_family", "font_size", "bold", "italic", "bg_color",
     "bg_opacity", "outline_color", "outline_width", "position", "alignment", "show_speaker",
+    "margin_x_pct", "margin_y_pct", "shadow_color", "shadow_depth",
 }
 
 

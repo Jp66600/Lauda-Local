@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -397,7 +397,7 @@ def list_models_inventory(options: JobOptions) -> dict[str, Any]:
         {
             "id": "pyannote",
             "kind": "diarize-pyannote",
-            "name": "pyannote 3.1 (HF_TOKEN)",
+            "name": "pyannote 3.1",
             "repo": PYANNOTE_PIPELINE,
             "installed": pyannote_installed,
             "size_bytes": pyannote_size,
@@ -406,7 +406,7 @@ def list_models_inventory(options: JobOptions) -> dict[str, Any]:
             "has_token": bool(_hf_token(options)),
             "runtime_available": find_spec("pyannote") is not None and find_spec("torch") is not None,
             "path": str(pyannote_folder),
-            "description": "Diarização avançada com fala sobreposta; exige HF_TOKEN e aceite dos termos no Hugging Face.",
+            "description": "Identifica quem fala mesmo quando duas pessoas falam ao mesmo tempo; exige chave de acesso e aceite dos termos no Hugging Face.",
         },
     ]
 
@@ -839,6 +839,7 @@ def install_model(
         raise ValueError("Informe o modelo a instalar.")
 
     if kind == "ollama":
+        from . import ollama_runtime
         from .summarize import ensure_ollama, pull_model, stop_ollama
 
         est_bytes = 0
@@ -860,10 +861,13 @@ def install_model(
         if est_bytes > 0 and (diagnose_ollama_local(options)):
             _check_disk_headroom(options.models_dir, est_bytes, dl_limits)
 
-        emit({"t": "task-progress", "fraction": None, "message": f"Conectando ao Ollama em {options.ollama_host}...", "indeterminate": True})
-        ok, process = ensure_ollama(replace(options, ollama_autostart=False))
+        emit({"t": "task-progress", "fraction": None, "message": f"Preparando download do modelo {clean_model}...", "indeterminate": True})
+        ok, process = ensure_ollama(options, cancel=cancel) if cancel is not None else ensure_ollama(options)
+        if cancel and cancel.is_set():
+            stop_ollama(process)
+            return {"ok": False, "cancelled": True, "kind": kind, "model": clean_model, "message": f"Download de '{clean_model}' cancelado."}
         if not ok:
-            raise RuntimeError("Ollama indisponível. Instale e abra o serviço Ollama para baixar modelos.")
+            raise RuntimeError(ollama_runtime.human_unavailable_reason(options))
         try:
             def on_ollama_progress(fraction: float | None, msg: str) -> None:
                 emit({
@@ -1094,11 +1098,12 @@ def uninstall_model(
         raise ValueError("Informe o modelo a desinstalar.")
 
     if kind == "ollama":
+        from . import ollama_runtime
         from .summarize import delete_model, ensure_ollama, list_models, stop_ollama
 
-        ok, process = ensure_ollama(replace(options, ollama_autostart=False))
+        ok, process = ensure_ollama(options)
         if not ok:
-            raise RuntimeError("Ollama indisponível. Abra o serviço Ollama para desinstalar modelos.")
+            raise RuntimeError(ollama_runtime.human_unavailable_reason(options))
         try:
             known_size = 0
             try:

@@ -700,14 +700,23 @@ def diarize(
                         centroids[speaker] = normalize(sum(members).tolist())
             else:
                 centroids = {renumbered[key]: value for key, value in centroids.items() if key in renumbered}
-            voice_matches = match(centroids, options.meeting_preset)
+            observed_rates = {}
+            for speaker in {segment.speaker for segment in segments if segment.speaker}:
+                group = [segment for segment in segments if segment.speaker == speaker]
+                seconds = sum(segment.duration for segment in group)
+                if seconds > 0:
+                    observed_rates[speaker] = sum(len("".join(segment.text.split())) for segment in group) / seconds
+            voice_matches = match(centroids, options.meeting_preset, observed_rates=observed_rates)
         except Exception as exc:
             identity_reason = f"Identificação por preset indisponível: {exc}"
             log.warning("%s", identity_reason)
         labels = {item["speaker"]: item["label"] for item in voice_matches}
+        confirmed_people = {item["label"]: item["person_id"] for item in voice_matches if item["status"] == "confirmed"}
+        preferences = {person["id"]: person.get("subtitle_preferences", {}) for person in options.meeting_preset["participants"]}
         for segment in segments:
             if segment.speaker:
                 segment.speaker = labels.get(segment.speaker, f"Convidado / {segment.speaker}")
+                segment.subtitle_preferences = dict(preferences.get(confirmed_people.get(segment.speaker), {}))
     stats = speaker_stats(segments, None)
     applied_speakers = len(stats)
     if not options.force_num_speakers:

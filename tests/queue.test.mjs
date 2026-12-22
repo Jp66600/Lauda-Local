@@ -231,3 +231,45 @@ test('GI-16: controla estados de pausa pendente, confirmada, recusada, retomada 
   assert.equal(queue.snapshot().paused, false);
   assert.equal(queue.snapshot().controlState, 'idle');
 });
+
+test('GI-71: fila distingue sucesso integral, avisos e falha da transcrição', async () => {
+  const { queue, workers } = harness(); queue.enqueue(['a.wav','b.wav','c.wav','d.wav'].map(opts)); queue.start();
+  const result = { 'data.json': path.resolve('a.data.json') };
+  workers[0].event({ t: 'done', outcome: 'ok', result, message: 'Concluído. Observações: GPU desligada' }); workers[0].finish(); await settle();
+  workers[1].event({ t: 'done', outcome: 'warnings', result, message: 'Concluído com avisos: Resumo: prazo esgotado' }); workers[1].finish(); await settle();
+  const srt = { id: 'subtitles.srt', content: 'subtitles', format: 'srt', label: 'SRT', status: 'failed', error: 'Não gerada: a transcrição falhou.' };
+  workers[2].event({ t: 'error', outcome: 'transcription_failed', kind: 'TranscriptionFailed', result, deliveries: [srt], message: "Falha ao carregar o modelo 'large-v3'." });
+  workers[2].finish(); await settle();
+  const items = queue.snapshot().items;
+  assert.deepEqual(items.slice(0, 3).map(item => [item.status, item.outcome]), [['done', 'ok'], ['done', 'warnings'], ['error', 'transcription_failed']]);
+  assert.deepEqual(items[2].outputs, result);
+  assert.equal(items[2].deliveries.find(entry => entry.id === srt.id).error, srt.error);
+  assert.equal(workers.length, 4, 'a falha não interrompe os próximos arquivos');
+});
+
+test('GI-71: código de saída do motor não apaga a causa da falha', async () => {
+  let emit, fail;
+  const queue = new JobQueue((_options, event) => {
+    emit = event;
+    return { done: new Promise((_, reject) => { fail = reject; }), control() {} };
+  }, () => {});
+  queue.enqueue([opts('a.wav')]); queue.start();
+  emit({ t: 'error', outcome: 'transcription_failed', message: "Falha ao carregar o modelo 'large-v3'." });
+  fail(new Error('O motor encerrou com código 1.')); await settle(); await settle();
+  assert.equal(queue.snapshot().items[0].message, "Falha ao carregar o modelo 'large-v3'.");
+});
+
+test('GI-71: fila antiga com falha de ASR deixa de aparecer como concluída', () => {
+  const item = (id, message) => ({ id, name: `${id}.wav`, options: opts(`${id}.wav`), status: 'done', stage: 'render', fraction: 1, message });
+  const { queue } = harness({ version: 2, paused: false, schedule: null, items: [
+    item('a', "Concluído com avisos: Transcrição: Falha ao carregar o modelo 'large-v3'."),
+    item('b', "Concluído com avisos: Retomado de um ponto salvo: vad.; Transcrição: Erro durante a transcrição."),
+    item('c', 'Concluído com avisos: Resumo: Ollama fora'),
+    item('d', 'Concluído'),
+  ] });
+  const items = queue.snapshot().items;
+  assert.deepEqual(items.map(entry => [entry.status, entry.outcome]), [
+    ['error', 'transcription_failed'], ['error', 'transcription_failed'], ['done', 'warnings'], ['done', 'ok'],
+  ]);
+  assert.equal(items[0].message, "Transcrição: Falha ao carregar o modelo 'large-v3'.");
+});

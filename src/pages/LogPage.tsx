@@ -1,10 +1,13 @@
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FileText } from 'lucide-react';
+import { Download, FileText, Loader2, RefreshCw } from 'lucide-react';
 import { CopyButton, OpenFolderButton } from '../components/ActionButtons';
 import type { LogCursor } from '../types';
 import { api, useDesktop, buttonClass, fieldClass, cardClass } from '../desktop';
 import { emptyLogTail, filterLogLines, LOG_FILE_NAMES, LOG_PAGE_LINES, logLines, logLinesText, updateLogTail } from '../logView';
 export { appendLogTail, MAX_LOG_CHARS, LOG_PAGE_LINES } from '../logView';
+
+const FILTERED_EXPORT_HINT = 'Exporta todas as páginas da visão filtrada atual, sem números de linha.';
+const COMPLETE_EXPORT_HINT = 'Exporta o arquivo completo da fonte selecionada, sem filtros nem limite de cauda.';
 
 export const LogPage: React.FC = () => {
   const desktop = useDesktop();
@@ -17,11 +20,12 @@ export const LogPage: React.FC = () => {
   const deferredSearch = useDeferredValue(search);
   const [live, setLive] = useState(true);
   const [pageOffsetFromEnd, setPageOffsetFromEnd] = useState(0);
-  const [exporting, setExporting] = useState(false);
+  const [exportingScope, setExportingScope] = useState<'filtered' | 'complete' | null>(null);
   const [savedPath, setSavedPath] = useState('');
+  const exporting = exportingScope !== null;
 
   async function exportLog(scope: 'filtered' | 'complete') {
-    setExporting(true);
+    setExportingScope(scope);
     try {
       const result = await api().exportLog(scope === 'complete' ? { source, scope } : { source, scope, text: logLinesText(lines, source) });
       if (!result.canceled && result.filePath) {
@@ -29,7 +33,7 @@ export const LogPage: React.FC = () => {
         desktop.notify(`Log exportado para ${result.filePath}`);
       }
     } catch (error) { desktop.error(error); }
-    finally { setExporting(false); }
+    finally { setExportingScope(null); }
   }
 
   async function refresh(incremental = true) {
@@ -79,18 +83,46 @@ export const LogPage: React.FC = () => {
     return lines.slice(start, end);
   }, [lines, safeOffset]);
 
+  const hasActiveFilter = Boolean(deferredSearch || level !== 'all');
+  const filteredExportLabel = hasActiveFilter ? `Exportar filtrado (${lines.length})` : 'Exportar filtrado';
+
   return (
     <div className={`${cardClass} mx-auto max-w-6xl`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-bold">Logs</h2>
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <label className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label className="mr-1 flex items-center gap-2">
             <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={live} onChange={event => setLive(event.target.checked)} />
             Atualizar ao vivo
           </label>
-          <button type="button" className={buttonClass} onClick={() => void refresh(false)}>Atualizar</button>
-          <CopyButton label="Copiar registro" text={logLinesText(lines, source)} />
-          <OpenFolderButton label="Abrir pasta dos logs" open={() => api().openLogsFolder()} />
+          <button type="button" className={buttonClass} onClick={() => void refresh(false)}>
+            <RefreshCw size={14} aria-hidden="true" />
+            Atualizar
+          </button>
+          <CopyButton label="Copiar" text={logLinesText(lines, source)} />
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={exporting || !lines.length}
+            title={FILTERED_EXPORT_HINT}
+            aria-description={FILTERED_EXPORT_HINT}
+            onClick={() => void exportLog('filtered')}
+          >
+            {exportingScope === 'filtered' ? <Loader2 size={14} aria-hidden="true" className="animate-spin" /> : <Download size={14} aria-hidden="true" />}
+            {exportingScope === 'filtered' ? 'Exportando…' : filteredExportLabel}
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={exporting}
+            title={COMPLETE_EXPORT_HINT}
+            aria-description={COMPLETE_EXPORT_HINT}
+            onClick={() => void exportLog('complete')}
+          >
+            {exportingScope === 'complete' ? <Loader2 size={14} aria-hidden="true" className="animate-spin" /> : <Download size={14} aria-hidden="true" />}
+            {exportingScope === 'complete' ? 'Exportando…' : 'Exportar completo'}
+          </button>
+          <OpenFolderButton label="Abrir pasta" context="dos logs" open={() => api().openLogsFolder()} />
         </div>
       </div>
       <div className="flex flex-wrap gap-3">
@@ -105,15 +137,6 @@ export const LogPage: React.FC = () => {
         </select>
         <input aria-label="Procurar no registro" className={`${fieldClass} min-w-48 flex-1`} placeholder="Procurar no registro..." value={search} onChange={event => setSearch(event.target.value)} />
       </div>
-      <details className="rounded-lg border border-lauda-line p-3 text-xs">
-        <summary className="min-h-8 cursor-pointer font-semibold"><Download size={14} aria-hidden="true" className="mr-2 inline" />Exportar…</summary>
-        <p className="my-2 text-lauda-inkSoft">A visão filtrada inclui todas as páginas carregadas, sem números de linha. O arquivo completo inclui todo o conteúdo da fonte, sem filtros nem limite de cauda.</p>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={buttonClass} disabled={exporting || !lines.length} onClick={() => void exportLog('filtered')}>Exportar visão filtrada atual</button>
-          <button type="button" className={buttonClass} disabled={exporting} onClick={() => void exportLog('complete')}>Exportar arquivo completo da fonte</button>
-        </div>
-        {exporting && <p role="status" className="mt-2">Exportando log…</p>}
-      </details>
       {savedPath && <div role="status" className="flex flex-wrap items-center gap-2 text-xs"><span className="break-all">Log salvo em {savedPath}</span><button type="button" className={buttonClass} onClick={() => void api().revealPath(savedPath).catch(desktop.error)}>Revelar na pasta</button></div>}
       {truncated && <p className="text-xs text-lauda-inkSoft">Exibindo somente a cauda dos logs. Os números correspondem às linhas dos arquivos originais; exporte o arquivo completo para obter os registros anteriores.</p>}
       {source === 'app' && <p className="text-xs text-lauda-inkSoft">A numeração é independente em lauda.log e electron-main.log.</p>}

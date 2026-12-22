@@ -211,7 +211,7 @@ def build() -> Path:
             " +-- App.tsx (Sidebar + Header + modais/toasts)",
             "      +-- JobPage            Novo trabalho (DropZone, OutputPlanPicker, QueuePanel)",
             "      +-- ResultsPage        Hub de Resultados (Resumo, Transcricao, Legendas, Arquivos/Video, Chat)",
-            "      +-- VideoEditorPage    Editor de Video e Legendas (player sincronizado, timeline, clipes)",
+            "      +-- VideoEditorPage    Workstation NLE (explorador, monitor, inspetor, timeline)",
             "      +-- FilesPage          Historico, importacao/exportacao e checkpoints",
             "      +-- LimitsPage         Desempenho (Resumo, Limites, Diagnostico e GPU/Vulkan)",
             "      +-- SettingsPage       Configuracoes (Geral, Modelos/Ollama, Equipe/Vozes, Pastas monitoradas)",
@@ -282,6 +282,19 @@ def build() -> Path:
             "antes de liberar downloads. <font name='Mono' size='9'>AsrGpuHelp</font> "
             "compartilha a orientação para <font name='Mono' size='9'>whisper.cpp</font> "
             "Vulkan (pesos GGML gerenciados explicitamente e confirmação real nos logs).",
+        ),
+        para(
+            "O <b>Editor de vídeo</b> ocupa a altura útil de main sem rolagem global. "
+            "VideoExplorer contém abas de legendas/trabalhos/presets e miniaturas por streaming "
+            "local; VideoDockDivider ajusta proporções com ponteiro ou teclado. O monitor "
+            "central e o inspetor têm áreas próprias; VideoTimeline fica acoplada na base "
+            "com snap, auto-scroll, modos de cursor e zoom ancorado em Ctrl + roda. "
+            "O histórico de edição e os contratos IPC de salvamento/clipes são preservados. "
+            "SpeakerSubtitlePreferences aplica max_words/target_cps por falante; a prévia "
+            "e cues.py dividem pelas mesmas fronteiras de palavras, com estimativa proporcional "
+            "quando os tempos não correspondem ao texto. Preferências opcionais sobrevivem "
+            "a JSON, edição e snapshots de pessoas. voice_rhythm.py acumula estatísticas "
+            "somente de amostras revisadas, com contribuição limitada ao desempate acústico.",
         ),
         para(
             "Em <font name='Mono' size='9'>LogPage</font>, os números originais por "

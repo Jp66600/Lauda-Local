@@ -329,12 +329,14 @@ def export(
     Com `only`, regrava apenas aqueles ids e preserva o estado anterior dos
     outros (usado para repetir somente o que faltou).
     """
+    from .outcome import transcription_failure
     from .report import write_plain_transcript, write_report
     from .serialize import write_json
     from .subtitles import write_srt, write_vtt
 
     paths.base_dir.mkdir(parents=True, exist_ok=True)
     paths.effective_visible_dir.mkdir(parents=True, exist_ok=True)
+    asr_failed = transcription_failure(result) is not None
     before = {item.get("id"): dict(item) for item in previous or [] if isinstance(item, dict)}
     outputs = dict(result.outputs) if only is not None else {}
     deliveries: list[dict[str, Any]] = []
@@ -368,6 +370,9 @@ def export(
             continue
         if entry["content"] in ("subtitles", "speech", "video") and not result.segments:
             outputs.pop(out_key, None)
+            if asr_failed:
+                deliveries.append({**base, "status": "failed", "error": "Não gerada: a transcrição falhou."})
+                continue
             msg = (
                 "Sem fala transcrita para legendar no vídeo."
                 if entry["content"] == "video"

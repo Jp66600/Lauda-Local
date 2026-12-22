@@ -45,7 +45,7 @@ test.after(() => {
 
 function renderWithDesktop(element) {
   const ctx = {
-    prefs: { ...defaults, options: { ...defaults.options, output_dir: path.resolve('saida'), ollama_topic_model: 'qwen3:0.6b' } },
+    prefs: { ...defaults, ui_mode: 'advanced', options: { ...defaults.options, output_dir: path.resolve('saida'), ollama_topic_model: 'qwen3:0.6b' } },
     queue: { items: [], running: false, paused: false, activeId: null, schedule: null, controlState: 'idle', controlMessage: null, stopped: false },
     reconciliation: null,
     task: null,

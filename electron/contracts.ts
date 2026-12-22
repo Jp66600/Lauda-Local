@@ -124,7 +124,8 @@ export interface VideoPreviewResult {
 }
 export type DeliveryState = 'done' | 'failed' | 'skipped' | 'pending' | 'cancelled';
 export interface OutputDelivery { id: string; content?: string; format?: string; label?: string; status: DeliveryState; path?: string; error?: string }
-export interface VoicePerson { id: string; name: string; embedding: number[] | null; samples: number; model: string }
+export interface SubtitlePreferences { max_words?: number; target_cps?: number }
+export interface VoicePerson { speech_rhythm?: { mean_cps: number; m2: number; samples: number }; subtitle_preferences?: SubtitlePreferences; id: string; name: string; embedding: number[] | null; samples: number; model: string }
 export interface MeetingPreset { id: string; name: string; participants: VoicePerson[] }
 export interface VoiceLibrary { version: 1; people: VoicePerson[]; presets: { id: string; name: string; person_ids: string[] }[] }
 export interface VoiceMatch { speaker: string; person_id: string | null; name: string | null; similarity: number; status: 'confirmed' | 'suggestion' | 'guest'; label: string; reviewed_name?: string | null; review_status?: 'accepted' | 'corrected' | 'mixed' }
@@ -229,6 +230,7 @@ export interface ModelCatalogResponse {
   };
 }
 export interface Preferences {
+  ui_mode?: 'simple' | 'advanced';
   theme: 'auto' | 'claro' | 'escuro'; options: Partial<JobOptions>; limits: ResourceLimits;
   download_limits?: DownloadLimitsConfig;
   ollama_model?: string; ollama_think?: ThinkLevel; open_folder?: boolean;
@@ -239,6 +241,8 @@ export interface Preferences {
   project_id?: string;
   /** RUN-36: notificação nativa do Windows ao concluir/falhar trabalho. */
   notify_on_complete?: boolean;
+  /** RUN-69: minimizar para a bandeja do Windows ao fechar quando houver fila ou pastas monitoradas. */
+  minimize_to_tray?: boolean;
   [key: string]: unknown;
 }
 export interface EnvironmentCheck {
@@ -320,13 +324,13 @@ export interface HardwareInfo {
 export interface OutputFileEntry { path: string; name: string; type: string; relativePath?: string; modifiedAt?: string }
 export interface OutputWork {
   id: string; title: string; dataPath?: string; date?: string; duration?: number;
-  status: string; artifacts: OutputFileEntry[]; history?: HistoryItem;
+  status: string; outcome?: string; artifacts: OutputFileEntry[]; history?: HistoryItem;
   projectId?: string | null; projectName?: string | null;
 }
 export interface OutputFilesQueryOptions { extensions?: string[]; scanKey?: string }
 export interface OutputSpeechWord { start: number; end: number; word: string; probability?: number | null }
-export interface EditableSubtitle { id: number; start: number; end: number; text: string; speaker: string | null; style_override: Partial<VideoSubtitleStyle> }
-export interface OutputSpeechSegment { style_override?: Partial<VideoSubtitleStyle>; id?: number; start: number; end: number; text: string; speaker?: string | null; words?: OutputSpeechWord[] }
+export interface EditableSubtitle { subtitle_preferences?: SubtitlePreferences; id: number; start: number; end: number; text: string; speaker: string | null; style_override: Partial<VideoSubtitleStyle> }
+export interface OutputSpeechSegment { subtitle_preferences?: SubtitlePreferences; style_override?: Partial<VideoSubtitleStyle>; id?: number; start: number; end: number; text: string; speaker?: string | null; words?: OutputSpeechWord[] }
 export interface OutputDiarizationSummary {
   available: boolean;
   speaker_count: number | null;
@@ -425,7 +429,7 @@ export interface HistoryItem {
   name: string; path: string; output_dir: string; processed_at: string; duration_seconds?: number;
   language?: string; model: string; device: string; status: string; detail?: string;
   coverage?: number; confidence?: number; realtime_factor?: number; report_path?: string; transcript_path?: string; data_path?: string;
-  project_id?: string; project_name?: string;
+  project_id?: string; project_name?: string; outcome?: string;
 }
 export type HistoryImportMode = 'merge' | 'replace';
 export interface HistoryExportBundle {
@@ -516,8 +520,12 @@ export interface ProgressMeta {
   speed_x?: number | null;
   engine_label?: string | null;
 }
+/** Desfecho de um item terminado; `transcription_failed` acompanha sempre o status `error`. */
+export type JobOutcome = 'ok' | 'warnings' | 'transcription_failed';
+
 export interface WorkerEvent {
   t: string;
+  outcome?: JobOutcome;
   stage?: string;
   fraction?: number;
   message?: string;
@@ -540,6 +548,7 @@ export interface QueueItem {
   stage: string;
   fraction: number;
   message: string;
+  outcome?: JobOutcome;
   outputs?: Record<string, string>;
   deliveries?: OutputDelivery[];
   startedAt?: number | null;
@@ -739,6 +748,7 @@ export interface LaudaAPI {
   getMediaInfo(paths: string[]): Promise<MediaInputInfo[]>;
   getVoiceProfiles(): Promise<VoiceLibrary>;
   getProjects(): Promise<ProjectLibrary>;
+  /** Includes cancellable timeline-data (request_id, data_path, kind) and cancel-timeline. */
   videoAction(payload: Record<string, unknown>): Promise<Record<string, any>>;
   getPathForFile(file: File): string;
   selectFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
@@ -773,6 +783,8 @@ export interface LaudaAPI {
   confirmClose?(allowClose: boolean): Promise<void>;
   onConfirmCloseRequest?(callback: (req: CloseConfirmationRequest) => void): () => void;
   onOpenJobResult?(callback: (target: OpenJobResultTarget) => void): () => void;
+  consumeLaunchMedia?(): Promise<string[]>;
+  onOpenMediaPaths?(callback: (paths: string[]) => void): () => void;
   onQueueChanged(callback: (state: QueueState) => void): () => void;
   onQueueError(callback: (message: string) => void): () => void;
   runTask(action: TaskAction, payload: Record<string, unknown>): Promise<TaskResult>;

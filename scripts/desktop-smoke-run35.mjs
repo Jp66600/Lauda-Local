@@ -77,13 +77,13 @@ function makeSimulatedHardware({ profile, directmlWon = false }) {
       ollama_recommendations: {
         recommended_model: 'qwen3:1.7b', gpu_name: null, vram_gb: null, ram_gb: 8,
         cpu_only: true, endpoint_local: true, current_model: 'qwen3:14b', current_fit: 'CPU',
-        current_warning: 'Pesado para 8.0 GB de RAM na CPU (~9.3 GB em disco; ~11.0 GB em uso) — pode ficar lento ou pressionar a memória.',
+        current_warning: 'Pesado para 8,0 GB de RAM na CPU (~9,3 GB em disco; ~11,0 GB em uso) — pode ficar lento ou pressionar a memória.',
         catalog: [
           { model: 'qwen3:0.6b', size_gb: 0.5, runtime_gb: 1, fit: 'CPU', recommended: true, primary_recommended: false, installed: false, summary: 'Ultraleve.', warning: '' },
           { model: 'qwen3:1.7b', size_gb: 1.4, runtime_gb: 2.2, fit: 'CPU', recommended: true, primary_recommended: true, installed: false, summary: 'Leve para CPU.', warning: '' },
           { model: 'qwen3:4b', size_gb: 2.6, runtime_gb: 3.8, fit: 'CPU', recommended: false, primary_recommended: false, installed: false, summary: 'Equilibrado.', warning: '' },
-          { model: 'qwen3:8b', size_gb: 5.2, runtime_gb: 6.5, fit: 'CPU', recommended: false, primary_recommended: false, installed: false, summary: 'Alta qualidade.', warning: 'Pesado para 8.0 GB de RAM na CPU.' },
-          { model: 'qwen3:14b', size_gb: 9.3, runtime_gb: 11, fit: 'CPU', recommended: false, primary_recommended: false, installed: false, summary: 'Pesado.', warning: 'Pesado para 8.0 GB de RAM na CPU (~9.3 GB em disco; ~11.0 GB em uso) — pode ficar lento ou pressionar a memória.' },
+          { model: 'qwen3:8b', size_gb: 5.2, runtime_gb: 6.5, fit: 'CPU', recommended: false, primary_recommended: false, installed: false, summary: 'Alta qualidade.', warning: 'Pesado para 8,0 GB de RAM na CPU.' },
+          { model: 'qwen3:14b', size_gb: 9.3, runtime_gb: 11, fit: 'CPU', recommended: false, primary_recommended: false, installed: false, summary: 'Pesado.', warning: 'Pesado para 8,0 GB de RAM na CPU (~9,3 GB em disco; ~11,0 GB em uso) — pode ficar lento ou pressionar a memória.' },
         ],
       },
     };
@@ -133,13 +133,13 @@ function makeSimulatedHardware({ profile, directmlWon = false }) {
     ollama_recommendations: {
       recommended_model: 'qwen3:8b', gpu_name: 'Radeon RX 580 Series', vram_gb: 8, ram_gb: 32,
       cpu_only: false, endpoint_local: true, current_model: 'qwen3:14b', current_fit: 'Misto GPU+RAM',
-      current_warning: 'Excede os 8.0 GB de VRAM detectados (~9.3 GB pesos / ~11.0 GB com contexto) e vai dividir carga com CPU/RAM ou ficar lento.',
+      current_warning: 'Excede os 8,0 GB de VRAM detectados (~9,3 GB pesos / ~11,0 GB com contexto) e vai dividir carga com CPU/RAM ou ficar lento.',
       catalog: [
         { model: 'qwen3:0.6b', size_gb: 0.5, runtime_gb: 1, fit: 'Cabe na VRAM', recommended: false, primary_recommended: false, installed: true, summary: 'Ultraleve.', warning: '' },
         { model: 'qwen3:1.7b', size_gb: 1.4, runtime_gb: 2.2, fit: 'Cabe na VRAM', recommended: false, primary_recommended: false, installed: false, summary: 'Leve.', warning: '' },
         { model: 'qwen3:4b', size_gb: 2.6, runtime_gb: 3.8, fit: 'Cabe na VRAM', recommended: true, primary_recommended: false, installed: false, summary: 'Equilibrado.', warning: '' },
         { model: 'qwen3:8b', size_gb: 5.2, runtime_gb: 6.5, fit: 'Cabe na VRAM', recommended: true, primary_recommended: true, installed: false, summary: 'Alta qualidade para 8 GB.', warning: '' },
-        { model: 'qwen3:14b', size_gb: 9.3, runtime_gb: 11, fit: 'Misto GPU+RAM', recommended: false, primary_recommended: false, installed: false, summary: 'Pesado.', warning: 'Excede os 8.0 GB de VRAM detectados (~9.3 GB pesos / ~11.0 GB com contexto) e vai dividir carga com CPU/RAM ou ficar lento.' },
+        { model: 'qwen3:14b', size_gb: 9.3, runtime_gb: 11, fit: 'Misto GPU+RAM', recommended: false, primary_recommended: false, installed: false, summary: 'Pesado.', warning: 'Excede os 8,0 GB de VRAM detectados (~9,3 GB pesos / ~11,0 GB com contexto) e vai dividir carga com CPU/RAM ou ficar lento.' },
       ],
     },
   };
@@ -149,7 +149,7 @@ export async function checkRun35({ temporary, launch, connect, connectSocket, te
   const profile = path.join(temporary, 'profile-run35');
   const output = path.join(temporary, 'out-run35');
   fs.mkdirSync(profile); fs.mkdirSync(output);
-  fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({
+  fs.writeFileSync(path.join(profile, 'ui.json'), JSON.stringify({ ui_mode: 'advanced',
     ollama_model: 'qwen3:14b',
     options: { output_dir: output, model: 'small', ollama_host: 'http://127.0.0.1:1', summarize: false },
   }));
@@ -234,7 +234,7 @@ export async function checkRun35({ temporary, launch, connect, connectSocket, te
   // Separação visual Transcrição (Whisper) vs Resumo (Ollama) + alerta de VRAM para qwen3:14b.
   assert.ok(await ui(`Boolean(document.querySelector('[aria-label="Transcrição (Whisper)"]') && document.querySelector('[aria-label="Resumo e título (Ollama)"]'))`));
   await ui(`(() => { const l = [...document.querySelectorAll('label')].find(x => x.textContent === 'Resumo com Ollama'); document.getElementById(l.htmlFor).click(); })()`);
-  await wait(() => ui(`document.querySelector('[data-testid="ollama-vram-warning"]')?.textContent.includes('Excede os 8.0 GB de VRAM')`), 'aviso VRAM Ollama na JobPage');
+  await wait(() => ui(`document.querySelector('[data-testid="ollama-vram-warning"]')?.textContent.includes('Excede os 8,0 GB de VRAM')`), 'aviso VRAM Ollama na JobPage');
 
   // Perfil RX 580 sem DirectML: small é recomendado (sem falsa promessa) e mostra requirements-amd.txt.
   await main(`globalThis.__run35Current = globalThis.__run35Profiles.rx580NoDml`);
@@ -257,7 +257,7 @@ export async function checkRun35({ temporary, launch, connect, connectSocket, te
   await ui(`[...document.querySelectorAll('[role="tab"]')].find(b => b.textContent === 'Resumo e IA (Ollama)').click()`);
   await wait(() => ui(`document.querySelector('[aria-label="Modelos Ollama recomendados para este hardware"]')?.textContent.includes('qwen3:8b')`), 'catálogo Ollama na SettingsPage');
   assert.equal(await main(`globalThis.__run35PullCalls.length`), 0);
-  await wait(() => ui(`document.querySelector('[data-testid="settings-ollama-warning"]')?.textContent.includes('Excede os 8.0 GB de VRAM')`), 'aviso 14b na SettingsPage');
+  await wait(() => ui(`document.querySelector('[data-testid="settings-ollama-warning"]')?.textContent.includes('Excede os 8,0 GB de VRAM')`), 'aviso 14b na SettingsPage');
   await ui(`([...document.querySelectorAll('[data-testid="settings-ollama-warning"] button')].find(b => b.textContent.includes('Usar recomendado (qwen3:8b)'))).click()`);
   await wait(() => ui(`document.querySelector('input[aria-label="Modelo preferido"]').value === 'qwen3:8b'`), 'seleciona qwen3:8b em 1 clique');
   assert.equal(await main(`globalThis.__run35PullCalls.length`), 0);

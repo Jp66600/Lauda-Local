@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from .subtitle_preferences import normalize_subtitle_preferences
 from .types import (
     AudioDiagnostics,
     AudioStreamInfo,
@@ -72,6 +73,7 @@ def to_json_dict(result: JobResult) -> dict[str, Any]:
                 "no_speech_prob": segment.no_speech_prob,
                 "compression_ratio": segment.compression_ratio,
                 "temperature": segment.temperature,
+                **({"subtitle_preferences": segment.subtitle_preferences} if segment.subtitle_preferences else {}),
                 **({"subtitle_locked": True} if segment.subtitle_locked else {}),
                 **({"style_override": segment.style_override} if segment.style_override else {}),
             }
@@ -197,6 +199,7 @@ def from_json_dict(payload: dict[str, Any]) -> JobResult:
         if not isinstance(item, dict):
             raise ValueError("Resultado JSON inválido: segmento deve ser objeto.")
         segment = _build(SegmentInfo, item)
+        segment.subtitle_preferences = normalize_subtitle_preferences(segment.subtitle_preferences)
         segment.words = [_build(WordInfo, word) for word in _expect_list(item.get("words"), "segment.words")]
         segments.append(segment)
 

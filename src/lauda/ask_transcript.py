@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from . import inference, search_index, summarize, topic_mapper
+from . import inference, ollama_runtime, search_index, summarize, topic_mapper
 from .config import JobOptions
 
 _SYSTEM = (
@@ -140,6 +140,7 @@ def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> d
     model = ""
     host = ""
     started = time.monotonic()
+    proc = None
     try:
         question = payload.get("question")
         if type(question) is not str or not question.strip() or len(question) > 2000:
@@ -220,7 +221,22 @@ def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> d
             )
             return inference.bounded_json(req, left, cancel=cancel)
 
-        tags = request("/api/tags")
+        try:
+            tags = request("/api/tags")
+        except (OSError, http.client.HTTPException) as exc:
+            if isinstance(exc, TimeoutError) or (cancel is not None and cancel.is_set()):
+                raise
+            wait_budget = max(1.0, min(30.0, deadline - time.monotonic()))
+            ok, proc = (
+                summarize.ensure_ollama(options, wait=wait_budget, cancel=cancel)
+                if cancel is not None
+                else summarize.ensure_ollama(options, wait=wait_budget)
+            )
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Consulta cancelada; parada no servidor não confirmada.") from exc
+            if not ok:
+                raise OSError(ollama_runtime.human_unavailable_reason(options)) from exc
+            tags = request("/api/tags")
         names = [
             m["name"]
             for m in tags.get("models", [])
@@ -295,3 +311,5 @@ def ask_transcript(payload: dict, *, cancel: threading.Event | None = None) -> d
             "model": model,
             "endpoint": host,
         }
+    finally:
+        summarize.stop_ollama(proc)

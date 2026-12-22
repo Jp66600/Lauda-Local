@@ -569,31 +569,44 @@ def build_topic_map(
         )
         return result
 
-    names, motivo = summarize.list_models(options)
-    if names is None:
+    ok, proc = summarize.ensure_ollama(options, cancel=cancel) if cancel is not None else summarize.ensure_ollama(options)
+    if cancel is not None and cancel.is_set():
+        summarize.stop_ollama(proc)
+        return {"ok": False, "cancelled": True, "message": "Mapeamento temático cancelado."}
+    if not ok:
+        reason = ollama_runtime.human_unavailable_reason(options)
         return {
             "ok": False,
             "available": False,
-            "error": motivo,
-            "reason": motivo,
+            "error": reason,
+            "reason": reason,
         }
-    chosen_model, pick_reason = pick_topic_model(options, names, requested_model=requested_model)
-    if chosen_model is None:
-        return {
-            "ok": False,
-            "available": False,
-            "error": pick_reason,
-            "reason": pick_reason,
-        }
-
-    to_process = [r for r in records if force or not _is_cached(r, chosen_model)]
-    skipped = len(records) - len(to_process)
-    processed = 0
-    errors: list[str] = []
-
-    proj_keywords_by_id = _load_project_keywords_by_id()
-
+    chosen_model: str | None = None
     try:
+        names, motivo = summarize.list_models(options)
+        if names is None:
+            return {
+                "ok": False,
+                "available": False,
+                "error": motivo,
+                "reason": motivo,
+            }
+        chosen_model, pick_reason = pick_topic_model(options, names, requested_model=requested_model)
+        if chosen_model is None:
+            return {
+                "ok": False,
+                "available": False,
+                "error": pick_reason,
+                "reason": pick_reason,
+            }
+
+        to_process = [r for r in records if force or not _is_cached(r, chosen_model)]
+        skipped = len(records) - len(to_process)
+        processed = 0
+        errors: list[str] = []
+
+        proj_keywords_by_id = _load_project_keywords_by_id()
+
         for idx, rec in enumerate(to_process):
             if cancel is not None and cancel.is_set():
                 return {"ok": False, "cancelled": True, "message": "Mapeamento temático cancelado."}
@@ -649,7 +662,9 @@ def build_topic_map(
 
             json_store.update(target_map, _empty_map(), _save_snapshot)
     finally:
-        if options.ollama_unload:
+        if proc is not None:
+            summarize.stop_ollama(proc)
+        elif chosen_model and options.ollama_unload:
             ollama_runtime.unload(options, chosen_model)
 
     final_raw = json_store.read(target_map, _empty_map())

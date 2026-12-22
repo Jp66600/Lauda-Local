@@ -29,7 +29,7 @@ def _source(raw: object) -> Path:
 def run_voice_task(payload: dict) -> dict:
     operation = payload.get("operation")
     allowed = {
-        "save-person": {"operation", "id", "name"},
+        "save-person": {"operation", "id", "name", "subtitle_preferences"},
         "save-preset": {"operation", "id", "name", "person_ids"},
         "delete-person": {"operation", "id"}, "delete-preset": {"operation", "id"},
         "learn-result": {"operation", "id", "data_path", "expected_segments", "confirmed"},
@@ -44,6 +44,7 @@ def run_voice_task(payload: dict) -> dict:
     if not any(p["id"] == payload.get("id") for p in voice_profiles.load()["people"]):
         raise ValueError("Pessoa não encontrada")
     data_path = None
+    observed_cps = None
     stamp = None
     if operation == "learn-result":
         data_path = _source(payload.get("data_path"))
@@ -72,6 +73,10 @@ def run_voice_task(payload: dict) -> dict:
             indices.add(index)
         if len(speakers) != 1 or not next(iter(speakers)):
             raise ValueError("Selecione trechos de um único falante identificado")
+        duration = sum(end - start for start, end in spans)
+        characters = sum(len("".join(result.segments[index].text.split())) for index in indices)
+        if duration > 0 and .5 <= characters / duration <= 100:
+            observed_cps = characters / duration
         source = None
         for candidate in (result.outputs.get("original"), result.source.path):
             try:
@@ -108,5 +113,5 @@ def run_voice_task(payload: dict) -> dict:
     with json_store.locked(data_path) if data_path is not None else nullcontext():
         if data_path is not None and hashlib.sha256(data_path.read_bytes()).digest() != stamp:
             raise ValueError("A transcrição mudou durante o aprendizado; tente novamente")
-        library = voice_profiles.change("learn", {"id": payload["id"], "confirmed": True, "embedding": embedding})
-    return {"ok": True, "library": library, "message": "Voz associada ao perfil; apenas vetor normalizado retido. Itens já na fila não mudam."}
+        library = voice_profiles.change("learn", {"id": payload["id"], "confirmed": True, "embedding": embedding, "observed_cps": observed_cps})
+    return {"ok": True, "library": library, "message": "Voz associada ao perfil; vetor e referência de ritmo revisada guardados quando disponíveis. Itens já na fila não mudam."}

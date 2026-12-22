@@ -10,6 +10,7 @@ import type {
 import { DEFAULT_VIDEO_STYLE } from '../../electron/video-style';
 import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } from '../desktop';
 import { syncModalDialog } from '../accessibility';
+import { decimalPt } from '../format';
 
 interface SampleScenario {
   id: string;
@@ -71,8 +72,8 @@ interface Props {
 
 function humanBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return '—';
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
-  return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  if (bytes >= 1024 ** 3) return `${decimalPt(bytes / 1024 ** 3, 2)} GiB`;
+  return `${decimalPt(bytes / 1024 ** 2)} MiB`;
 }
 
 export const VideoSubtitleStylePanel: React.FC<Props> = ({
@@ -270,12 +271,12 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
   ];
 
   return (
-    <section aria-label="Estilo e prévia do vídeo legendado" className={`${cardClass} border-lauda-accent/40`}>
+    <section aria-label="Estilo e prévia do vídeo legendado" className={`${cardClass} lauda-vsp-root border-lauda-accent/40`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0 flex-1 space-y-0.5">
           <h3 className="flex items-center gap-2 text-sm font-bold text-lauda-ink">
-            <Film aria-hidden="true" size={16} className="text-lauda-accent" />
-            Estilo e prévia do vídeo legendado
+            <Film aria-hidden="true" size={16} className="shrink-0 text-lauda-accent" />
+            <span>Estilo e prévia do vídeo legendado</span>
           </h3>
           <p className="text-xs text-lauda-inkSoft">
             A prévia e o render final usam as mesmas regras de composição e medição de glifos dentro da área segura.
@@ -301,17 +302,17 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
       </div>
 
       {/* Presets reutilizáveis */}
-      <fieldset className="rounded-lg border border-lauda-line p-3 space-y-3">
+      <fieldset className="min-w-0 rounded-lg border border-lauda-line p-3 space-y-3">
         <legend className="px-1 text-xs font-semibold">Presets reutilizáveis</legend>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_auto]">
-          <div className="space-y-1 text-xs">
+        <div className="lauda-vsp-presets">
+          <div className="min-w-0 space-y-1.5 text-xs">
             <label htmlFor={`${baseId}-preset-select`} className="block font-semibold">
               Carregar preset
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 id={`${baseId}-preset-select`}
-                className={fieldClass}
+                className={`${fieldClass} min-w-0 flex-1 !py-1.5 !text-xs`}
                 value={selectedPresetId}
                 onChange={event => {
                   const id = event.target.value;
@@ -334,7 +335,7 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
                 <button
                   type="button"
                   aria-label={`Excluir preset ${activePreset.name}`}
-                  className={buttonClass}
+                  className={`${buttonClass} shrink-0`}
                   onClick={() => setDeleteTarget(activePreset)}
                 >
                   <Trash2 aria-hidden="true" size={14} />
@@ -343,21 +344,21 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
               )}
             </div>
           </div>
-          <div className="space-y-1 text-xs">
+          <div className="min-w-0 space-y-1.5 text-xs">
             <label htmlFor={`${baseId}-preset-name`} className="block font-semibold">
               Salvar estilo atual como preset
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 id={`${baseId}-preset-name`}
                 type="text"
                 maxLength={80}
                 placeholder="Ex.: Reunião corporativa"
-                className={fieldClass}
+                className={`${fieldClass} min-w-0 flex-1 !py-1.5 !text-xs`}
                 value={newPresetName}
                 onChange={event => setNewPresetName(event.target.value)}
               />
-              <button type="button" className={primaryClass} onClick={() => void handleSavePreset()}>
+              <button type="button" className={`${primaryClass} shrink-0 whitespace-nowrap`} onClick={() => void handleSavePreset()}>
                 <Save aria-hidden="true" size={14} />
                 Salvar preset
               </button>
@@ -392,17 +393,17 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.1fr_0.9fr]">
+      <div className="lauda-vsp-split">
         {/* Controles de estilo */}
-        <div className="space-y-4">
-          <fieldset className="rounded-lg border border-lauda-line p-3 space-y-3">
+        <div className="lauda-vsp-controls space-y-4">
+          <fieldset className="min-w-0 rounded-lg border border-lauda-line p-3 space-y-3">
             <legend className="px-1 text-xs font-semibold">Posição, área segura e linhas</legend>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
-              <div>
-                <label htmlFor={`${baseId}-pos`} className="mb-1 block font-semibold">Posição vertical</label>
+            <div className="lauda-vsp-grid-3 text-xs">
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-pos`} className="block font-semibold leading-snug">Posição vertical</label>
                 <select
                   id={`${baseId}-pos`}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.position}
                   onChange={e => setField('position', e.target.value as VideoSubtitleStyle['position'])}
                 >
@@ -411,11 +412,11 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
                   <option value="top">Superior</option>
                 </select>
               </div>
-              <div>
-                <label htmlFor={`${baseId}-align`} className="mb-1 block font-semibold">Alinhamento</label>
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-align`} className="block font-semibold leading-snug">Alinhamento</label>
                 <select
                   id={`${baseId}-align`}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.alignment}
                   onChange={e => setField('alignment', e.target.value as VideoSubtitleStyle['alignment'])}
                 >
@@ -424,24 +425,24 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
                   <option value="right">Direita</option>
                 </select>
               </div>
-              <div>
-                <label htmlFor={`${baseId}-max-lines`} className="mb-1 block font-semibold">Máximo de linhas</label>
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-max-lines`} className="block font-semibold leading-snug">Máximo de linhas</label>
                 <input
                   id={`${baseId}-max-lines`}
                   type="number"
                   min={1}
                   max={6}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.max_lines}
                   onChange={e => setField('max_lines', Math.max(1, Math.min(6, Math.round(Number(e.target.value) || 2))))}
                 />
               </div>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-              <div>
-                <label htmlFor={`${baseId}-mx`} className="mb-1 flex justify-between font-semibold">
+            <div className="lauda-vsp-grid-2 text-xs">
+              <div className="min-w-0 space-y-1.5">
+                <label htmlFor={`${baseId}-mx`} className="flex items-baseline justify-between gap-2 font-semibold leading-snug">
                   <span>Margem horizontal (%)</span>
-                  <span className="font-mono">{style.margin_x_pct}%</span>
+                  <span className="shrink-0 font-mono">{style.margin_x_pct}%</span>
                 </label>
                 <input
                   id={`${baseId}-mx`}
@@ -449,16 +450,16 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
                   min={1}
                   max={45}
                   step={0.5}
-                  className="w-full accent-teal-600"
+                  className="block w-full accent-teal-600"
                   aria-valuetext={`${style.margin_x_pct} por cento`}
                   value={style.margin_x_pct}
                   onChange={e => setField('margin_x_pct', Number(e.target.value))}
                 />
               </div>
-              <div>
-                <label htmlFor={`${baseId}-my`} className="mb-1 flex justify-between font-semibold">
+              <div className="min-w-0 space-y-1.5">
+                <label htmlFor={`${baseId}-my`} className="flex items-baseline justify-between gap-2 font-semibold leading-snug">
                   <span>Margem vertical (%)</span>
-                  <span className="font-mono">{style.margin_y_pct}%</span>
+                  <span className="shrink-0 font-mono">{style.margin_y_pct}%</span>
                 </label>
                 <input
                   id={`${baseId}-my`}
@@ -466,7 +467,7 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
                   min={1}
                   max={45}
                   step={0.5}
-                  className="w-full accent-teal-600"
+                  className="block w-full accent-teal-600"
                   aria-valuetext={`${style.margin_y_pct} por cento`}
                   value={style.margin_y_pct}
                   onChange={e => setField('margin_y_pct', Number(e.target.value))}
@@ -476,22 +477,22 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
             <label className="flex min-h-6 items-center gap-2 text-xs">
               <input
                 type="checkbox"
-                className="h-4 w-4 accent-teal-600"
+                className="h-4 w-4 shrink-0 accent-teal-600"
                 checked={style.show_speaker}
                 onChange={e => setField('show_speaker', e.target.checked)}
               />
-              Exibir nome do falante antes da fala
+              <span>Exibir nome do falante antes da fala</span>
             </label>
           </fieldset>
 
-          <fieldset className="rounded-lg border border-lauda-line p-3 space-y-3">
+          <fieldset className="min-w-0 rounded-lg border border-lauda-line p-3 space-y-3">
             <legend className="px-1 text-xs font-semibold">Fonte e espaçamento</legend>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
-              <div className="sm:col-span-2">
-                <label htmlFor={`${baseId}-font`} className="mb-1 block font-semibold">Família da fonte</label>
+            <div className="lauda-vsp-font-row text-xs">
+              <div className="min-w-0 space-y-1">
+                <label htmlFor={`${baseId}-font`} className="block font-semibold leading-snug">Família da fonte</label>
                 <select
                   id={`${baseId}-font`}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.font_family}
                   onChange={e => setField('font_family', e.target.value)}
                 >
@@ -500,64 +501,64 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
                   ))}
                 </select>
               </div>
-              <div className="flex items-end gap-4 pb-1">
-                <label className="flex min-h-6 items-center gap-1.5">
-                  <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={style.bold} onChange={e => setField('bold', e.target.checked)} />
-                  Negrito
+              <div className="flex flex-wrap items-center gap-4 pb-1.5">
+                <label className="flex min-h-6 shrink-0 items-center gap-1.5">
+                  <input type="checkbox" className="h-4 w-4 shrink-0 accent-teal-600" checked={style.bold} onChange={e => setField('bold', e.target.checked)} />
+                  <span>Negrito</span>
                 </label>
-                <label className="flex min-h-6 items-center gap-1.5">
-                  <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={style.italic} onChange={e => setField('italic', e.target.checked)} />
-                  Itálico
+                <label className="flex min-h-6 shrink-0 items-center gap-1.5">
+                  <input type="checkbox" className="h-4 w-4 shrink-0 accent-teal-600" checked={style.italic} onChange={e => setField('italic', e.target.checked)} />
+                  <span>Itálico</span>
                 </label>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
-              <div>
-                <label htmlFor={`${baseId}-fsize`} className="mb-1 block font-semibold">Tamanho (1080p)</label>
+            <div className="lauda-vsp-grid-4 text-xs">
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-fsize`} className="block font-semibold leading-snug">Tamanho (1080p)</label>
                 <input
                   id={`${baseId}-fsize`}
                   type="number"
                   min={12}
                   max={140}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.font_size}
                   onChange={e => setField('font_size', Math.max(12, Math.min(140, Number(e.target.value) || 48)))}
                 />
               </div>
-              <div>
-                <label htmlFor={`${baseId}-minsize`} className="mb-1 block font-semibold">Mínimo legível</label>
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-minsize`} className="block font-semibold leading-snug">Mínimo legível</label>
                 <input
                   id={`${baseId}-minsize`}
                   type="number"
                   min={10}
                   max={120}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.min_font_size}
                   onChange={e => setField('min_font_size', Math.max(10, Math.min(120, Number(e.target.value) || 24)))}
                 />
               </div>
-              <div>
-                <label htmlFor={`${baseId}-lspace`} className="mb-1 block font-semibold">Espaço linhas</label>
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-lspace`} className="block font-semibold leading-snug">Espaço linhas</label>
                 <input
                   id={`${baseId}-lspace`}
                   type="number"
                   min={0}
                   max={32}
                   step={0.5}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.line_spacing}
                   onChange={e => setField('line_spacing', Math.max(0, Math.min(32, Number(e.target.value) || 0)))}
                 />
               </div>
-              <div>
-                <label htmlFor={`${baseId}-cspace`} className="mb-1 block font-semibold">Espaço letras</label>
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-cspace`} className="block font-semibold leading-snug">Espaço letras</label>
                 <input
                   id={`${baseId}-cspace`}
                   type="number"
                   min={0}
                   max={12}
                   step={0.5}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.letter_spacing}
                   onChange={e => setField('letter_spacing', Math.max(0, Math.min(12, Number(e.target.value) || 0)))}
                 />
@@ -565,43 +566,43 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
             </div>
           </fieldset>
 
-          <fieldset className="rounded-lg border border-lauda-line p-3 space-y-3">
+          <fieldset className="min-w-0 rounded-lg border border-lauda-line p-3 space-y-3">
             <legend className="px-1 text-xs font-semibold">Cores, contorno, sombra e fundo</legend>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-xs">
-              <div>
-                <label htmlFor={`${baseId}-tcol`} className="mb-1 block font-semibold">Cor do texto</label>
-                <div className="flex items-center gap-2">
-                  <input id={`${baseId}-tcol`} type="color" className="h-8 w-10 cursor-pointer rounded border border-lauda-line" value={style.text_color} onChange={e => setField('text_color', e.target.value.toUpperCase())} />
-                  <span className="font-mono text-[11px]">{style.text_color}</span>
+            <div className="lauda-vsp-color-grid text-xs">
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-tcol`} className="block font-semibold leading-snug">Cor do texto</label>
+                <div className="flex min-w-0 items-center gap-2">
+                  <input id={`${baseId}-tcol`} type="color" className="h-8 w-10 shrink-0 cursor-pointer rounded border border-lauda-line" value={style.text_color} onChange={e => setField('text_color', e.target.value.toUpperCase())} />
+                  <span className="truncate font-mono text-[11px]">{style.text_color}</span>
                 </div>
               </div>
-              <div>
-                <label htmlFor={`${baseId}-ocol`} className="mb-1 block font-semibold">Cor do contorno</label>
-                <div className="flex items-center gap-2">
-                  <input id={`${baseId}-ocol`} type="color" className="h-8 w-10 cursor-pointer rounded border border-lauda-line" value={style.outline_color} onChange={e => setField('outline_color', e.target.value.toUpperCase())} />
-                  <input aria-label="Largura do contorno" type="number" min={0} max={12} step={0.5} className={`${fieldClass} !w-20`} value={style.outline_width} onChange={e => setField('outline_width', Math.max(0, Math.min(12, Number(e.target.value) || 0)))} />
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-ocol`} className="block font-semibold leading-snug">Cor do contorno</label>
+                <div className="flex min-w-0 items-center gap-2">
+                  <input id={`${baseId}-ocol`} type="color" className="h-8 w-10 shrink-0 cursor-pointer rounded border border-lauda-line" value={style.outline_color} onChange={e => setField('outline_color', e.target.value.toUpperCase())} />
+                  <input aria-label="Largura do contorno" type="number" min={0} max={12} step={0.5} className={`${fieldClass} min-w-0 max-w-24 flex-1 !py-1.5 !text-xs`} value={style.outline_width} onChange={e => setField('outline_width', Math.max(0, Math.min(12, Number(e.target.value) || 0)))} />
                 </div>
               </div>
-              <div>
-                <label htmlFor={`${baseId}-scol`} className="mb-1 block font-semibold">Cor da sombra</label>
-                <div className="flex items-center gap-2">
-                  <input id={`${baseId}-scol`} type="color" className="h-8 w-10 cursor-pointer rounded border border-lauda-line" value={style.shadow_color} onChange={e => setField('shadow_color', e.target.value.toUpperCase())} />
-                  <input aria-label="Profundidade da sombra" type="number" min={0} max={12} step={0.5} className={`${fieldClass} !w-20`} value={style.shadow_depth} onChange={e => setField('shadow_depth', Math.max(0, Math.min(12, Number(e.target.value) || 0)))} />
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-scol`} className="block font-semibold leading-snug">Cor da sombra</label>
+                <div className="flex min-w-0 items-center gap-2">
+                  <input id={`${baseId}-scol`} type="color" className="h-8 w-10 shrink-0 cursor-pointer rounded border border-lauda-line" value={style.shadow_color} onChange={e => setField('shadow_color', e.target.value.toUpperCase())} />
+                  <input aria-label="Profundidade da sombra" type="number" min={0} max={12} step={0.5} className={`${fieldClass} min-w-0 max-w-24 flex-1 !py-1.5 !text-xs`} value={style.shadow_depth} onChange={e => setField('shadow_depth', Math.max(0, Math.min(12, Number(e.target.value) || 0)))} />
                 </div>
               </div>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
-              <div>
-                <label htmlFor={`${baseId}-bcol`} className="mb-1 block font-semibold">Cor do fundo</label>
-                <div className="flex items-center gap-2">
-                  <input id={`${baseId}-bcol`} type="color" className="h-8 w-10 cursor-pointer rounded border border-lauda-line" value={style.bg_color} onChange={e => setField('bg_color', e.target.value.toUpperCase())} />
-                  <span className="font-mono text-[11px]">{style.bg_color}</span>
+            <div className="lauda-vsp-color-grid text-xs">
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-bcol`} className="block font-semibold leading-snug">Cor do fundo</label>
+                <div className="flex min-w-0 items-center gap-2">
+                  <input id={`${baseId}-bcol`} type="color" className="h-8 w-10 shrink-0 cursor-pointer rounded border border-lauda-line" value={style.bg_color} onChange={e => setField('bg_color', e.target.value.toUpperCase())} />
+                  <span className="truncate font-mono text-[11px]">{style.bg_color}</span>
                 </div>
               </div>
-              <div>
-                <label htmlFor={`${baseId}-bop`} className="mb-1 flex justify-between font-semibold">
+              <div className="flex min-w-0 flex-col justify-between gap-1.5">
+                <label htmlFor={`${baseId}-bop`} className="flex items-baseline justify-between gap-2 font-semibold leading-snug">
                   <span>Opacidade do fundo</span>
-                  <span className="font-mono">{style.bg_opacity}%</span>
+                  <span className="shrink-0 font-mono">{style.bg_opacity}%</span>
                 </label>
                 <input
                   id={`${baseId}-bop`}
@@ -609,21 +610,21 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
                   min={0}
                   max={100}
                   step={5}
-                  className="w-full accent-teal-600"
+                  className="block w-full accent-teal-600"
                   aria-valuetext={`${style.bg_opacity} por cento`}
                   value={style.bg_opacity}
                   onChange={e => setField('bg_opacity', Math.round(Number(e.target.value)))}
                 />
               </div>
-              <div>
-                <label htmlFor={`${baseId}-bpad`} className="mb-1 block font-semibold">Preenchimento da caixa</label>
+              <div className="flex min-w-0 flex-col justify-between gap-1">
+                <label htmlFor={`${baseId}-bpad`} className="block font-semibold leading-snug">Preenchimento da caixa</label>
                 <input
                   id={`${baseId}-bpad`}
                   type="number"
                   min={0}
                   max={32}
                   step={1}
-                  className={fieldClass}
+                  className={`${fieldClass} min-w-0 !py-1.5 !text-xs`}
                   value={style.box_padding}
                   onChange={e => setField('box_padding', Math.max(0, Math.min(32, Number(e.target.value) || 0)))}
                 />
@@ -633,15 +634,15 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
         </div>
 
         {/* Prévia exata + diagnóstico */}
-        <div className="space-y-3">
+        <div className="lauda-vsp-preview space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <label htmlFor={`${baseId}-scenario`} className="font-semibold flex items-center gap-1.5">
+            <label htmlFor={`${baseId}-scenario`} className="flex shrink-0 items-center gap-1.5 font-semibold">
               <Eye aria-hidden="true" size={14} className="text-lauda-accent" />
               Quadro da prévia
             </label>
             <select
               id={`${baseId}-scenario`}
-              className={`${fieldClass} !w-auto !py-1 !text-xs`}
+              className={`${fieldClass} min-w-[min(12rem,100%)] max-w-full flex-1 !py-1.5 !text-xs`}
               value={scenarioId}
               onChange={e => setScenarioId(e.target.value)}
             >
@@ -679,23 +680,23 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_140px] text-xs">
-            <div>
+          <div className="lauda-vsp-sample-inputs text-xs">
+            <div className="min-w-0">
               <label htmlFor={`${baseId}-sample-txt`} className="mb-1 block text-[11px] text-lauda-inkSoft">Texto de teste</label>
               <input
                 id={`${baseId}-sample-txt`}
                 type="text"
-                className={`${fieldClass} !py-1 !text-xs`}
+                className={`${fieldClass} min-w-0 !py-1 !text-xs`}
                 value={sampleText}
                 onChange={e => setSampleText(e.target.value)}
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label htmlFor={`${baseId}-sample-spk`} className="mb-1 block text-[11px] text-lauda-inkSoft">Falante de teste</label>
               <input
                 id={`${baseId}-sample-spk`}
                 type="text"
-                className={`${fieldClass} !py-1 !text-xs`}
+                className={`${fieldClass} min-w-0 !py-1 !text-xs`}
                 value={sampleSpeaker}
                 onChange={e => setSampleSpeaker(e.target.value)}
               />
@@ -799,8 +800,8 @@ export const VideoSubtitleStylePanel: React.FC<Props> = ({
           )}
 
           {preview && (
-            <div role="status" className="rounded-lg bg-lauda-surface p-3 text-[11px] text-lauda-inkSoft space-y-1">
-              <p className="flex items-center gap-1.5 font-semibold text-lauda-ink">
+            <div role="status" className="min-w-0 break-words rounded-lg bg-lauda-surface p-3 text-[11px] text-lauda-inkSoft space-y-1">
+              <p className="flex flex-wrap items-center gap-1.5 font-semibold text-lauda-ink">
                 {preview.fits ? <CheckCircle2 aria-hidden="true" size={14} className="text-lauda-accent" /> : <AlertTriangle aria-hidden="true" size={14} className="text-lauda-danger" />}
                 Quadro exibido: {geom.display_width}×{geom.display_height}
                 {geom.rotation ? ` (rotação ${geom.rotation}°)` : ''}

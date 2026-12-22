@@ -96,7 +96,7 @@ def _marks(paths: list[Path]) -> dict[str, Any]:
     return marks
 
 
-def plan_migration(payload: dict) -> dict:
+def plan_migration(payload: dict, *, cancel: threading.Event | None = None) -> dict:
     from . import reorganize, summarize
 
     if not isinstance(payload, dict):
@@ -132,7 +132,8 @@ def plan_migration(payload: dict) -> dict:
         return titles[digest]
 
     _progress("Preparando a prévia; nenhum arquivo será alterado.")
-    jobs = reorganize.plan(old, media_dirs, new, title)
+    with summarize.ollama_session(options, cancel=cancel):
+        jobs = reorganize.plan(old, media_dirs, new, title)
     if not move_original:
         for job in jobs:
             job.moves = [move for move in job.moves if move.kind != "original"]
@@ -192,7 +193,7 @@ def _safe_job_date_str(result: Any, fallback_path: Path) -> str:
     return format_date(datetime.fromtimestamp(fallback_path.stat().st_mtime).date())
 
 
-def rename_job(payload: dict) -> dict:
+def rename_job(payload: dict, *, cancel: threading.Event | None = None) -> dict:
     """Gera (opcionalmente via IA) e aplica um novo título ao trabalho, mantendo a mídia original intacta."""
     from . import archive, json_store, summarize
     from . import outputs as output_plan
@@ -236,7 +237,8 @@ def rename_job(payload: dict) -> dict:
             initial_result.text,
             initial_result.summary.summary if initial_result.summary.available else "",
         )
-        ai_title, reason = summarize.suggest_title(src_text, opts)
+        with summarize.ollama_session(opts, cancel=cancel):
+            ai_title, reason = summarize.suggest_title(src_text, opts)
         if not ai_title:
             return {"ok": False, "error": f"Não foi possível gerar título com IA ({reason})."}
         chosen_title = ai_title
@@ -353,7 +355,7 @@ def run_task(action: str, payload: dict, *, cancel: threading.Event | None = Non
         _progress("Consultando trechos da transcrição...", None)
         return ask_transcript(payload, cancel=cancel)
     if action == "rename-job":
-        return rename_job(payload)
+        return rename_job(payload, cancel=cancel)
     if action == "voice-profiles":
         from .voice_tasks import run_voice_task
 
@@ -392,7 +394,7 @@ def run_task(action: str, payload: dict, *, cancel: threading.Event | None = Non
     if action == "backfill":
         return backfill(payload)
     if action == "plan-migration":
-        return plan_migration(payload)
+        return plan_migration(payload, cancel=cancel)
     if action == "apply-migration":
         return apply_migration(payload)
     if action == "edit-transcript":

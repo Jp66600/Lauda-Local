@@ -398,10 +398,11 @@ export const MediaSyncPlayer: React.FC<MediaSyncPlayerProps> = ({
   };
 
   return (
-    <section
-      aria-label="Player contínuo sincronizado"
-      className="sticky top-0 z-10 space-y-2.5 rounded-xl border border-lauda-line bg-lauda-paper/95 p-3 text-xs shadow-sm backdrop-blur"
-    >
+    <div data-testid="media-sync-sticky-shell" className="sticky -top-6 z-20 bg-lauda-canvas pt-2 pb-1">
+      <section
+        aria-label="Player contínuo sincronizado"
+        className="space-y-2.5 rounded-xl border border-lauda-line bg-lauda-paper p-3 text-xs shadow-sm"
+      >
       {player.streamInfo?.url && !player.streamError && (
         player.streamInfo.isVideo && showVideoFrame ? (
           <div className="overflow-hidden rounded-lg bg-black">
@@ -612,6 +613,7 @@ export const MediaSyncPlayer: React.FC<MediaSyncPlayerProps> = ({
           )}
         </div>
       )}
-    </section>
+      </section>
+    </div>
   );
 };

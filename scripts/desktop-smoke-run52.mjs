@@ -21,8 +21,14 @@ export async function checkRun52({ temporary, launch, connect, connectSocket, te
       const electron = process.getBuiltinModule('module').createRequire(process.cwd() + '/package.json')('electron');
       globalThis.run52Dialogs = [];
       globalThis.run52Destination = null;
+      globalThis.run52HoldDialog = false;
+      globalThis.run52ReleaseDialog = null;
       electron.dialog.showSaveDialog = async options => {
         globalThis.run52Dialogs.push(options);
+        if (globalThis.run52HoldDialog) {
+          await new Promise(resolve => { globalThis.run52ReleaseDialog = resolve; });
+          globalThis.run52HoldDialog = false;
+        }
         return globalThis.run52Destination ? { canceled: false, filePath: globalThis.run52Destination } : { canceled: true };
       };
       electron.clipboard.writeText = text => { globalThis.run52Copy = text; };
@@ -68,37 +74,65 @@ export async function checkRun52({ temporary, launch, connect, connectSocket, te
     assert.equal(selection.gutter, '');
     assert.equal(selection.selectable, 'none');
     assert.equal(selection.number, '"11998"');
-    await click('Copiar registro');
+    assert.equal(await ui(`document.querySelectorAll('details').length`), 0);
+    await click('Copiar');
     assert.equal(await main('globalThis.run52Copy'), records[11997]);
-    await click('Exportar…', 'summary');
-    await click('Exportar visão filtrada atual');
+    const exportMeta = await ui(`(() => {
+      const buttons = [...document.querySelectorAll('button')];
+      const filtered = buttons.find(b => b.textContent.trim().startsWith('Exportar filtrado'));
+      const complete = buttons.find(b => b.textContent.trim() === 'Exportar completo');
+      return {
+        filteredLabel: filtered?.textContent.trim(),
+        filteredTitle: filtered?.getAttribute('title'),
+        filteredDesc: filtered?.getAttribute('aria-description'),
+        completeTitle: complete?.getAttribute('title'),
+        completeDesc: complete?.getAttribute('aria-description'),
+      };
+    })()`);
+    assert.equal(exportMeta.filteredLabel, 'Exportar filtrado (1)');
+    assert.ok(exportMeta.filteredTitle?.includes('sem números de linha'));
+    assert.equal(exportMeta.filteredDesc, exportMeta.filteredTitle);
+    assert.ok(exportMeta.completeTitle?.includes('sem filtros nem limite de cauda'));
+    assert.equal(exportMeta.completeDesc, exportMeta.completeTitle);
+
+    await main('globalThis.run52HoldDialog = true');
+    await click('Exportar filtrado (1)');
     await until(async () => (await main('globalThis.run52Dialogs.length')) === 1, 'RUN-52 cancelamento');
-    await wait(`!document.body.innerText.includes('Exportando log…')`, 'diálogo cancelado');
+    await wait(`[...document.querySelectorAll('button')].filter(b => b.textContent.trim() === 'Exportando…').length === 1`, 'estado exportando no botão acionado');
+    assert.equal(await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Exportar completo')?.disabled`), true);
+    await main('globalThis.run52ReleaseDialog?.()');
+    await wait(`!document.body.innerText.includes('Exportando…')`, 'diálogo cancelado');
     assert.equal(await ui(`document.querySelector('[role="alert"]')?.textContent || ''`), '');
     const dialog = await main('globalThis.run52Dialogs[0]');
     assert.match(dialog.defaultPath, /^lauda-worker-.*\.log$/);
     assert.deepEqual(dialog.filters.map(filter => filter.extensions), [['log'], ['txt']]);
 
+    await change('Procurar no registro', 'sem-correspondencia-run52', 'input');
+    await wait(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Exportar filtrado (0)' && b.disabled)`, 'filtrado desabilitado sem correspondências');
+    assert.equal(await ui(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Exportar completo')?.disabled`), false);
+
     await change('Procurar no registro', '', 'input');
     await wait(`document.querySelectorAll('[data-log-line]').length === 400`, 'restaura todas as correspondências');
     const snapshot = await ui('window.laudaAPI.getLogs()');
-    const filtered = snapshot.workerLog.split('\n').filter(line => /ERROR/.test(line)).join('\n');
-    assert.ok(filtered.split('\n').length > 400);
+    const filteredLines = snapshot.workerLog.split('\n').filter(line => /ERROR/.test(line));
+    const filtered = filteredLines.join('\n');
+    assert.ok(filteredLines.length > 400);
     const exportPath = path.join(temporary, 'run52-filtrado.txt');
     await main(`globalThis.run52Destination = ${JSON.stringify(exportPath)}`);
-    await click('Exportar visão filtrada atual');
+    await click(`Exportar filtrado (${filteredLines.length})`);
     await wait(`document.body.innerText.includes(${JSON.stringify(`Log salvo em ${exportPath}`)})`, 'arquivo filtrado salvo');
     assert.equal(fs.readFileSync(exportPath, 'utf8'), filtered);
     await click('Revelar na pasta');
     await until(async () => (await main('globalThis.run52Revealed')) === exportPath, 'RUN-52 revelar exportação');
     const completePath = path.join(temporary, 'run52-completo.log');
     await main(`globalThis.run52Destination = ${JSON.stringify(completePath)}`);
-    await click('Exportar arquivo completo da fonte');
+    await click('Exportar completo');
     await wait(`document.body.innerText.includes(${JSON.stringify(`Log salvo em ${completePath}`)})`, 'arquivo completo salvo');
     const hash = text => createHash('sha256').update(text).digest('hex');
     assert.equal(hash(fs.readFileSync(completePath)), hash(original));
 
     await change('Filtrar nível', 'all');
+    await wait(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Exportar filtrado' && !b.disabled)`, 'rótulo filtrado sem contagem quando sem filtro');
     fs.appendFileSync(worker, `WARN linha longa ${'ação '.repeat(800)}\nERROR incremental RUN52\n`);
     await wait(`document.querySelector('[data-log-line="12002"]')?.textContent.includes('incremental RUN52')`, 'atualização ao vivo');
     const wrapped = await ui(`(() => {
@@ -123,11 +157,11 @@ export async function checkRun52({ temporary, launch, connect, connectSocket, te
     await wait(`document.querySelector('[data-log-file="lauda"][data-log-line="2"]')?.textContent.includes('ERROR lauda original')`, 'numeração independente do aplicativo');
     const appPath = path.join(temporary, 'run52-app.txt');
     await main(`globalThis.run52Destination = ${JSON.stringify(appPath)}`);
-    await click('Exportar arquivo completo da fonte');
+    await click('Exportar completo');
     await wait(`document.body.innerText.includes(${JSON.stringify(`Log salvo em ${appPath}`)})`, 'aplicativo exportado');
     assert.ok(fs.readFileSync(appPath, 'utf8').startsWith('--- lauda.log ---\nINFO início\nERROR lauda original\n'));
     const invalid = await ui(`window.laudaAPI.exportLog({ source: '../outside', scope: 'complete' }).then(() => false, () => true)`);
     assert.equal(invalid, true);
-    return { status: 'aprovado', originalLineNumbers: true, tailAndPagination: true, filtersAndSearch: true, selectionWithoutGutter: true, nativeDialogCanceled: true, filteredAllPages: true, completeByteExact: true, reveal: true, liveAndRotation: true, appSource: true, wrappedLinesAndThemes: true };
+    return { status: 'aprovado', noDetails: true, originalLineNumbers: true, tailAndPagination: true, filtersAndSearch: true, filteredCountAndZeroDisabled: true, exportingButtonState: true, selectionWithoutGutter: true, nativeDialogCanceled: true, filteredAllPages: true, completeByteExact: true, reveal: true, liveAndRotation: true, appSource: true, wrappedLinesAndThemes: true };
   } finally { await terminateTree(child); }
 }

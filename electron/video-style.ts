@@ -63,15 +63,16 @@ function checkColor(value: unknown, name: string): string {
   return value.trim().toUpperCase();
 }
 
-const CUE_STYLE_FIELDS = new Set([
+export const CUE_STYLE_FIELDS = new Set<keyof VideoSubtitleStyle>([
   'position', 'alignment', 'font_family', 'font_size', 'bold', 'italic', 'text_color',
   'bg_color', 'bg_opacity', 'outline_color', 'outline_width', 'show_speaker',
+  'margin_x_pct', 'margin_y_pct', 'shadow_color', 'shadow_depth',
 ]);
 
 export function normalizeCueStyle(raw: unknown): Partial<VideoSubtitleStyle> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Personalização inválida.');
   const keys = Object.keys(raw);
-  if (keys.some(key => !CUE_STYLE_FIELDS.has(key))) throw new Error('Campo de personalização inválido.');
+  if (keys.some(key => !CUE_STYLE_FIELDS.has(key as keyof VideoSubtitleStyle))) throw new Error('Campo de personalização inválido.');
   const style = normalizeVideoStyle({ min_font_size: 10, ...raw });
   return Object.fromEntries(keys.map(key => [key, style[key as keyof VideoSubtitleStyle]]));
 }

@@ -485,19 +485,42 @@ def test_tarefa_iniciar_ollama_valida_payload_e_propaga_cancelamento(tmp_path, m
             run_task("start-ollama", bad)
 
 
-def test_gerenciamento_de_modelos_nao_inicia_servico_implicitamente(tmp_path, monkeypatch):
-    from lauda import summarize
+def test_gerenciamento_de_modelos_usa_ciclo_automatico_e_respeita_autostart_false(tmp_path, monkeypatch):
+    from lauda import ollama_runtime, summarize
 
     observed = []
+    stopped = []
+    fake_proc = object()
     monkeypatch.setattr(model_manager, "diagnose_ollama", lambda _: {})
+    monkeypatch.setattr(ollama_runtime, "find_local_binary", lambda: None)
+    monkeypatch.setattr(summarize.shutil, "which", lambda _n: None)
 
-    def ensure(opts):
+    def ensure(opts, **_kw):
         observed.append(opts.ollama_autostart)
-        return False, None
+        if not opts.ollama_autostart:
+            return False, None
+        return True, fake_proc
 
     monkeypatch.setattr(summarize, "ensure_ollama", ensure)
+    monkeypatch.setattr(summarize, "stop_ollama", lambda p: stopped.append(p))
+    monkeypatch.setattr(summarize, "pull_model", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(summarize, "delete_model", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(summarize, "list_models", lambda *_a, **_k: ([], "ok"))
+
     opts = _options(tmp_path)
+    assert install_model("ollama", "qwen3:0.6b", opts)["ok"] is True
+    assert uninstall_model("ollama", "qwen3:0.6b", opts)["ok"] is True
+    assert observed == [True, True]
+    assert stopped == [fake_proc, fake_proc]
+
+    opts_no_auto = JobOptions(
+        input_path=opts.input_path,
+        output_dir=opts.output_dir,
+        models_dir=opts.models_dir,
+        ollama_host=opts.ollama_host,
+        ollama_autostart=False,
+    )
     for operation in (install_model, uninstall_model):
-        with pytest.raises(RuntimeError, match="Ollama indisponível"):
-            operation("ollama", "qwen3:0.6b", opts)
-    assert observed == [False, False]
+        with pytest.raises(RuntimeError, match="Ollama"):
+            operation("ollama", "qwen3:0.6b", opts_no_auto)
+    assert observed == [True, True, False, False]

@@ -22,7 +22,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import APP_NAME, APP_VERSION, inference
+from . import APP_NAME, APP_VERSION, inference, summarize
 from . import outputs as output_plan
 from .align import refine_segment_boundaries
 from .archive import locate_job, write_archive
@@ -571,37 +571,38 @@ def process_media(
     output_plan.notify(on_outputs, result.outputs, result.deliveries)
 
     ollama_label = f"Ollama · {options.ollama_model}"
-
-    # --------------------------------------------------------------- resumo --
-    if options.summarize:
-        with clock.measure("summarize"), _summary_progress(
-            report_progress, engine_label=ollama_label, scale=scale
-        ):
-            result.summary = summarize_transcript(format_transcript_for_summary(result), options)
-        if not result.summary.available and result.summary.reason:
-            partial_failures.append(f"Resumo: {result.summary.reason}")
-    else:
-        result.summary = SummaryInfo(available=False, reason="desligado (use --summarize).")
-
-    # A later title cancellation must not discard a completed summary.
-    _write_outputs(paths, result, options)
-
-    # ------------------------------------------------------- pasta do trabalho --
-    # Antes de gravar: entregas já ficam visíveis na pasta do trabalho e
-    # metadados internos isolados em `.lauda/`. Sem título, vale o nome do arquivo.
     titulo: str | None = None
-    if options.auto_title or options.ai_file_naming:
-        base_titulo = result.summary.summary if result.summary.available else ""
-        with clock.measure("title"), _summary_progress(
-            report_progress, "title", "título", engine_label=ollama_label, scale=scale
-        ):
-            titulo, motivo = suggest_title(title_source(result.text, base_titulo), options)
-        result.processing.title_runtime = inference.last.get() or {}
-        if titulo is None:
-            if options.auto_title:
-                partial_failures.append(f"Nome da pasta: nome provisório ({motivo})")
-            elif options.ai_file_naming:
-                partial_failures.append(f"Nome dos arquivos: nome provisório ({motivo})")
+
+    with summarize.ollama_session(options, cancel=cancel):
+        # --------------------------------------------------------------- resumo --
+        if options.summarize:
+            with clock.measure("summarize"), _summary_progress(
+                report_progress, engine_label=ollama_label, scale=scale
+            ):
+                result.summary = summarize_transcript(format_transcript_for_summary(result), options)
+            if not result.summary.available and result.summary.reason:
+                partial_failures.append(f"Resumo: {result.summary.reason}")
+        else:
+            result.summary = SummaryInfo(available=False, reason="desligado (use --summarize).")
+
+        # A later title cancellation must not discard a completed summary.
+        _write_outputs(paths, result, options)
+
+        # ------------------------------------------------------- pasta do trabalho --
+        # Antes de gravar: entregas já ficam visíveis na pasta do trabalho e
+        # metadados internos isolados em `.lauda/`. Sem título, vale o nome do arquivo.
+        if options.auto_title or options.ai_file_naming:
+            base_titulo = result.summary.summary if result.summary.available else ""
+            with clock.measure("title"), _summary_progress(
+                report_progress, "title", "título", engine_label=ollama_label, scale=scale
+            ):
+                titulo, motivo = suggest_title(title_source(result.text, base_titulo), options)
+            result.processing.title_runtime = inference.last.get() or {}
+            if titulo is None:
+                if options.auto_title:
+                    partial_failures.append(f"Nome da pasta: nome provisório ({motivo})")
+                elif options.ai_file_naming:
+                    partial_failures.append(f"Nome dos arquivos: nome provisório ({motivo})")
     if titulo:
         result.subject = titulo
     if titulo and options.auto_title:
@@ -817,26 +818,27 @@ def retry_postprocess(
         emit_rich_retry("render", 1.0, "Saídas regravadas", substage="render", indeterminate=False)
         return result
     ollama_label = f"Ollama · {options.ollama_model}"
-    if options.summarize:
-        result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Resumo:", "Resumo local:", "Repetição do resumo:"))]
-        with _summary_progress(report, engine_label=ollama_label, scale=scale):
-            summary = summarize_transcript(format_transcript_for_summary(result), options)
-        if summary.available or not result.summary.available:
-            result.summary = summary
-        if not summary.available:
-            result.partial_failures.append(f"Repetição do resumo: {summary.reason}")
-        # Commit this completed stage before another optional HTTP request.
-        write_json(saved, result)
-    if options.auto_title or options.ai_file_naming:
-        result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Nome da pasta:", "Nome dos arquivos:"))]
-        with _summary_progress(report, "title", "título", engine_label=ollama_label, scale=scale):
-            title, reason = suggest_title(title_source(result.text, result.summary.summary if result.summary.available else ""), options)
-        result.processing.title_runtime = {**(inference.last.get() or {}), "suggested_title": title, "reason": reason}
-        if title is None:
-            result.partial_failures.append(f"Nome da pasta: repetição falhou ({reason})")
-        else:
-            result.subject = title
-        # Existing folders/archives keep their identity; no second move of the media.
+    with summarize.ollama_session(options, cancel=cancel):
+        if options.summarize:
+            result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Resumo:", "Resumo local:", "Repetição do resumo:"))]
+            with _summary_progress(report, engine_label=ollama_label, scale=scale):
+                summary = summarize_transcript(format_transcript_for_summary(result), options)
+            if summary.available or not result.summary.available:
+                result.summary = summary
+            if not summary.available:
+                result.partial_failures.append(f"Repetição do resumo: {summary.reason}")
+            # Commit this completed stage before another optional HTTP request.
+            write_json(saved, result)
+        if options.auto_title or options.ai_file_naming:
+            result.partial_failures = [failure for failure in result.partial_failures if not failure.startswith(("Nome da pasta:", "Nome dos arquivos:"))]
+            with _summary_progress(report, "title", "título", engine_label=ollama_label, scale=scale):
+                title, reason = suggest_title(title_source(result.text, result.summary.summary if result.summary.available else ""), options)
+            result.processing.title_runtime = {**(inference.last.get() or {}), "suggested_title": title, "reason": reason}
+            if title is None:
+                result.partial_failures.append(f"Nome da pasta: repetição falhou ({reason})")
+            else:
+                result.subject = title
+            # Existing folders/archives keep their identity; no second move of the media.
     for key, file in result.outputs.items():
         if key == "report.txt":
             write_report(Path(file), result)

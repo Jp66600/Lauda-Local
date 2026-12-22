@@ -11,6 +11,7 @@ import { api, buttonClass, cardClass, fieldClass, primaryClass, useDesktop } fro
 import { handleLinearKeyNavigation, syncModalDialog } from '../accessibility';
 import { useProjectLibrary } from '../projects';
 import { MediaFileName } from './MediaFileName';
+import { formatDayPt } from '../format';
 
 export interface GlobalSearchModalProps {
   open: boolean;
@@ -219,7 +220,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               {hit.date_day && (
                 <span className="inline-flex items-center gap-1">
                   <Calendar aria-hidden="true" size={11} />
-                  {hit.date_day}
+                  {formatDayPt(hit.date_day)}
                 </span>
               )}
               <span className="inline-flex items-center gap-1 rounded bg-lauda-paper px-1.5 py-0.5 font-mono font-semibold text-lauda-accent border border-lauda-line">
@@ -367,7 +368,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               }}
             >
               <Search aria-hidden="true" size={14} />
-              Busca instantânea (FTS5)
+              Busca instantânea
             </button>
             <button
               id={`${baseId}-tab-topics`}

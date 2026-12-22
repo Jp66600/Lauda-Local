@@ -76,6 +76,8 @@ class HistoryEntry:
     gaps: int = 0
     gap_seconds: float = 0.0
     failures: int = 0
+    #: ok | warnings | transcription_failed (vazio em registros antigos).
+    outcome: str = ""
     summarized: bool = False
     confidence: float | None = None   # média de avg_logprob; None = desconhecida
     project_id: str = ""
@@ -140,6 +142,9 @@ def _subject_of(result: JobResult) -> str:
 
 def entry_from_result(result: JobResult, output_dir: Path | str = "") -> HistoryEntry:
     """Extrai do resultado só o que a página "Arquivos" mostra."""
+    from .outcome import failure_message, outcome_of, transcription_failure
+
+    failure = transcription_failure(result)
     return HistoryEntry(
         finished_at=datetime.now().isoformat(timespec="seconds"),
         file_name=Path(result.source.path).name if result.source.path else "",
@@ -149,7 +154,9 @@ def entry_from_result(result: JobResult, output_dir: Path | str = "") -> History
         report_path=result.outputs.get("report.txt", ""),
         transcript_path=result.outputs.get("transcript.txt") or result.outputs.get("speech.txt") or "",
         data_path=result.outputs.get("data.json", ""),
-        status="ok",
+        status="ok" if failure is None else "erro",
+        detail="" if failure is None else failure_message(failure),
+        outcome=outcome_of(result),
         duration=result.probe.duration,
         model=result.processing.model,
         device=result.processing.device,

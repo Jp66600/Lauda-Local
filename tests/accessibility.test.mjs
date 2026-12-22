@@ -27,6 +27,7 @@ await esbuild.build({
     path.join(root, 'src/pages/LogPage.tsx'),
     path.join(root, 'src/pages/LimitsPage.tsx'),
     path.join(root, 'src/pages/SettingsPage.tsx'),
+    path.join(root, 'src/pages/HelpPage.tsx'),
     path.join(root, 'src/desktop.tsx'),
   ],
   outdir: compiledDir,
@@ -53,6 +54,7 @@ const { FilesPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/F
 const { LogPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/LogPage.mjs')).href);
 const { LimitsPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/LimitsPage.mjs')).href);
 const { SettingsPage } = await import(pathToFileURL(path.join(compiledDir, 'pages/SettingsPage.mjs')).href);
+const { HelpPage, HELP_TOPICS, SHORTCUT_GROUPS, filterHelpTopics, filterShortcutGroups } = await import(pathToFileURL(path.join(compiledDir, 'pages/HelpPage.mjs')).href);
 const { Desktop, defaults } = await import(pathToFileURL(path.join(compiledDir, 'desktop.mjs')).href);
 
 test.after(() => {
@@ -96,6 +98,34 @@ function assertButtonsHaveAccessibleNames(html, label) {
     );
   }
 }
+
+test('GI-65: revelar um alvo rola somente o contêiner indicado e preserva alvos já visíveis', () => {
+  const container = {
+    scrollTop: 100, scrollLeft: 25, clientTop: 2, clientHeight: 200,
+    contains: target => target.inside,
+    getBoundingClientRect: () => ({ top: 50 }),
+  };
+  const target = (top, height = 20, inside = true) => ({ inside, getBoundingClientRect: () => ({ top, bottom: top + height, height }) });
+  a11y.scrollWithin(target(80), container);
+  assert.equal(container.scrollTop, 100, 'alvo visível não deve causar salto');
+  a11y.scrollWithin(target(300), container);
+  assert.equal(container.scrollTop, 168, 'alvo abaixo fica na borda inferior, descontando a borda');
+  a11y.scrollWithin(target(30), container);
+  assert.equal(container.scrollTop, 146, 'alvo acima fica na borda superior');
+  a11y.scrollWithin(target(20, 300), container);
+  assert.equal(container.scrollTop, 146, 'alvo maior cobrindo a área não deve causar salto');
+  a11y.scrollWithin(target(300, 300), container);
+  assert.equal(container.scrollTop, 394, 'alvo maior abaixo alinha o início');
+  a11y.scrollWithin(target(0, 230), container);
+  assert.equal(container.scrollTop, 372, 'alvo maior acima alinha o fim');
+  a11y.scrollWithin(target(80), container, 'start');
+  assert.equal(container.scrollTop, 400, 'start alinha até um alvo visível');
+  a11y.scrollWithin(target(500, 20, false), container);
+  a11y.scrollWithin(null, container);
+  a11y.scrollWithin(target(500), null);
+  assert.equal(container.scrollTop, 400, 'alvos fora do contêiner e refs vazias são ignorados');
+  assert.equal(container.scrollLeft, 25, 'não altera a rolagem horizontal');
+});
 
 test('GI-21: formatadores de leitura de horários e durações para leitor de tela', () => {
   assert.equal(a11y.parseClockTimestamp('00:01:23,450'), 83.45);
@@ -211,10 +241,51 @@ test('GI-21: todas as páginas principais mantêm botões nomeados, labels assoc
 
   const settingsHtml = renderWithDesktop(React.createElement(SettingsPage));
   assert.doesNotMatch(settingsHtml, /<label\b[^>]*>(?:(?!<\/label>)[\s\S])*?<button/);
+  assert.match(settingsHtml, /data-testid="settings-sticky-header"[^>]*class="[^"]*sticky[^"]*-top-6[^"]*-mx-6[^"]*bg-lauda-canvas/);
   assertButtonsHaveAccessibleNames(settingsHtml, 'SettingsPage');
 
   const migrationHtml = renderWithDesktop(React.createElement(MigrationPanel));
   assert.doesNotMatch(migrationHtml, /<label\b[^>]*>(?:(?!<\/label>)[\s\S])*?<button/);
   assert.match(migrationHtml, /aria-labelledby="migration-confirm-title"/);
   assertButtonsHaveAccessibleNames(migrationHtml, 'MigrationPanel');
+
+  const helpHtml = renderWithDesktop(React.createElement(HelpPage));
+  assert.match(helpHtml, /Filtrar tópicos e atalhos/);
+  assert.match(helpHtml, /Atalhos de teclado/);
+  assertButtonsHaveAccessibleNames(helpHtml, 'HelpPage');
+});
+
+test('GI-72: tela de Ajuda reflete os fluxos atuais, lista atalhos por contexto e filtra tópicos/atalhos', () => {
+  const helpHtml = renderWithDesktop(React.createElement(HelpPage));
+  // Não referencia combos antigos, campo "objetivo" em pastas monitoradas ou "clique em Verificar"
+  assert.doesNotMatch(helpHtml, /Reunião com falantes|Legendar vídeo|pasta local, objetivo|clique em Verificar/i);
+  // Fluxos atuais: seleção independente (GI-59), dois modelos (GI-63), ciclo automático (GI-62), Simples/Avançada (GI-64), Vulkan/CUDA (GI-68)
+  assert.match(helpHtml, /O que você quer fazer\?/);
+  assert.match(helpHtml, /Modelo de Transcrição \(Whisper\)/);
+  assert.match(helpHtml, /Modelo de Resumo, Títulos e Busca Inteligente \(Ollama\)/);
+  assert.match(helpHtml, /Simples/);
+  assert.match(helpHtml, /Avançada/);
+  assert.match(helpHtml, /iniciado automaticamente sob demanda/);
+  assert.match(helpHtml, /GPU Vulkan/);
+
+  // Quadro de atalhos por contexto
+  assert.deepEqual(
+    SHORTCUT_GROUPS.map(group => group.id),
+    ['global', 'queue', 'transcript', 'video'],
+  );
+  for (const snippet of ['Ctrl', 'K', 'H', 'Z', 'Espaço', 'Alt', '↑', '↓', 'Delete', 'S']) {
+    assert.ok(helpHtml.includes(snippet), `Ajuda deve documentar tecla/atalho ${snippet}`);
+  }
+
+  // Filtro normaliza acentos e encontra tanto tópicos quanto atalhos
+  assert.equal(filterHelpTopics(HELP_TOPICS, '').length, HELP_TOPICS.length);
+  assert.ok(filterHelpTopics(HELP_TOPICS, 'video').some(topic => topic.page === 'video'));
+  assert.ok(filterHelpTopics(HELP_TOPICS, 'vulkan').some(topic => topic.page === 'limits'));
+  assert.equal(filterHelpTopics(HELP_TOPICS, 'termo-inexistente-xyz').length, 0);
+
+  const ctrlKGroups = filterShortcutGroups(SHORTCUT_GROUPS, 'Ctrl');
+  assert.ok(ctrlKGroups.some(group => group.id === 'global'));
+  assert.ok(filterShortcutGroups(SHORTCUT_GROUPS, 'Espaço').some(group => group.id === 'transcript'));
+  assert.ok(filterShortcutGroups(SHORTCUT_GROUPS, 'Espaço').some(group => group.id === 'video'));
+  assert.equal(filterShortcutGroups(SHORTCUT_GROUPS, 'termo-inexistente-xyz').length, 0);
 });

@@ -5,6 +5,7 @@ import { Desktop, defaults, api, buttonClass, cardClass, iconButtonClass, primar
 import { syncModalDialog } from './accessibility';
 import { pickResultTarget } from '../electron/taskbar-progress';
 import { Sidebar } from './components/Sidebar';
+import { UiModeSelector } from './components/UiModeSelector';
 import { Header } from './components/Header';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { MediaFileName } from './components/MediaFileName';
@@ -47,6 +48,7 @@ function formatTaskEta(seconds: number): string {
 
 export const App: React.FC = () => {
   const [page, setPage] = useState<PageKey>('job');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'ollama' | 'models' | 'projects'>('general');
   const [prefs, setPrefs] = useState<Preferences>(defaults);
   const [queue, setQueue] = useState<QueueState>({ items: [], running: false, paused: false, activeId: null, schedule: null, controlState: 'idle', controlMessage: null, stopped: false });
   const [reconciliation, setReconciliation] = useState<ScheduleReconciliation | null>(null);
@@ -58,6 +60,8 @@ export const App: React.FC = () => {
   const [closeReq, setCloseReq] = useState<CloseConfirmationRequest | null>(null);
   const [lastFinishedItem, setLastFinishedItem] = useState<QueueItem | null>(null);
   const [requestedResult, setRequestedResult] = useState<(OpenJobResultTarget & { token: number }) | null>(null);
+  const [incomingMedia, setIncomingMedia] = useState<{ token: number; paths: string[] } | null>(null);
+  const incomingMediaToken = useRef(0);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchTab, setGlobalSearchTab] = useState<'search' | 'topics'>('search');
   const [focusQueueToken, setFocusQueueToken] = useState(0);
@@ -80,8 +84,12 @@ export const App: React.FC = () => {
     setExitSource(editorDirty.current ? 'video' : 'settings');
   }, []);
   const navigate = useCallback((next: PageKey) => {
-    if (page !== next) guardNavigation(() => setPage(next));
+    if (page !== next) guardNavigation(() => { if (next === 'settings') setSettingsTab('general'); setPage(next); });
   }, [page, guardNavigation]);
+  const openSettings = useCallback((tab: 'general' | 'ollama' | 'models' | 'projects') => guardNavigation(() => {
+    setSettingsTab(tab);
+    setPage('settings');
+  }), [guardNavigation]);
   const darkMode = prefs.theme === 'escuro' || (prefs.theme === 'auto' && systemDark);
 
   function reportError(value: unknown) { setError(value instanceof Error ? value.message : String(value)); }
@@ -104,6 +112,21 @@ export const App: React.FC = () => {
     setPage('job');
     setFocusQueueToken(token => token + 1);
   }), [guardNavigation]);
+
+  const handleIncomingMedia = useCallback((paths: string[]) => {
+    if (!Array.isArray(paths) || paths.length === 0) return;
+    guardNavigation(() => {
+      setPage('job');
+      setIncomingMedia(old => ({
+        token: ++incomingMediaToken.current,
+        paths: old ? [...new Set([...old.paths, ...paths])] : [...paths],
+      }));
+    });
+  }, [guardNavigation]);
+
+  const clearIncomingMedia = useCallback((token: number) => {
+    setIncomingMedia(old => (old && old.token === token ? null : old));
+  }, []);
 
   const openGlobalSearch = useCallback((tab: 'search' | 'topics' = 'search') => {
     setGlobalSearchTab(tab);
@@ -138,7 +161,9 @@ export const App: React.FC = () => {
       return;
     }
     const prevById = new Map(prev.items.map(item => [item.id, item]));
-    const newlyDone = queue.items.find(item => item.status === 'done' && prevById.get(item.id)?.status !== 'done');
+    // O status final chega com o item ainda ativo; o encerramento do worker vem depois.
+    const newlyDone = queue.items.find(item => ['done', 'error'].includes(item.status) && prevById.has(item.id)
+      && (item.id === prev.activeId || prevById.get(item.id)?.status !== item.status));
     if (newlyDone) setLastFinishedItem(newlyDone);
   }, [queue]);
 
@@ -153,15 +178,19 @@ export const App: React.FC = () => {
     const unTask = api().onTaskProgress(setTask);
     const unClose = api().onConfirmCloseRequest?.(setCloseReq);
     const unOpenResult = api().onOpenJobResult?.(openResult);
+    const unOpenMedia = api().onOpenMediaPaths?.(handleIncomingMedia);
     void api().getPrefs().then(setPrefs).catch(reportError);
     void api().getQueue().then(setQueue).catch(reportError);
     void api().getScheduleReconciliation().then(setReconciliation).catch(reportError);
+    void api().consumeLaunchMedia?.().then(paths => {
+      if (Array.isArray(paths) && paths.length > 0) handleIncomingMedia(paths);
+    }).catch(reportError);
     return () => {
       unsubscribe(); unReconcile(); unQueueError(); unTask();
-      unClose?.(); unOpenResult?.();
+      unClose?.(); unOpenResult?.(); unOpenMedia?.();
       media.removeEventListener('change', listener);
     };
-  }, [openResult]);
+  }, [openResult, handleIncomingMedia]);
 
   useEffect(() => { document.documentElement.classList.toggle('dark', darkMode); }, [darkMode]);
   useEffect(() => { document.title = `${titles[page]} — Lauda Local`; }, [page]);
@@ -199,17 +228,18 @@ export const App: React.FC = () => {
       case 'log': return <LogPage />;
       case 'files': return <FilesPage />;
       case 'limits': return <LimitsPage />;
-      case 'settings': return <SettingsPage onDirtyChange={onSettingsDirty} />;
+      case 'settings': return <SettingsPage onDirtyChange={onSettingsDirty} initialTab={settingsTab} />;
       case 'help': return <HelpPage />;
     }
   };
 
-  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, notify, runTask, reconcileSchedule, navigate, openResult, openGlobalSearch, requestedResult, focusQueueToken, requestFocusQueue }}>
+  return <Desktop.Provider value={{ prefs, queue, reconciliation, task, outputDir, save, error: reportError, notify, runTask, reconcileSchedule, navigate, openSettings, openResult, openGlobalSearch, requestedResult, focusQueueToken, requestFocusQueue, incomingMedia, clearIncomingMedia }}>
     <a href="#main-content" className="skip-link visually-hidden">Pular para o conteúdo principal</a>
-    <div className="flex h-screen w-screen overflow-hidden bg-lauda-canvas text-lauda-ink">
+    <div data-testid="app-shell" className="flex h-screen min-h-0 w-screen overflow-clip bg-lauda-canvas text-lauda-ink">
       <Sidebar queueCount={queue.items.filter(item => ['pending', 'running', 'paused'].includes(item.status)).length} currentPage={page} onPageChange={navigate} />
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip">
         <Header
+          modeSelector={<UiModeSelector />}
           title={titles[page]}
           darkMode={darkMode}
           onToggleTheme={() => { void save({ theme: darkMode ? 'claro' : 'escuro' }).catch(reportError); }}
@@ -221,9 +251,9 @@ export const App: React.FC = () => {
           onOpenGlobalSearch={() => openGlobalSearch('search')}
         />
         {error && <div role="alert" className="mx-6 mt-2 flex max-h-32 shrink-0 items-start justify-between gap-4 overflow-auto rounded-xl border border-lauda-danger/40 bg-lauda-danger/10 p-3 text-sm"><span className="min-w-0 break-words select-text">{error}</span><button type="button" className={iconButtonClass} aria-label="Fechar aviso" onClick={() => setError('')}><span aria-hidden="true">✕</span></button></div>}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-auto p-6">
+        <main id="main-content" tabIndex={-1} className={page === 'video' ? 'video-editor-main min-h-0 min-w-0 flex-1' : `min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-6 ${page === 'job' ? 'scroll-pb-20' : ''}`}>
           {task && (
-            <div className="mb-4 rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 p-4 text-sm space-y-2">
+            <div className={`${page === 'video' ? 'max-h-24 shrink-0 overflow-auto' : 'mb-4'} rounded-xl border border-lauda-accent/40 bg-lauda-accent/10 p-4 text-sm space-y-2`}>
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <Loader2 aria-hidden="true" size={16} className="shrink-0 animate-spin text-lauda-accent" />
@@ -283,7 +313,7 @@ export const App: React.FC = () => {
       </div>
     </div>
 
-    <div role="status" aria-atomic="true" className="pointer-events-none fixed bottom-4 right-4 z-40 max-w-[min(24rem,calc(100vw-2rem))]">
+    <div role="status" aria-atomic="true" className={`pointer-events-none fixed right-4 z-40 max-w-[min(24rem,calc(100vw-2rem))] ${page === 'job' ? 'bottom-20' : 'bottom-4'}`}>
       {notice && <p key={notice.id} className="break-words rounded-lg border border-lauda-accent/50 bg-lauda-paper px-4 py-3 text-sm font-semibold text-lauda-ink shadow-lg">{notice.message}</p>}
     </div>
     <dialog ref={exitDialog} aria-label={exitSource === 'settings' ? 'Alterações não salvas nas configurações' : 'Alterações não salvas no editor de vídeo'} className={`${cardClass} text-lauda-ink`} onClose={() => { deferredNavigation.current = null; setExitSource(null); }}>

@@ -11,6 +11,20 @@ from urllib.parse import urlparse
 installed: list[dict] = []
 
 
+def _sync_manifest(model: str, add: bool) -> None:
+    root = os.environ.get("OLLAMA_MODELS", "").strip()
+    if not root or not model:
+        return
+    name, _, tag = model.partition(":")
+    tag = tag or "latest"
+    target = Path(root) / "manifests" / "registry.ollama.ai" / "library" / name / tag
+    if add:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"schemaVersion": 2, "config": {"size": 200}, "layers": [{"size": 800}]}), encoding="utf-8")
+    elif target.is_file():
+        target.unlink()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -50,7 +64,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(0.4)
         installed.append({"name": model, "size": 1000, "details": {}})
+        _sync_manifest(model, True)
         self.wfile.write(b'{"status":"success"}\n')
+
+    def do_DELETE(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        model = json.loads(raw or "{}").get("model")
+        if self.path != "/api/delete":
+            self.send_error(404)
+            return
+        installed[:] = [m for m in installed if m["name"] != model]
+        _sync_manifest(model, False)
+        self.send_response(200)
+        self.end_headers()
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentPage, onPageChange, que
   const navRef = useRef<HTMLElement | null>(null);
 
   return (
-    <aside className="w-44 shrink-0 overflow-y-auto bg-lauda-sidebar border-r border-lauda-line flex flex-col justify-between p-3 select-none h-full">
+    <aside className="w-44 min-h-0 shrink-0 overflow-y-auto overscroll-contain bg-lauda-sidebar border-r border-lauda-line flex flex-col justify-between p-3 select-none h-full">
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2 px-3 py-3 mb-2 border-b border-lauda-line">
           <div aria-hidden="true" className="w-7 h-7 shrink-0 rounded-lg bg-lauda-primary flex items-center justify-center text-white font-bold text-sm shadow-sm">

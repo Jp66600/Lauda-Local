@@ -179,13 +179,15 @@ export function describeQueueState(queue: QueueState): QueueStateDescription {
 
   if (queue.items.length > 0) {
     const doneCount = queue.items.filter(item => item.status === 'done').length;
+    const warningCount = queue.items.filter(item => item.status === 'done' && item.outcome === 'warnings').length;
+    const doneText = `${doneCount} concluído(s)${warningCount ? `, sendo ${warningCount} com avisos` : ''}`;
     const errorCount = queue.items.filter(item => item.status === 'error').length;
     const cancelledCount = queue.items.filter(item => item.status === 'cancelled').length;
 
     if (queue.stopped) {
       return {
         headerLabel: 'Fila parada',
-        detail: `Execução parada e encerrada (${doneCount} concluído(s), ${errorCount} com erro, ${cancelledCount} cancelado(s)). Checkpoints em disco permanecem disponíveis para retomar itens cancelados.`,
+        detail: `Execução parada e encerrada (${doneText}, ${errorCount} com erro, ${cancelledCount} cancelado(s)). Checkpoints em disco permanecem disponíveis para retomar itens cancelados.`,
         primaryActionLabel: 'Iniciar fila',
         isResuming: false,
         isWarning: false,
@@ -194,8 +196,8 @@ export function describeQueueState(queue: QueueState): QueueStateDescription {
     }
     if (errorCount === 0 && cancelledCount === 0) {
       return {
-        headerLabel: 'Fila concluída',
-        detail: `Todos os ${doneCount} arquivo(s) da fila foram concluídos.`,
+        headerLabel: warningCount ? 'Fila concluída com avisos' : 'Fila concluída',
+        detail: `Todos os ${doneCount} arquivo(s) da fila foram concluídos${warningCount ? `, sendo ${warningCount} com avisos` : ''}.`,
         primaryActionLabel: 'Iniciar fila',
         isResuming: false,
         isWarning: false,
@@ -204,7 +206,7 @@ export function describeQueueState(queue: QueueState): QueueStateDescription {
     }
     return {
       headerLabel: 'Fila encerrada',
-      detail: `Fila encerrada: ${doneCount} concluído(s), ${errorCount} com erro, ${cancelledCount} cancelado(s). Use Retomar para reprocessar com as opções capturadas e checkpoints salvos.`,
+      detail: `Fila encerrada: ${doneText}, ${errorCount} com erro, ${cancelledCount} cancelado(s). Use Tentar novamente ou Retomar para reprocessar com as opções capturadas e checkpoints salvos.`,
       primaryActionLabel: 'Iniciar fila',
       isResuming: false,
       isWarning: errorCount > 0,

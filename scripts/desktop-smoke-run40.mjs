@@ -45,10 +45,10 @@ write_json(data,r)`, [original, data]);
       }
       throw new Error(`${label}: ${String(await ui('document.body.innerText')).slice(0, 1800)}`);
     };
-    const click = text => ui(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()===${JSON.stringify(text)} && !e.disabled).click()`);
+    const click = text => ui(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()===${JSON.stringify(text)} && !e.disabled && e.getClientRects().length).click()`);
     const input = (selector, value, tag = 'HTMLInputElement') => ui(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(${tag}.prototype,'value').set.call(e,${JSON.stringify(value)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); })()`);
     await click('Resultados');
-    await wait(`Boolean(document.querySelector('[role=tablist]'))`, 'trabalho no Hub');
+    await wait(`[...document.querySelectorAll('button')].some(b=>b.textContent==='Arquivos e Vídeo')`, 'trabalho no Hub');
     await click('Arquivos e Vídeo');
     await wait(`[...document.querySelectorAll('button')].some(b=>b.textContent==='Abrir no editor de vídeo' && !b.disabled)`, 'atalho no Hub');
     await click('Abrir no editor de vídeo');

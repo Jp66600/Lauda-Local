@@ -367,7 +367,10 @@ def test_titulo_com_transcricao_curta_nao_chama_o_modelo(tmp_path: Path, monkeyp
 
 
 def test_titulo_sem_ollama_nem_binario_devolve_motivo(tmp_path: Path, monkeypatch):
+    from lauda import ollama_runtime
+
     monkeypatch.setattr(summarize.shutil, "which", lambda _nome: None)
+    monkeypatch.setattr(ollama_runtime, "find_local_binary", lambda: None)
     titulo, motivo = suggest_title(_FALA, _options("http://127.0.0.1:9", tmp_path))
     assert titulo is None
     assert "Ollama" in motivo

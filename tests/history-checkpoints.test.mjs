@@ -288,7 +288,7 @@ test('GI-17: validadores IPC e renderização FilesPage / CheckpointsPanel', () 
   assert.throws(() => parseCheckpointKeys(['../escape']));
   assert.throws(() => parseCheckpointKeys([]));
 
-  assert.equal(formatCheckpointBytes(1536), '1.5 KB');
+  assert.equal(formatCheckpointBytes(1536), '1,5 KB');
   assert.equal(formatCheckpointAge(3 * 86400), '3 dias');
 
   const html = renderToStaticMarkup(

@@ -17,13 +17,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 fs.mkdirSync(path.join(root, 'build'), { recursive: true });
 const compiledDir = fs.mkdtempSync(path.join(root, 'build', 'output-plan-test-'));
 await esbuild.build({
-  entryPoints: ['src/components/OutputPlanPicker.tsx', 'src/components/QueuePanel.tsx', 'src/pages/JobPage.tsx', 'src/desktop.tsx'].map(file => path.join(root, file)),
+  entryPoints: ['src/components/OutputPlanPicker.tsx', 'src/components/QueuePanel.tsx', 'src/components/WatchFoldersPanel.tsx', 'src/pages/JobPage.tsx', 'src/desktop.tsx'].map(file => path.join(root, file)),
   outdir: compiledDir, bundle: true, splitting: true, format: 'esm', platform: 'node', jsx: 'automatic',
   external: ['react', 'react-dom', 'react/jsx-runtime', 'lucide-react'], outExtension: { '.js': '.mjs' }, logLevel: 'silent',
 });
 const load = file => import(pathToFileURL(path.join(compiledDir, file)).href);
 const { OutputPlanPicker, DeliveryList, formPlan, withPlan } = await load('components/OutputPlanPicker.mjs');
 const { QueuePanel } = await load('components/QueuePanel.mjs');
+const { WatchFoldersPanel } = await load('components/WatchFoldersPanel.mjs');
 const { JobPage } = await load('pages/JobPage.mjs');
 const { Desktop, defaults } = await load('desktop.mjs');
 test.after(() => fs.rmSync(compiledDir, { recursive: true, force: true }));
@@ -197,11 +198,11 @@ test('UI: JobPage mostra o seletor e a fila mostra cada entrega e a repetição 
 test('GI-54: opções e dicas são contextuais, com ativação explícita de recursos e ZIP independente', () => {
   const props = { onChange: () => {}, onEnableFeature: () => {}, onToggleZip: () => {}, videoSettings: React.createElement('p', null, 'Personalizar estilo e prévia') };
   const empty = render(React.createElement(OutputPlanPicker, { ...props, form: { output_plan: [], create_zip: true } }));
-  assert.match(empty, /0 saídas selecionadas/);
+  assert.match(empty, /O que será gerado \(0 entregas\)/);
   assert.match(empty, /role="alert"[^>]*>Escolha ao menos uma saída/);
   assert.doesNotMatch(empty, /Incluir horários|Incluir falantes|Incluir resumo no topo|Agrupamento das falas|Personalizar estilo e prévia|Ativar resumo/);
   const speech = render(React.createElement(OutputPlanPicker, { ...props, form: { output_plan: [{ content: 'speech', format: 'md', options: {} }], diarize: false, summarize: false } }));
-  assert.match(speech, /1 saída selecionada/);
+  assert.match(speech, /O que será gerado \(1 entrega\)/);
   assert.match(speech, /Ativar identificação de falantes/);
   assert.match(speech, /Ativar resumo com Ollama/);
   assert.match(speech, /Agrupamento das falas/);
@@ -212,4 +213,66 @@ test('GI-54: opções e dicas são contextuais, com ativação explícita de rec
   assert.match(video, /apenas de áudio e não gerarão vídeo legendado/);
   assert.match(video, /Perfil de vídeo MKV/);
   assert.match(video, /Tamanho das legendas no vídeo MKV/);
+});
+
+test('GI-59 (RUN-55): 1 formato por linha, ícones SVG, dicas humanas visíveis mesmo com compact e toggletip acessível', () => {
+  const html = render(React.createElement(OutputPlanPicker, {
+    compact: true,
+    title: 'O que você quer fazer?',
+    form: { output_plan: [{ content: 'subtitles', format: 'srt', options: { density: 'equilibrada' } }] },
+    onChange: () => {},
+  }));
+  // Não esconde descrições com visually-hidden nem espreme grupos em grid multi-coluna.
+  assert.doesNotMatch(html, /visually-hidden/);
+  assert.doesNotMatch(html, /sm:grid-cols-2|xl:grid-cols-3/);
+  // Todos os 13 formatos em linhas próprias com ícone SVG, aria-describedby e toggletip popover.
+  const rows = [...html.matchAll(/data-output-row="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(rows, [
+    'report.txt',
+    'transcript.txt',
+    'subtitles.srt',
+    'subtitles.vtt',
+    'data.json',
+    'speech.txt',
+    'speech.md',
+    'speech.json',
+    'speech.csv',
+    'speech.docx',
+    'speech.pdf',
+    'video.mp4',
+    'video.mkv',
+  ]);
+  assert.equal((html.match(/aria-describedby="[^"]+-hint"/g) || []).length, 13);
+  assert.equal((html.match(/popover="auto"/g) || []).length, 13);
+  assert.equal((html.match(/popovertarget="output-tip-[^"]+"/g) || []).length, 13);
+  assert.equal((html.match(/aria-label="Quando usar [^"]+"/g) || []).length, 13);
+  assert.match(html, /VLC|YouTube/);
+  assert.match(html, /HTML5/);
+  assert.match(html, /Excel|Google Sheets/);
+  assert.match(html, /Microsoft Word|Google Docs/);
+  assert.match(html, /Notion|Obsidian/);
+  assert.match(html, /WhatsApp/);
+
+  const watchHtml = render(React.createElement(WatchFoldersPanel, { compact: true }));
+  assert.doesNotMatch(watchHtml, /visually-hidden/);
+  assert.equal((watchHtml.match(/data-output-row="/g) || []).length, 13);
+});
+
+test('Simples mostra os formatos mais usados e mantém visível qualquer formato marcado', () => {
+  const visible = html => [...html.matchAll(/<div data-output-row="([^"]+)"( hidden="")?/g)].filter(match => !match[2]).map(match => match[1]);
+  const picker = props => render(React.createElement(OutputPlanPicker, { onChange: () => {}, form: { output_plan: [{ content: 'speech', format: 'csv', options: {} }] }, ...props }));
+  const limited = picker({ limitFormats: true });
+  assert.deepEqual(visible(limited), ['transcript.txt', 'subtitles.srt', 'speech.csv', 'speech.docx', 'speech.pdf', 'video.mp4']);
+  assert.match(limited, /aria-expanded="false"[^>]*>Mostrar mais 7 formatos/);
+  assert.equal(visible(picker({})).length, 13);
+  assert.doesNotMatch(picker({}), /Mostrar mais/);
+});
+
+test('GI-71: contrato aceita o desfecho só em eventos terminais e na fila gravada', () => {
+  const result = { 'data.json': path.resolve('a.data.json') };
+  const failed = { t: 'error', outcome: 'transcription_failed', message: 'x', result, deliveries: [] };
+  assert.deepEqual(parseEvent(failed), failed);
+  assert.throws(() => parseEvent({ ...failed, outcome: 'talvez' }));
+  assert.throws(() => parseEvent({ ...failed, result: { 'data.json': 7 } }));
+  assert.throws(() => parseEvent({ t: 'progress', outcome: 'ok' }));
 });

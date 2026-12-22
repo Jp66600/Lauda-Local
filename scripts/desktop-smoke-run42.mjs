@@ -227,6 +227,33 @@ export async function checkRun42({ temporary, launch, connect, terminateTree, un
     'Espaço dentro de textarea não deve pausar/reproduzir mídia',
   );
 
+  // 9) GI-61: ao rolar #main-content, MediaSyncPlayer gruda no topo de #main-content sem lacuna superior.
+  await ui.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 520, deviceScaleFactor: 1, mobile: false });
+  const playerStickyCheck = await ui(`(() => {
+    const main = document.getElementById('main-content');
+    main.scrollTop = 0;
+    const shell = document.querySelector('[data-testid="media-sync-sticky-shell"]');
+    const beforeTop = shell.getBoundingClientRect().top;
+    main.scrollTop = Math.max(0, main.scrollHeight - main.clientHeight);
+    const mainRect = main.getBoundingClientRect();
+    const sr = shell.getBoundingClientRect();
+    const editor = document.querySelector('section[aria-label^="Editor de trechos de "]');
+    const hitTop = document.elementFromPoint(sr.left + 24, mainRect.top + 2);
+    return {
+      scrolled: main.scrollTop,
+      mainTop: Math.round(mainRect.top),
+      stickyTop: Math.round(sr.top),
+      beforeTop: Math.round(beforeTop),
+      leakedEditor: Boolean(hitTop && editor && editor.contains(hitTop)),
+    };
+  })()`);
+  await ui.cdp('Emulation.clearDeviceMetricsOverride');
+  assert.equal(playerStickyCheck.leakedEditor, false, `Conteúdo do editor vazou acima do MediaSyncPlayer: ${JSON.stringify(playerStickyCheck)}`);
+  assert.ok(
+    Math.abs(playerStickyCheck.stickyTop - playerStickyCheck.mainTop) <= 1,
+    `MediaSyncPlayer deixou lacuna ao grudar no topo: ${JSON.stringify(playerStickyCheck)}`,
+  );
+
   await terminateTree(child);
   console.error('[run42] passed');
   return {

@@ -16,6 +16,8 @@ await esbuild.build({
   entryPoints: [
     path.join(root, 'src/components/QueuePanel.tsx'),
     path.join(root, 'src/components/queueState.ts'),
+    path.join(root, 'src/components/Header.tsx'),
+    path.join(root, 'src/jobOutcome.ts'),
     path.join(root, 'src/pages/SettingsPage.tsx'),
     path.join(root, 'src/pages/LimitsPage.tsx'),
     path.join(root, 'src/pages/JobPage.tsx'),
@@ -298,7 +300,7 @@ test('QueuePanel cobre fila parada, agendada, concluída e encerrada com erros',
   assert.equal(statusText(endedHtml), 'Fila encerrada');
   assert.match(endedHtml, /1 concluído\(s\), 1 com erro, 0 cancelado\(s\)/);
   assert.equal(buttonDisabled(endedHtml, 'Iniciar fila'), true);
-  assert.match(endedHtml, /Retomar/);
+  assert.match(endedHtml, /aria-label="Tentar novamente c\.wav"/);
 
   // describeQueueState quando agendada com pausa recusada mantém header Agendada + detalhe claro
   const scheduledRefused = describeQueueState({
@@ -433,8 +435,46 @@ test('GI-22: QueuePanel e describeQueueState exibem recorrência, janela ativa e
 });
 
 test('GI-30: JobPage distingue dica de falantes esperados e opção opt-in de forçar contagem', () => {
-  const jobHtml = renderWithDesktop(React.createElement(JobPage));
+  const jobHtml = renderWithDesktop(React.createElement(JobPage), { prefs: { ...defaults, ui_mode: 'advanced' } });
   assert.match(jobHtml, /Falantes esperados \(dica\)/);
   assert.match(jobHtml, /Forçar contagem de falantes/);
   assert.match(jobHtml, /divergências são acusadas/);
+});
+
+test('GI-71: status de término, ação direta e pill global não mascaram falha do ASR', async () => {
+  const { Header } = await import(pathToFileURL(path.join(compiledDir, 'components/Header.mjs')).href);
+  const { describeWorkStatus } = await import(pathToFileURL(path.join(compiledDir, 'jobOutcome.mjs')).href);
+  const item = (name, status, outcome, message) => ({
+    id: name, name, options: baseOptions(name, { output_plan: [{ content: 'video', format: 'mp4', options: {} }] }), status, outcome, stage: 'render', fraction: 1, message,
+    outputs: { 'data.json': path.resolve(`${name}.data.json`) },
+  });
+  const cases = [
+    [item('ok.wav', 'done', 'ok', 'Concluído'), 'Concluído', 'success'],
+    [item('aviso.wav', 'done', 'warnings', 'Concluído com avisos: Resumo: Ollama fora'), 'Concluído com avisos', 'warning'],
+    [item('falha.wav', 'error', 'transcription_failed', "Falha ao carregar o modelo 'large-v3'."), 'Falha na transcrição', 'danger'],
+  ];
+  for (const [entry, label, tone] of cases) {
+    const html = renderWithDesktop(React.createElement(QueuePanel), {
+      queue: { items: [entry], running: false, paused: false, activeId: null, schedule: null, controlState: 'idle', controlMessage: null, stopped: false },
+    });
+    assert.match(html, new RegExp(`data-testid="queue-item-status" data-tone="${tone}"[^>]*>${label}<`));
+    const failed = tone === 'danger';
+    assert.equal(html.includes(`aria-label="Tentar novamente ${entry.name}"`), failed);
+    assert.equal(html.includes(`aria-label="Abrir resultado de ${entry.name}"`), !failed);
+    // Repetir resumo/título/vídeo exige uma transcrição salva.
+    assert.equal(/Repetir (?:resumo|título|vídeo)/.test(html), !failed);
+    if (failed) assert.match(html, /large-v3/);
+
+    const pill = renderWithDesktop(React.createElement(Header, {
+      darkMode: false, onToggleTheme() {}, title: 'Ajuda', lastFinishedItem: entry, onOpenQueue() {}, onOpenResult() {}, onDismissFinished() {},
+      queue: { items: [entry], running: false, paused: false, activeId: null, schedule: null },
+    }));
+    assert.match(pill, new RegExp(`data-testid="global-finished-pill" data-tone="${tone}"`));
+    assert.ok(pill.includes(`${label}: `) && pill.includes(failed ? 'Ver na fila' : 'Abrir resultado'));
+  }
+  const queueOf = items => describeQueueState({ items, running: false, paused: false, activeId: null, schedule: null, stopped: false });
+  assert.equal(queueOf([cases[0][0], cases[1][0]]).headerLabel, 'Fila concluída com avisos');
+  assert.equal(queueOf([cases[0][0], cases[2][0]]).isWarning, true);
+  assert.equal(describeWorkStatus({ status: 'erro', outcome: 'transcription_failed' }).label, 'Falha na transcrição');
+  assert.equal(describeWorkStatus({ status: 'ok' }).label, 'Concluído');
 });
